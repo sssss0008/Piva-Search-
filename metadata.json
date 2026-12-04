@@ -1,0 +1,6 @@
+{
+  "name": "ZeroTrace Search",
+  "description": "Privacy-first live internet search engine federating websites, images, videos, and open knowledge with a local BM25 search index and zero user data tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

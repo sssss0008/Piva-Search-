@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">ZeroTrace Search</string>
+    <string name="search_hint">Search the web privately (e.g., what is access)…</string>
+    <string name="privacy_badge_zero_trace">0 Trackers • 0 Logs • Ephemeral RAM</string>
+    <string name="tab_websites">Websites</string>
+    <string name="tab_images">Images</string>
+    <string name="tab_videos">Videos</string>
+    <string name="tab_other">Open Data</string>
+    <string name="btn_burn_session">Purge Session</string>
+    <string name="btn_backend_index">Index &amp; Engine</string>
+    <string name="btn_search_now">Search</string>
+    <string name="cd_search_icon">Search the internet</string>
+    <string name="cd_clear_query">Clear search query</string>
+    <string name="cd_burn_session">Purge ephemeral session memory</string>
+    <string name="cd_backend_engine">Open backend search index and ranking engine</string>
+    <string name="cd_close_reader">Close privacy reader</string>
+    <string name="cd_open_external">Open in external browser</string>
+</resources>
