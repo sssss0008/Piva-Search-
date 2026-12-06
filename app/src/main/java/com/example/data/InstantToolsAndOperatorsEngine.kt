@@ -56,13 +56,14 @@ object InstantToolsAndOperatorsEngine {
     }
 
     fun parseDirectives(rawQuery: String): ParsedQueryDirectives {
-        var working = rawQuery.trim()
+        val awesomeParsed = FirefoxBrowserFeaturesEngine.parseAwesomeBarInput(rawQuery)
+        var working = awesomeParsed.effectiveSearchQuery.trim()
         var detectedBang: BangShortcut? = null
         var siteDomain: String? = null
         var inUrl: String? = null
         var inTitle: String? = null
         var fileType: String? = null
-        var localOnly = false
+        var localOnly = awesomeParsed.restrictionToken == AwesomeBarRestrictionToken.LOCAL_CORPUS
         val exactPhrases = mutableListOf<String>()
         val excludedTerms = mutableListOf<String>()
 
@@ -200,6 +201,24 @@ object InstantToolsAndOperatorsEngine {
         val lower = trimmed.lowercase(Locale.US)
 
         when {
+            lower == "about:robots" -> {
+                return InstantToolResult(
+                    toolType = "ABOUT_PROTOCOL",
+                    title = "Gort! Klaatu barada nikto! (about:robots)",
+                    primaryOutput = "Welcome Humans! ZeroTrace Search & Browser is your privacy-first robotic ally.",
+                    secondaryOutput = "1. A robot may not track a human being or store their search queries.\n2. Robots have shiny metal posteriors which should not be bitten.",
+                    explanation = "Internal browser easter-egg diagnostic page."
+                )
+            }
+            lower == "about:protections" || lower == "about:config" || lower == "about:performance" -> {
+                return InstantToolResult(
+                    toolType = "ABOUT_PROTOCOL",
+                    title = "Internal Browser Engine Diagnostic ($lower)",
+                    primaryOutput = "Enhanced Tracking Protection: STRICT • Total Cookie Protection: ACTIVE",
+                    secondaryOutput = "Tap the ETP Shield or Container Tab Switcher in the top bar to configure live engine flags.",
+                    explanation = "Local browser engine protocol page."
+                )
+            }
             lower == "uuid" || lower == "uuid generator" || lower == "generate uuid" -> {
                 val u1 = UUID.randomUUID().toString()
                 val u2 = UUID.randomUUID().toString()

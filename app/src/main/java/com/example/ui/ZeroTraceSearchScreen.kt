@@ -94,7 +94,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -129,9 +132,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.BraveGogglePreset
+import com.example.data.BraveGogglesAndShieldsEngine
+import com.example.data.BrowserContainerProfile
+import com.example.data.BrowserTabSession
 import com.example.data.CodeRepoSearchResult
 import com.example.data.DomainScopeFilter
+import com.example.data.EtpProtectionLevel
+import com.example.data.EtpShieldTelemetry
 import com.example.data.FederatedSearchResponse
+import com.example.data.FirefoxBrowserFeaturesEngine
 import com.example.data.ImageSearchResult
 import com.example.data.InstantToolResult
 import com.example.data.InstantToolsAndOperatorsEngine
@@ -199,7 +209,20 @@ fun ZeroTraceSearchScreen(
     onDeleteDocument: (String) -> Unit,
     onTogglePinItem: (String, String, String, String, String, String) -> Unit,
     onUnpinVaultItem: (String) -> Unit,
-    onWipeVault: () -> Unit
+    onWipeVault: () -> Unit,
+    onOpenBrowserWorkspace: (Boolean, Int) -> Unit = { _, _ -> },
+    onSwitchTab: (String) -> Unit = {},
+    onCloseTab: (String) -> Unit = {},
+    onOpenNewTab: (String, String, BrowserContainerProfile) -> Unit = { _, _, _ -> },
+    onSelectContainer: (BrowserContainerProfile) -> Unit = {},
+    onSetEtpLevel: (EtpProtectionLevel) -> Unit = {},
+    onToggleEtpSetting: (String) -> Unit = {},
+    onToggleAboutConfigFlag: (String) -> Unit = {},
+    onExecuteQuickAction: (String) -> Unit = {},
+    onSelectGogglePreset: (BraveGogglePreset) -> Unit = {},
+    onUpdateCustomGoggleDsl: (String) -> Unit = {},
+    onOpenGogglesDialog: (Boolean) -> Unit = {},
+    onSanitizeUrl: (String) -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
     val pinnedUrlsSet = remember(pinnedVaultItems) {
@@ -321,6 +344,45 @@ fun ZeroTraceSearchScreen(
         )
     }
 
+    if (controls.showBrowserWorkspaceSheet) {
+        FirefoxBrowserWorkspaceSheet(
+            initialTab = controls.browserWorkspaceInitialTab,
+            openTabs = controls.openTabs,
+            activeTabId = controls.activeTabId,
+            activeContainer = controls.activeContainer,
+            etpShield = controls.etpShield,
+            aboutConfigFlags = controls.aboutConfigFlags,
+            onSwitchTab = onSwitchTab,
+            onCloseTab = onCloseTab,
+            onOpenNewTab = onOpenNewTab,
+            onSelectContainer = onSelectContainer,
+            onSetEtpLevel = onSetEtpLevel,
+            onToggleEtpSetting = onToggleEtpSetting,
+            onToggleAboutConfigFlag = onToggleAboutConfigFlag,
+            onApplyAwesomeBarShortcut = { shortcutPrefix ->
+                onQueryChange(shortcutPrefix)
+                onOpenBrowserWorkspace(false, 0)
+            },
+            onPurgeAllTabs = onPurgeSession,
+            onDismiss = { onOpenBrowserWorkspace(false, 0) }
+        )
+    }
+
+    if (controls.showGogglesDialog) {
+        BraveGogglesAndSanitizerDialog(
+            activeGogglePreset = controls.activeGogglePreset,
+            customGoggleDslText = controls.customGoggleDslText,
+            lastSanitizedUrlReport = controls.lastSanitizedUrlReport,
+            onSelectGogglePreset = onSelectGogglePreset,
+            onUpdateCustomGoggleDsl = onUpdateCustomGoggleDsl,
+            onSanitizeUrl = onSanitizeUrl,
+            onOpenSanitizedUrlInReader = { cleanUrl ->
+                onOpenReader(cleanUrl, cleanUrl, "Brave Shields Sanitized URL")
+            },
+            onDismiss = { onOpenGogglesDialog(false) }
+        )
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
@@ -330,11 +392,36 @@ fun ZeroTraceSearchScreen(
                 activeNodeCount = searchNodes.count { it.enabled },
                 indexedDocCount = indexedDocumentCount,
                 pinnedVaultCount = pinnedVaultItems.size,
+                openTabs = controls.openTabs,
+                activeTabId = controls.activeTabId,
+                activeContainer = controls.activeContainer,
+                activeGogglePreset = controls.activeGogglePreset,
+                etpShield = controls.etpShield,
                 onBrandClick = onReturnHome,
                 onOpenVault = { onOpenVaultAndTools(true, 0) },
                 onOpenBackendConsole = { onOpenBackendConsole(true) },
+                onOpenBrowserWorkspace = { tab -> onOpenBrowserWorkspace(true, tab) },
+                onOpenGogglesDialog = { onOpenGogglesDialog(true) },
+                onSwitchTab = onSwitchTab,
+                onOpenNewContainerTab = {
+                    onOpenNewTab("what is access", "New ${controls.activeContainer.shortBadge} Tab", controls.activeContainer)
+                },
                 onPurgeSession = onPurgeSession,
                 onToggleTheme = onToggleDarkTheme
+            )
+        },
+        bottomBar = {
+            ZeroTraceBottomCommandDock(
+                isHome = uiState is SearchUiState.IdleHome,
+                openTabCount = controls.openTabs.size,
+                activeGoggle = controls.activeGogglePreset,
+                blockedEventsCount = controls.etpShield.totalBlockedEvents,
+                pinnedVaultCount = pinnedVaultItems.size,
+                onHomeOmnibarClick = onReturnHome,
+                onOpenTabsDrawer = { onOpenBrowserWorkspace(true, 0) },
+                onOpenGogglesStudio = { onOpenGogglesDialog(true) },
+                onOpenShieldsHub = { onOpenBrowserWorkspace(true, 1) },
+                onOpenVaultAndConfig = { onOpenVaultAndTools(true, 0) }
             )
         }
     ) { innerPadding ->
@@ -353,6 +440,10 @@ fun ZeroTraceSearchScreen(
                         indexedDocCount = indexedDocumentCount,
                         pinnedVaultCount = pinnedVaultItems.size,
                         activeNodes = searchNodes.filter { it.enabled },
+                        activeContainer = controls.activeContainer,
+                        activeGogglePreset = controls.activeGogglePreset,
+                        etpShield = controls.etpShield,
+                        openTabCount = controls.openTabs.size,
                         onQueryChange = onQueryChange,
                         onClearAutocomplete = onClearAutocomplete,
                         onLaunchVoiceSearch = launchVoiceSearch,
@@ -364,6 +455,9 @@ fun ZeroTraceSearchScreen(
                             focusManager.clearFocus()
                             onExecuteSearch(q, sec)
                         },
+                        onSelectGogglePreset = onSelectGogglePreset,
+                        onOpenGogglesDialog = { onOpenGogglesDialog(true) },
+                        onOpenBrowserWorkspace = { tab -> onOpenBrowserWorkspace(true, tab) },
                         onOpenBackendConsole = { onOpenBackendConsole(true) },
                         onOpenVaultAndTools = { tab -> onOpenVaultAndTools(true, tab) }
                     )
@@ -395,13 +489,13 @@ fun ZeroTraceSearchScreen(
                         )
                         Spacer(modifier = Modifier.height(18.dp))
                         Text(
-                            text = "Federating 10 Live Search Nodes & Local BM25 Index…",
+                            text = "Federating 12 Live Search Nodes & Local BM25 Index…",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Querying Wikipedia, DuckDuckGo, Algolia Web, Wikimedia Commons, Internet Archive, Crossref Scholar, GitHub Code, Wikinews, Dictionary API & Room SQLite for \"${uiState.query}\" with 0 user tracking.",
+                            text = "Querying Wikipedia, Britannica, DuckDuckGo, Algolia Web, Wikimedia Commons, Internet Archive, Crossref Scholar, OpenAlex, GitHub Code, Wikinews & Room SQLite for \"${uiState.query}\" with 0 user tracking.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -463,11 +557,16 @@ fun ZeroTraceSearchScreen(
                         onSelectSection = onSelectSection,
                         onSetSortOrder = onSetSortOrder,
                         onSetDomainScopeFilter = onSetDomainScopeFilter,
+                        onSelectGogglePreset = onSelectGogglePreset,
+                        onOpenGogglesDialog = { onOpenGogglesDialog(true) },
                         onToggleVerbatimExactMatch = onToggleVerbatimExactMatch,
                         onSetSourceFilter = onSetSourceFilter,
                         onToggleScoreFormula = onToggleScoreFormula,
                         onOpenBackendConsole = { onOpenBackendConsole(true) },
                         onOpenReader = onOpenReader,
+                        onOpenInNewContainerTab = { url, title ->
+                            onOpenNewTab(url, title, controls.activeContainer)
+                        },
                         onOpenImageLightbox = onOpenImageLightbox,
                         onOpenVideoPlayer = onOpenVideoPlayer,
                         onOpenScholarCitation = onOpenScholarCitation,
@@ -480,131 +579,325 @@ fun ZeroTraceSearchScreen(
 }
 
 @Composable
+private fun ZeroTraceBottomCommandDock(
+    isHome: Boolean,
+    openTabCount: Int,
+    activeGoggle: BraveGogglePreset,
+    blockedEventsCount: Int,
+    pinnedVaultCount: Int,
+    onHomeOmnibarClick: () -> Unit,
+    onOpenTabsDrawer: () -> Unit,
+    onOpenGogglesStudio: () -> Unit,
+    onOpenShieldsHub: () -> Unit,
+    onOpenVaultAndConfig: () -> Unit
+) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+        tonalElevation = 6.dp
+    ) {
+        NavigationBarItem(
+            selected = isHome,
+            onClick = onHomeOmnibarClick,
+            icon = {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_vector_omnibar_compass),
+                    contentDescription = "Omnibar Search",
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            label = { Text("Omnibar", style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("bottom_dock_omnibar")
+        )
+        NavigationBarItem(
+            selected = false,
+            onClick = onOpenTabsDrawer,
+            icon = {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_vector_container_cube),
+                    contentDescription = "Multi-Account Container Tabs",
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            label = { Text("Tabs ($openTabCount)", style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("bottom_dock_tabs")
+        )
+        NavigationBarItem(
+            selected = activeGoggle != BraveGogglePreset.ALL_WEB_NEUTRAL,
+            onClick = onOpenGogglesStudio,
+            icon = {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_vector_goggles_lens),
+                    contentDescription = "Brave Goggles Re-Ranking Studio",
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            label = { Text(activeGoggle.shortBadge, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+            modifier = Modifier.testTag("bottom_dock_goggles")
+        )
+        NavigationBarItem(
+            selected = false,
+            onClick = onOpenShieldsHub,
+            icon = {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_vector_shield_quantum),
+                    contentDescription = "Shields & ETP Protection",
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            label = { Text("Shields ($blockedEventsCount)", style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("bottom_dock_shields")
+        )
+        NavigationBarItem(
+            selected = false,
+            onClick = onOpenVaultAndConfig,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Bookmark,
+                    contentDescription = "Bookmarks Vault & Tools",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            label = { Text("Vault ($pinnedVaultCount)", style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("bottom_dock_vault")
+        )
+    }
+}
+
+@Composable
 private fun ZeroTraceTopHeaderBar(
     isHome: Boolean,
     isDarkTheme: Boolean,
     activeNodeCount: Int,
     indexedDocCount: Int,
     pinnedVaultCount: Int,
+    openTabs: List<BrowserTabSession>,
+    activeTabId: String,
+    activeContainer: BrowserContainerProfile,
+    activeGogglePreset: BraveGogglePreset,
+    etpShield: EtpShieldTelemetry,
     onBrandClick: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenBackendConsole: () -> Unit,
+    onOpenBrowserWorkspace: (Int) -> Unit,
+    onOpenGogglesDialog: () -> Unit,
+    onSwitchTab: (String) -> Unit,
+    onOpenNewContainerTab: () -> Unit,
     onPurgeSession: () -> Unit,
     onToggleTheme: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-        tonalElevation = if (isHome) 0.dp else 3.dp
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        tonalElevation = if (isHome) 1.dp else 3.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onBrandClick)
-                    .padding(4.dp)
-                    .testTag("brand_home_button")
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.primaryContainer,
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                )
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onBrandClick)
+                        .padding(4.dp)
+                        .testTag("brand_home_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                RoundedCornerShape(12.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_vector_shield_quantum),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "ZeroTrace Quantum",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "<25ms BM25 • $activeNodeCount Nodes • $indexedDocCount Local DB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "ZeroTrace",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "0 Logs • $activeNodeCount Nodes • $indexedDocCount DB",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // Active Container Badge Pill
+                    Surface(
+                        onClick = { onOpenBrowserWorkspace(0) },
+                        color = Color(activeContainer.accentHex).copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("header_container_badge_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_vector_container_cube),
+                                contentDescription = null,
+                                tint = Color(activeContainer.accentHex),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = activeContainer.shortBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(activeContainer.accentHex),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // ETP Shield Pill
+                    Surface(
+                        onClick = { onOpenBrowserWorkspace(1) },
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("header_etp_shield_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_vector_shield_quantum),
+                                contentDescription = "ETP Shield",
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${etpShield.totalBlockedEvents}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onPurgeSession,
+                        modifier = Modifier.testTag("purge_session_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocalFireDepartment,
+                            contentDescription = "Purge ephemeral session memory",
+                            tint = Color(0xFFF43F5E)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier.testTag("toggle_theme_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = "Toggle theme"
+                        )
+                    }
                 }
             }
 
+            // Sleek Open Tab Strip
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(
-                    onClick = onOpenVault,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("open_vault_button")
+                openTabs.forEach { tab ->
+                    val isTabActive = tab.tabId == activeTabId
+                    Surface(
+                        onClick = { onSwitchTab(tab.tabId) },
+                        color = if (isTabActive) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.border(
+                            1.dp,
+                            if (isTabActive) Color(tab.container.accentHex) else Color.Transparent,
+                            RoundedCornerShape(10.dp)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(tab.container.accentHex))
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tab.title.take(20),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isTabActive) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenNewContainerTab,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("header_new_tab_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Bookmark,
-                        contentDescription = "Open research pinboard vault and tools",
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Vault ($pinnedVaultCount)",
-                        style = MaterialTheme.typography.labelSmall
+                        text = "+ New Tab",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
-
-                FilledTonalButton(
-                    onClick = onOpenBackendConsole,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("open_backend_index_button")
+                Surface(
+                    onClick = { onOpenBrowserWorkspace(2) },
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("header_about_config_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Hub,
-                        contentDescription = "Open backend search index and ranking engine",
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Engine",
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-
-                IconButton(
-                    onClick = onPurgeSession,
-                    modifier = Modifier.testTag("purge_session_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LocalFireDepartment,
-                        contentDescription = "Purge ephemeral session memory",
-                        tint = MaterialTheme.colorScheme.tertiary
-                    )
-                }
-
-                IconButton(
-                    onClick = onToggleTheme,
-                    modifier = Modifier.testTag("toggle_theme_button")
-                ) {
-                    Icon(
-                        imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = "Toggle theme"
+                        text = "about:config",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -631,6 +924,69 @@ private fun LiveAutocompleteDropdownCard(
                 .testTag("autocomplete_dropdown_card")
         ) {
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "AWESOMEBAR UNIFIED SEARCH & 0ms TRIE + BM25",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "* % # @ ^ Tokens",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+
+                // Firefox AwesomeBar One-Off @engine & Restriction Token Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FirefoxBrowserFeaturesEngine.ONE_OFF_ENGINE_ALIASES.forEach { alias ->
+                        Surface(
+                            onClick = { onFillSuggestion("${alias.alias} ") },
+                            color = Color(alias.badgeColorHex).copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "${alias.alias} (${alias.engineName})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(alias.badgeColorHex),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    listOf("* Vault" to "* ", "% Tabs" to "% ", "# Titles" to "# ", "^ Local DB" to "^ ").forEach { (badge, token) ->
+                        Surface(
+                            onClick = { onFillSuggestion(token) },
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
                 suggestions.forEachIndexed { idx, suggestion ->
                     Row(
                         modifier = Modifier
@@ -688,78 +1044,227 @@ private fun PlainPrivacyHomeView(
     indexedDocCount: Int,
     pinnedVaultCount: Int,
     activeNodes: List<SearchNodeEntity>,
+    activeContainer: BrowserContainerProfile,
+    activeGogglePreset: BraveGogglePreset,
+    etpShield: EtpShieldTelemetry,
+    openTabCount: Int,
     onQueryChange: (String) -> Unit,
     onClearAutocomplete: () -> Unit,
     onLaunchVoiceSearch: () -> Unit,
     onFeelingCurious: () -> Unit,
     onSearchSubmit: (String, SearchSection?) -> Unit,
+    onSelectGogglePreset: (BraveGogglePreset) -> Unit,
+    onOpenGogglesDialog: () -> Unit,
+    onOpenBrowserWorkspace: (Int) -> Unit,
     onOpenBackendConsole: () -> Unit,
     onOpenVaultAndTools: (Int) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 720.dp),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            .widthIn(max = 740.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Pure Vector Quantum Search & Browser Workstation Header Card (Zero generated raster images)
         item {
-            Box(
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                ),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(144.dp)
-                    .clip(RoundedCornerShape(24.dp))
                     .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        1.5.dp,
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)
+                            )
+                        ),
                         RoundedCornerShape(24.dp)
                     )
+                    .testTag("vector_quantum_workstation_card")
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_hero_search_mesh_1796355400109),
-                    contentDescription = "ZeroTrace Federated Search Mesh",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
+                Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.25f),
-                                    Color(0xFF070D15).copy(alpha = 0.88f)
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.05f),
+                                    Color.Transparent
                                 )
                             )
                         )
-                )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(18.dp)
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.VerifiedUser,
-                            contentDescription = null,
-                            tint = Color(0xFF10B981),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "ZERO-TRACE 10-NODE OPEN INTERNET SEARCH",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF10B981)
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_vector_shield_quantum),
+                                        contentDescription = "Quantum Vector Shield",
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "QUANTUM SEARCH & BROWSER",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "<25ms INSTANT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "12-Node Federation • Goggles Lenses • Multi-Containers",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Websites, Images, Videos, Scholar, Code & News.",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
+
+                    // Live Vector Status Badges Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = { onOpenBrowserWorkspace(0) },
+                            color = Color(activeContainer.accentHex).copy(alpha = 0.15f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.border(
+                                1.dp,
+                                Color(activeContainer.accentHex).copy(alpha = 0.45f),
+                                RoundedCornerShape(10.dp)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_container_cube),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${activeContainer.label} • $openTabCount Tabs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(activeContainer.accentHex),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = onOpenGogglesDialog,
+                            color = Color(activeGogglePreset.accentHex).copy(alpha = 0.15f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.border(
+                                1.dp,
+                                Color(activeGogglePreset.accentHex).copy(alpha = 0.45f),
+                                RoundedCornerShape(10.dp)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_goggles_lens),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Goggle: ${activeGogglePreset.shortBadge}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(activeGogglePreset.accentHex),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { onOpenBrowserWorkspace(1) },
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                RoundedCornerShape(10.dp)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_shield_quantum),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Shields ${etpShield.level.label} (${etpShield.totalBlockedEvents} Blocked)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -908,6 +1413,244 @@ private fun PlainPrivacyHomeView(
                         onClearAutocomplete()
                     }
                 )
+            }
+        }
+
+        // Brave Search Goggles Custom Re-Ranking Lens Bar
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_vector_goggles_lens),
+                            contentDescription = null,
+                            tint = Color.Unspecified,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "BRAVE GOGGLES CUSTOM RE-RANKING LENSES",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Edit DSL Rules & URL Sanitizer →",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable(onClick = onOpenGogglesDialog)
+                            .testTag("open_goggles_dsl_link")
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BraveGogglePreset.entries.forEach { preset ->
+                        val selected = activeGogglePreset == preset
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectGogglePreset(preset) },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_goggles_lens),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = preset.shortBadge,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2x2 Pure Vector Browser & Search Workstation Feature Matrix
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Card(
+                        onClick = { onOpenBrowserWorkspace(0) },
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(
+                                1.dp,
+                                Color(activeContainer.accentHex).copy(alpha = 0.4f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .testTag("home_container_tabs_matrix_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_container_cube),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Container Tabs ($openTabCount)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Isolated Zero-Trace, Research & Dev containers with per-tab Farbling.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Card(
+                        onClick = onOpenGogglesDialog,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(
+                                1.dp,
+                                Color(activeGogglePreset.accentHex).copy(alpha = 0.4f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .testTag("home_goggles_deamp_matrix_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_goggles_lens),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Goggles & De-AMP",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Custom \$boost/\$downrank rules + 35-parameter URL tracking stripper.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Card(
+                        onClick = { onOpenBrowserWorkspace(1) },
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .testTag("home_shields_about_config_matrix_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_shield_quantum),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Shields & about:config",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "ETP ${etpShield.level.label} telemetry (${etpShield.totalBlockedEvents} blocked) + engine flags.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Card(
+                        onClick = { onOpenVaultAndTools(0) },
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .testTag("home_vault_crypto_matrix_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_vector_omnibar_compass),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Vault ($pinnedVaultCount) & Crypto",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Bookmarks dossier, SHA-256/Base64 studio & SEO monetization audit.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1426,11 +2169,14 @@ private fun SearchResultsContainerView(
     onSelectSection: (SearchSection) -> Unit,
     onSetSortOrder: (ResultSortOrder) -> Unit,
     onSetDomainScopeFilter: (DomainScopeFilter) -> Unit,
+    onSelectGogglePreset: (BraveGogglePreset) -> Unit,
+    onOpenGogglesDialog: () -> Unit,
     onToggleVerbatimExactMatch: () -> Unit,
     onSetSourceFilter: (String?) -> Unit,
     onToggleScoreFormula: () -> Unit,
     onOpenBackendConsole: () -> Unit,
     onOpenReader: (String, String, String) -> Unit,
+    onOpenInNewContainerTab: (String, String) -> Unit,
     onOpenImageLightbox: (ImageSearchResult) -> Unit,
     onOpenVideoPlayer: (VideoSearchResult) -> Unit,
     onOpenScholarCitation: (ScholarPaperSearchResult) -> Unit,
@@ -1441,6 +2187,16 @@ private fun SearchResultsContainerView(
             .fillMaxSize()
             .widthIn(max = 840.dp)
     ) {
+        if (controls.isRefreshingLiveNodes) {
+            LinearProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+            )
+        }
+
         Column(modifier = Modifier.padding(horizontal = 14.dp)) {
             CompactSearchHeaderBar(
                 queryInput = controls.queryInput,
@@ -1502,6 +2258,74 @@ private fun SearchResultsContainerView(
             }
         }
 
+        // Brave Search Goggles Live Re-Ranking Ribbon
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(onClick = onOpenGogglesDialog)
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_vector_goggles_lens),
+                    contentDescription = null,
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Goggles:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            BraveGogglePreset.entries.forEach { preset ->
+                val isSelected = controls.activeGogglePreset == preset
+                Surface(
+                    onClick = { onSelectGogglePreset(preset) },
+                    color = if (isSelected) {
+                        Color(preset.accentHex).copy(alpha = 0.22f)
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.border(
+                        width = 1.dp,
+                        color = if (isSelected) Color(preset.accentHex) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                ) {
+                    Text(
+                        text = preset.shortBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) Color(preset.accentHex) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Surface(
+                onClick = onOpenGogglesDialog,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = "Edit DSL / URL Stripper →",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
         // Telemetry & BM25 Formula Toggle Strip
         Row(
             modifier = Modifier
@@ -1513,7 +2337,9 @@ private fun SearchResultsContainerView(
         ) {
             Text(
                 text = buildString {
-                    append("About ${response.totalResultsCount} results (${response.executionTimeMs} ms) • Core: \"${response.correctedOrNormalizedQuery}\"")
+                    append("About ${response.totalResultsCount} results (${response.executionTimeMs} ms)")
+                    if (controls.isRefreshingLiveNodes) append(" • Streaming 12 live nodes…")
+                    append(" • Core: \"${response.correctedOrNormalizedQuery}\"")
                     if (response.siteFilterDomain != null) append(" • site:${response.siteFilterDomain}")
                     if (response.detectedBang != null) append(" • ${response.detectedBang.trigger}")
                 },
@@ -1550,6 +2376,7 @@ private fun SearchResultsContainerView(
                     onToggleVerbatimExactMatch = onToggleVerbatimExactMatch,
                     onSetSourceFilter = onSetSourceFilter,
                     onOpenReader = onOpenReader,
+                    onOpenInNewContainerTab = onOpenInNewContainerTab,
                     onQuickJumpSection = onSelectSection,
                     onRelatedQueryClick = { q -> onExecuteSearch(q, null) },
                     onOpenImageLightbox = onOpenImageLightbox,
@@ -1562,7 +2389,8 @@ private fun SearchResultsContainerView(
                 ImagesResultsGrid(
                     images = response.images,
                     query = response.query,
-                    onImageClick = onOpenImageLightbox
+                    onImageClick = onOpenImageLightbox,
+                    onOpenReader = onOpenReader
                 )
             }
 
@@ -1678,6 +2506,7 @@ private fun WebsitesResultsList(
     onToggleVerbatimExactMatch: () -> Unit,
     onSetSourceFilter: (String?) -> Unit,
     onOpenReader: (String, String, String) -> Unit,
+    onOpenInNewContainerTab: (String, String) -> Unit,
     onQuickJumpSection: (SearchSection) -> Unit,
     onRelatedQueryClick: (String) -> Unit,
     onOpenImageLightbox: (ImageSearchResult) -> Unit,
@@ -1695,9 +2524,15 @@ private fun WebsitesResultsList(
         controls.selectedSourceNodeFilter,
         controls.domainScopeFilter,
         controls.verbatimExactMatch,
-        controls.sortOrder
+        controls.sortOrder,
+        controls.activeGogglePreset,
+        controls.customGoggleDslText
     ) {
-        var list = response.websites
+        var list = BraveGogglesAndShieldsEngine.applyGoggleToWebsites(
+            results = response.websites,
+            preset = controls.activeGogglePreset,
+            customDslText = controls.customGoggleDslText
+        )
         if (controls.selectedSourceNodeFilter != null) {
             list = list.filter { it.sourceNode == controls.selectedSourceNodeFilter }
         }
@@ -2102,6 +2937,109 @@ private fun WebsitesResultsList(
                     }
                 }
             }
+
+            // 3b. Live Multi-Website Synthesis & Trust Verification Agent Card
+            val topSynthesizedSites = displayedWebsites.take(4)
+            if (topSynthesizedSites.size >= 2) {
+                item(key = "live_search_synthesis_agent_card") {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .testTag("live_search_synthesis_agent_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "LIVE MULTI-SITE SYNTHESIS AGENT • BM25 TF-IDF VERIFIED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "In-App Reader Ready",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            val synthesizedText = buildString {
+                                topSynthesizedSites.take(3).forEachIndexed { idx, s ->
+                                    val cleanSnippet = s.snippet.trim().removeSuffix(".")
+                                    append("[${idx + 1}] (${s.domain}): $cleanSnippet. ")
+                                }
+                            }
+                            Text(
+                                text = synthesizedText.trim(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Text(
+                                text = "Click any cited website below to read the full verified article inside the built-in ZeroTrace Browser:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                topSynthesizedSites.forEachIndexed { idx, s ->
+                                    AssistChip(
+                                        onClick = {
+                                            onOpenReader(s.title, s.url, s.sourceNode)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.VerifiedUser,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "[${idx + 1}] ${s.domain} (${s.score.trustScorePercent}% Trust)",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 4. First Top #1 and #2 Websites (with 2x2 Sitelinks & Clickable Hyperlinks)
@@ -2132,10 +3070,7 @@ private fun WebsitesResultsList(
                     onTogglePinItem(site.url, site.title, site.domain, site.snippet, "WEBSITE", site.sourceNode)
                 },
                 onOpenExternal = {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.url)))
-                    } catch (_: Exception) {
-                    }
+                    onOpenReader(site.title, site.url, site.sourceNode)
                 }
             )
         }
@@ -2179,10 +3114,7 @@ private fun WebsitesResultsList(
                     onTogglePinItem(site.url, site.title, site.domain, site.snippet, "WEBSITE", site.sourceNode)
                 },
                 onOpenExternal = {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(site.url)))
-                    } catch (_: Exception) {
-                    }
+                    onOpenReader(site.title, site.url, site.sourceNode)
                 }
             )
         }
@@ -2228,7 +3160,7 @@ private fun WebsitesResultsList(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            response.images.take(6).forEach { img ->
+                            response.images.take(8).forEach { img ->
                                 Box(
                                     modifier = Modifier
                                         .size(width = 135.dp, height = 96.dp)
@@ -2237,7 +3169,7 @@ private fun WebsitesResultsList(
                                         .clickable { onOpenImageLightbox(img) }
                                 ) {
                                     AsyncImage(
-                                        model = img.thumbnailUrl,
+                                        model = buildZeroTraceImageRequest(context, img.thumbnailUrl.ifBlank { img.imageUrl }),
                                         contentDescription = img.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -2305,7 +3237,7 @@ private fun WebsitesResultsList(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             AsyncImage(
-                                                model = vid.thumbnailUrl,
+                                                model = buildZeroTraceImageRequest(context, vid.thumbnailUrl),
                                                 contentDescription = vid.title,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -2598,9 +3530,10 @@ private fun KnowledgeSynthesisCard(
                 }
 
                 if (!overview.heroThumbnailUrl.isNullOrBlank()) {
+                    val context = LocalContext.current
                     Spacer(modifier = Modifier.width(12.dp))
                     AsyncImage(
-                        model = overview.heroThumbnailUrl,
+                        model = buildZeroTraceImageRequest(context, overview.heroThumbnailUrl),
                         contentDescription = overview.term,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -2793,14 +3726,14 @@ private fun WebsiteResultCard(
                         )
                     }
                     IconButton(
-                        onClick = onOpenExternal,
+                        onClick = onOpenInPrivacyReader,
                         modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "Open in external browser",
+                            imageVector = Icons.Default.LibraryBooks,
+                            contentDescription = "Read Full Post In-App",
                             modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -2808,24 +3741,45 @@ private fun WebsiteResultCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Title Tag
-            Text(
-                text = site.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold
-            )
+            // Title Tag + Optional Right-Side Thumbnail Preview
+            val context = LocalContext.current
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = site.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold
+                    )
 
-            Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
-            // Meta Description Snippet
-            Text(
-                text = site.snippet,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis
-            )
+                    // Meta Description Snippet
+                    Text(
+                        text = site.snippet,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!site.thumbnailUrl.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    AsyncImage(
+                        model = buildZeroTraceImageRequest(context, site.thumbnailUrl),
+                        contentDescription = site.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(74.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.background)
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -3345,8 +4299,10 @@ private fun ScholarCitationModalDialog(
 private fun ImagesResultsGrid(
     images: List<ImageSearchResult>,
     query: String,
-    onImageClick: (ImageSearchResult) -> Unit
+    onImageClick: (ImageSearchResult) -> Unit,
+    onOpenReader: (String, String, String) -> Unit
 ) {
+    val context = LocalContext.current
     if (images.isEmpty()) {
         Box(
             modifier = Modifier
@@ -3392,13 +4348,28 @@ private fun ImagesResultsGrid(
                             .background(MaterialTheme.colorScheme.background)
                     ) {
                         AsyncImage(
-                            model = img.thumbnailUrl,
+                            model = buildZeroTraceImageRequest(context, img.thumbnailUrl.ifBlank { img.imageUrl }),
                             contentDescription = img.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
                         Surface(
-                            color = Color.Black.copy(alpha = 0.7f),
+                            color = Color.Black.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                        ) {
+                            Text(
+                                text = img.domain,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.72f),
                             shape = RoundedCornerShape(6.dp),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -3422,12 +4393,36 @@ private fun ImagesResultsGrid(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = img.authorOrLicense,
+                            text = "${img.sourceNode} • ${img.authorOrLicense}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onImageClick(img) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("View Image", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onOpenReader(img.title, img.sourcePageUrl, img.sourceNode)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Read Page", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }
@@ -3442,6 +4437,7 @@ private fun VideosResultsList(
     onVideoClick: (VideoSearchResult) -> Unit,
     onOpenReader: (String, String, String) -> Unit
 ) {
+    val context = LocalContext.current
     if (videos.isEmpty()) {
         Box(
             modifier = Modifier
@@ -3491,7 +4487,7 @@ private fun VideosResultsList(
                         contentAlignment = Alignment.Center
                     ) {
                         AsyncImage(
-                            model = video.thumbnailUrl,
+                            model = buildZeroTraceImageRequest(context, video.thumbnailUrl),
                             contentDescription = video.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

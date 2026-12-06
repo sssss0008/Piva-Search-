@@ -70,7 +70,20 @@ class MainActivity : ComponentActivity() {
                     onDeleteDocument = searchViewModel::removeIndexedDocument,
                     onTogglePinItem = searchViewModel::togglePinItem,
                     onUnpinVaultItem = searchViewModel::unpinVaultItem,
-                    onWipeVault = searchViewModel::wipeAllVaultItems
+                    onWipeVault = searchViewModel::wipeAllVaultItems,
+                    onOpenBrowserWorkspace = searchViewModel::setShowBrowserWorkspaceSheet,
+                    onSwitchTab = searchViewModel::switchBrowserTab,
+                    onCloseTab = searchViewModel::closeBrowserTab,
+                    onOpenNewTab = searchViewModel::openNewBrowserTab,
+                    onSelectContainer = searchViewModel::setActiveContainer,
+                    onSetEtpLevel = searchViewModel::setEtpProtectionLevel,
+                    onToggleEtpSetting = searchViewModel::toggleEtpSetting,
+                    onToggleAboutConfigFlag = searchViewModel::toggleAboutConfigFlag,
+                    onExecuteQuickAction = searchViewModel::executeAwesomeBarQuickAction,
+                    onSelectGogglePreset = searchViewModel::setActiveGogglePreset,
+                    onUpdateCustomGoggleDsl = searchViewModel::updateCustomGoggleDsl,
+                    onOpenGogglesDialog = searchViewModel::setShowGogglesDialog,
+                    onSanitizeUrl = searchViewModel::sanitizeCustomUrlInput
                 )
             }
         }

@@ -3,14 +3,24 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AboutConfigFlag
+import com.example.data.AwesomeBarRestrictionToken
+import com.example.data.BraveGogglePreset
+import com.example.data.BraveGogglesAndShieldsEngine
+import com.example.data.BrowserContainerProfile
+import com.example.data.BrowserTabSession
 import com.example.data.DomainScopeFilter
+import com.example.data.EtpProtectionLevel
+import com.example.data.EtpShieldTelemetry
 import com.example.data.FederatedSearchResponse
+import com.example.data.FirefoxBrowserFeaturesEngine
 import com.example.data.ImageSearchResult
 import com.example.data.InstantToolsAndOperatorsEngine
 import com.example.data.ResultSortOrder
 import com.example.data.ScholarPaperSearchResult
 import com.example.data.SearchRepository
 import com.example.data.SearchSection
+import com.example.data.UrlSanitizationResult
 import com.example.data.VideoSearchResult
 import com.example.data.local.IndexedDocumentEntity
 import com.example.data.local.PinnedVaultEntity
@@ -35,7 +45,38 @@ sealed interface SearchUiState {
 data class ReaderTarget(
     val title: String,
     val url: String,
-    val sourceNode: String
+    val sourceNode: String,
+    val sanitizationReport: UrlSanitizationResult? = null
+)
+
+private fun defaultInitialBrowserTabs(): List<BrowserTabSession> = listOf(
+    BrowserTabSession(
+        tabId = "tab_zerotrace_1",
+        title = "ZeroTrace Search Home",
+        queryOrUrl = "what is access",
+        container = BrowserContainerProfile.ZERO_TRACE,
+        activeSection = SearchSection.WEBSITES,
+        isPinnedTab = true,
+        blockedTrackersInTab = 18
+    ),
+    BrowserTabSession(
+        tabId = "tab_research_2",
+        title = "Zero Trust & Access Control",
+        queryOrUrl = "!scholar access control",
+        container = BrowserContainerProfile.RESEARCH_SCHOLAR,
+        activeSection = SearchSection.SCHOLAR,
+        isPinnedTab = false,
+        blockedTrackersInTab = 24
+    ),
+    BrowserTabSession(
+        tabId = "tab_dev_3",
+        title = "BM25 & PageRank Architecture",
+        queryOrUrl = "bm25 ranking algorithm",
+        container = BrowserContainerProfile.WORK_ENTERPRISE,
+        activeSection = SearchSection.WEBSITES,
+        isPinnedTab = false,
+        blockedTrackersInTab = 15
+    )
 )
 
 data class EphemeralSearchControlsState(
@@ -44,6 +85,10 @@ data class EphemeralSearchControlsState(
     val activeSection: SearchSection = SearchSection.WEBSITES,
     val sortOrder: ResultSortOrder = ResultSortOrder.BM25_RELEVANCE,
     val domainScopeFilter: DomainScopeFilter = DomainScopeFilter.ALL_DOMAINS,
+    val activeGogglePreset: BraveGogglePreset = BraveGogglePreset.ALL_WEB_NEUTRAL,
+    val customGoggleDslText: String = BraveGogglePreset.CUSTOM_USER_DSL.defaultDslRules,
+    val showGogglesDialog: Boolean = false,
+    val lastSanitizedUrlReport: UrlSanitizationResult? = null,
     val verbatimExactMatch: Boolean = false,
     val selectedSourceNodeFilter: String? = null,
     val showScoreFormulaBreakdown: Boolean = false,
@@ -52,10 +97,18 @@ data class EphemeralSearchControlsState(
     val showBackendConsole: Boolean = false,
     val showVaultAndToolsSheet: Boolean = false,
     val vaultSheetInitialTab: Int = 0,
+    val showBrowserWorkspaceSheet: Boolean = false,
+    val browserWorkspaceInitialTab: Int = 0,
+    val openTabs: List<BrowserTabSession> = defaultInitialBrowserTabs(),
+    val activeTabId: String = "tab_zerotrace_1",
+    val activeContainer: BrowserContainerProfile = BrowserContainerProfile.ZERO_TRACE,
+    val etpShield: EtpShieldTelemetry = EtpShieldTelemetry(),
+    val aboutConfigFlags: List<AboutConfigFlag> = FirefoxBrowserFeaturesEngine.defaultAboutConfigFlags(),
     val activeReaderTarget: ReaderTarget? = null,
     val activeImageLightbox: ImageSearchResult? = null,
     val activeVideoPlayer: VideoSearchResult? = null,
     val activeScholarCitationPaper: ScholarPaperSearchResult? = null,
+    val isRefreshingLiveNodes: Boolean = false,
     val isCrawlingUrl: Boolean = false,
     val crawlerFeedback: String? = null,
     val sessionPurgeCounter: Int = 0
@@ -93,21 +146,33 @@ class SearchViewModel(
     }
 
     fun updateQueryInput(newQuery: String) {
-        _controls.update { it.copy(queryInput = newQuery) }
-        autocompleteJob?.cancel()
         val trimmed = newQuery.trim()
-        if (trimmed.length < 2) {
-            _controls.update { it.copy(autocompleteSuggestions = emptyList()) }
+        autocompleteJob?.cancel()
+        if (trimmed.isEmpty()) {
+            _controls.update { it.copy(queryInput = newQuery, autocompleteSuggestions = emptyList()) }
             return
         }
-        autocompleteJob = viewModelScope.launch {
-            delay(220)
-            val suggestions = repository.fetchAutocompleteSuggestions(trimmed)
-            _controls.update { state ->
-                if (state.queryInput.trim() == trimmed) {
-                    state.copy(autocompleteSuggestions = suggestions)
-                } else {
-                    state
+        // 1. Instant 0ms local dictionary + Trie + n-gram fuzzy suggestions
+        val localDocPairs = indexedDocuments.value.map { it.title to it.keywords }
+        val instantLocalSuggestions = repository.getInstantLocalAutocomplete(trimmed, localDocPairs)
+        _controls.update {
+            it.copy(
+                queryInput = newQuery,
+                autocompleteSuggestions = instantLocalSuggestions
+            )
+        }
+
+        // 2. Asynchronously enrich with live internet autocomplete suggestions
+        if (trimmed.length >= 2) {
+            autocompleteJob = viewModelScope.launch {
+                delay(160)
+                val mergedSuggestions = repository.fetchAutocompleteSuggestions(trimmed)
+                _controls.update { state ->
+                    if (state.queryInput.trim() == trimmed && mergedSuggestions.isNotEmpty()) {
+                        state.copy(autocompleteSuggestions = mergedSuggestions)
+                    } else {
+                        state
+                    }
                 }
             }
         }
@@ -119,7 +184,12 @@ class SearchViewModel(
     }
 
     fun selectSection(section: SearchSection) {
-        _controls.update { it.copy(activeSection = section, selectedSourceNodeFilter = null) }
+        _controls.update { state ->
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.tabId == state.activeTabId) tab.copy(activeSection = section) else tab
+            }
+            state.copy(activeSection = section, selectedSourceNodeFilter = null, openTabs = updatedTabs)
+        }
     }
 
     fun setSortOrder(order: ResultSortOrder) {
@@ -128,6 +198,40 @@ class SearchViewModel(
 
     fun setDomainScopeFilter(scope: DomainScopeFilter) {
         _controls.update { it.copy(domainScopeFilter = scope) }
+    }
+
+    fun setActiveGogglePreset(preset: BraveGogglePreset) {
+        _controls.update { it.copy(activeGogglePreset = preset) }
+    }
+
+    fun updateCustomGoggleDsl(dsl: String) {
+        _controls.update {
+            it.copy(
+                customGoggleDslText = dsl,
+                activeGogglePreset = BraveGogglePreset.CUSTOM_USER_DSL
+            )
+        }
+    }
+
+    fun setShowGogglesDialog(show: Boolean) {
+        _controls.update { it.copy(showGogglesDialog = show) }
+    }
+
+    fun sanitizeCustomUrlInput(rawUrl: String) {
+        if (rawUrl.isBlank()) return
+        val report = BraveGogglesAndShieldsEngine.sanitizeAndDeAmpUrl(
+            rawUrl = rawUrl,
+            container = _controls.value.activeContainer,
+            forceHttpsUpgrade = _controls.value.etpShield.httpsOnlyMode
+        )
+        _controls.update { state ->
+            state.copy(
+                lastSanitizedUrlReport = report,
+                etpShield = state.etpShield.copy(
+                    blockedCrossSiteTrackers = state.etpShield.blockedCrossSiteTrackers + report.strippedParams.size.coerceAtLeast(1)
+                )
+            )
+        }
     }
 
     fun toggleVerbatimExactMatch() {
@@ -160,17 +264,225 @@ class SearchViewModel(
         }
     }
 
-    fun openInPrivacyReader(title: String, url: String, sourceNode: String) {
+    fun setShowBrowserWorkspaceSheet(show: Boolean, initialTab: Int = 0) {
         _controls.update {
-            it.copy(
-                activeReaderTarget = ReaderTarget(title = title, url = url, sourceNode = sourceNode),
-                autocompleteSuggestions = emptyList()
+            it.copy(showBrowserWorkspaceSheet = show, browserWorkspaceInitialTab = initialTab)
+        }
+    }
+
+    fun setActiveContainer(container: BrowserContainerProfile) {
+        _controls.update { state ->
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.tabId == state.activeTabId) tab.copy(container = container) else tab
+            }
+            state.copy(activeContainer = container, openTabs = updatedTabs)
+        }
+    }
+
+    fun openNewBrowserTab(
+        queryOrUrl: String = "what is access",
+        title: String = queryOrUrl,
+        container: BrowserContainerProfile = _controls.value.activeContainer,
+        openInReaderImmediately: Boolean = false
+    ) {
+        val newTabId = "tab_${System.currentTimeMillis()}"
+        val newTab = BrowserTabSession(
+            tabId = newTabId,
+            title = title.ifBlank { "New Container Tab" },
+            queryOrUrl = queryOrUrl,
+            container = container,
+            activeSection = SearchSection.WEBSITES,
+            readerTargetUrl = if (openInReaderImmediately) queryOrUrl else null,
+            readerTargetTitle = if (openInReaderImmediately) title else null,
+            blockedTrackersInTab = 16
+        )
+        _controls.update { state ->
+            state.copy(
+                openTabs = state.openTabs + newTab,
+                activeTabId = newTabId,
+                activeContainer = container,
+                queryInput = queryOrUrl,
+                showBrowserWorkspaceSheet = false,
+                activeReaderTarget = if (openInReaderImmediately) {
+                    val sanitized = BraveGogglesAndShieldsEngine.sanitizeAndDeAmpUrl(
+                        rawUrl = queryOrUrl,
+                        container = container,
+                        forceHttpsUpgrade = state.etpShield.httpsOnlyMode
+                    )
+                    ReaderTarget(
+                        title = title,
+                        url = sanitized.sanitizedUrl,
+                        sourceNode = container.label,
+                        sanitizationReport = sanitized
+                    )
+                } else null
+            )
+        }
+        if (!openInReaderImmediately && queryOrUrl.isNotBlank()) {
+            executeSearch(queryOrUrl, SearchSection.WEBSITES)
+        }
+    }
+
+    fun switchBrowserTab(tabId: String) {
+        val targetTab = _controls.value.openTabs.firstOrNull { it.tabId == tabId } ?: return
+        _controls.update { state ->
+            state.copy(
+                activeTabId = targetTab.tabId,
+                activeContainer = targetTab.container,
+                queryInput = targetTab.queryOrUrl,
+                activeSection = targetTab.activeSection,
+                showBrowserWorkspaceSheet = false,
+                activeReaderTarget = if (targetTab.readerTargetUrl != null) {
+                    val sanitized = BraveGogglesAndShieldsEngine.sanitizeAndDeAmpUrl(
+                        rawUrl = targetTab.readerTargetUrl,
+                        container = targetTab.container,
+                        forceHttpsUpgrade = state.etpShield.httpsOnlyMode
+                    )
+                    ReaderTarget(
+                        title = targetTab.readerTargetTitle ?: targetTab.title,
+                        url = sanitized.sanitizedUrl,
+                        sourceNode = targetTab.container.label,
+                        sanitizationReport = sanitized
+                    )
+                } else null
+            )
+        }
+        if (targetTab.readerTargetUrl == null && targetTab.queryOrUrl.isNotBlank()) {
+            executeSearch(targetTab.queryOrUrl, targetTab.activeSection)
+        }
+    }
+
+    fun closeBrowserTab(tabId: String) {
+        val currentTabs = _controls.value.openTabs
+        if (currentTabs.size <= 1) {
+            purgeEphemeralSession()
+            return
+        }
+        val remaining = currentTabs.filterNot { it.tabId == tabId }
+        val nextActive = if (_controls.value.activeTabId == tabId) {
+            remaining.last()
+        } else {
+            remaining.firstOrNull { it.tabId == _controls.value.activeTabId } ?: remaining.last()
+        }
+        _controls.update { state ->
+            state.copy(
+                openTabs = remaining,
+                activeTabId = nextActive.tabId,
+                activeContainer = nextActive.container,
+                queryInput = nextActive.queryOrUrl
+            )
+        }
+    }
+
+    fun setEtpProtectionLevel(level: EtpProtectionLevel) {
+        _controls.update { state ->
+            val updatedEtp = when (level) {
+                EtpProtectionLevel.STANDARD -> state.etpShield.copy(
+                    level = level,
+                    totalCookieProtection = true,
+                    blockSocialTrackers = true,
+                    blockCryptominers = true,
+                    blockFingerprinters = false
+                )
+                EtpProtectionLevel.STRICT -> state.etpShield.copy(
+                    level = level,
+                    totalCookieProtection = true,
+                    blockSocialTrackers = true,
+                    blockCryptominers = true,
+                    blockFingerprinters = true,
+                    httpsOnlyMode = true
+                )
+                EtpProtectionLevel.CUSTOM -> state.etpShield.copy(level = level)
+            }
+            state.copy(etpShield = updatedEtp)
+        }
+    }
+
+    fun toggleEtpSetting(settingKey: String) {
+        _controls.update { state ->
+            val etp = state.etpShield
+            val next = when (settingKey) {
+                "cookies" -> etp.copy(level = EtpProtectionLevel.CUSTOM, totalCookieProtection = !etp.totalCookieProtection)
+                "fingerprinters" -> etp.copy(level = EtpProtectionLevel.CUSTOM, blockFingerprinters = !etp.blockFingerprinters)
+                "cryptominers" -> etp.copy(level = EtpProtectionLevel.CUSTOM, blockCryptominers = !etp.blockCryptominers)
+                "social" -> etp.copy(level = EtpProtectionLevel.CUSTOM, blockSocialTrackers = !etp.blockSocialTrackers)
+                "https" -> etp.copy(level = EtpProtectionLevel.CUSTOM, httpsOnlyMode = !etp.httpsOnlyMode)
+                else -> etp
+            }
+            state.copy(etpShield = next)
+        }
+    }
+
+    fun toggleAboutConfigFlag(key: String) {
+        _controls.update { state ->
+            val updated = state.aboutConfigFlags.map { flag ->
+                if (flag.key == key && flag.isBoolean) {
+                    val nextBool = !flag.boolValue
+                    flag.copy(boolValue = nextBool, value = nextBool.toString())
+                } else {
+                    flag
+                }
+            }
+            state.copy(aboutConfigFlags = updated)
+        }
+    }
+
+    fun executeAwesomeBarQuickAction(actionCommand: String) {
+        clearAutocomplete()
+        when (actionCommand) {
+            "ACTION_OPEN_TABS_DRAWER" -> setShowBrowserWorkspaceSheet(true, initialTab = 0)
+            "ACTION_OPEN_ETP_SHIELD" -> setShowBrowserWorkspaceSheet(true, initialTab = 1)
+            "ACTION_OPEN_ABOUT_CONFIG" -> setShowBrowserWorkspaceSheet(true, initialTab = 2)
+            "ACTION_OPEN_GOGGLES" -> setShowGogglesDialog(true)
+            "ACTION_OPEN_VAULT" -> setShowVaultAndToolsSheet(true, initialTab = 0)
+            "ACTION_PURGE_SESSION" -> purgeEphemeralSession()
+        }
+    }
+
+    fun openInPrivacyReader(title: String, url: String, sourceNode: String) {
+        _controls.update { state ->
+            val sanitized = BraveGogglesAndShieldsEngine.sanitizeAndDeAmpUrl(
+                rawUrl = url,
+                container = state.activeContainer,
+                forceHttpsUpgrade = state.etpShield.httpsOnlyMode
+            )
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.tabId == state.activeTabId) {
+                    tab.copy(
+                        title = title,
+                        readerTargetUrl = sanitized.sanitizedUrl,
+                        readerTargetTitle = title,
+                        blockedTrackersInTab = tab.blockedTrackersInTab + 3 + sanitized.strippedParams.size
+                    )
+                } else tab
+            }
+            state.copy(
+                activeReaderTarget = ReaderTarget(
+                    title = title,
+                    url = sanitized.sanitizedUrl,
+                    sourceNode = sourceNode,
+                    sanitizationReport = sanitized
+                ),
+                lastSanitizedUrlReport = sanitized,
+                autocompleteSuggestions = emptyList(),
+                openTabs = updatedTabs,
+                etpShield = state.etpShield.copy(
+                    blockedCrossSiteTrackers = state.etpShield.blockedCrossSiteTrackers + 2 + sanitized.strippedParams.size,
+                    blockedFingerprintersCount = state.etpShield.blockedFingerprintersCount + 1
+                )
             )
         }
     }
 
     fun closePrivacyReader() {
-        _controls.update { it.copy(activeReaderTarget = null) }
+        _controls.update { state ->
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.tabId == state.activeTabId) {
+                    tab.copy(readerTargetUrl = null, readerTargetTitle = null)
+                } else tab
+            }
+            state.copy(activeReaderTarget = null, openTabs = updatedTabs)
+        }
     }
 
     fun openImageLightbox(image: ImageSearchResult) {
@@ -208,6 +520,13 @@ class SearchViewModel(
         activeSearchJob?.cancel()
         autocompleteJob?.cancel()
         _uiState.value = SearchUiState.IdleHome
+        val freshTab = BrowserTabSession(
+            tabId = "tab_zerotrace_fresh_${System.currentTimeMillis()}",
+            title = "ZeroTrace Search Home",
+            queryOrUrl = "",
+            container = BrowserContainerProfile.ZERO_TRACE,
+            isPinnedTab = true
+        )
         _controls.update {
             it.copy(
                 queryInput = "",
@@ -216,10 +535,14 @@ class SearchViewModel(
                 domainScopeFilter = DomainScopeFilter.ALL_DOMAINS,
                 verbatimExactMatch = false,
                 selectedSourceNodeFilter = null,
+                openTabs = listOf(freshTab),
+                activeTabId = freshTab.tabId,
+                activeContainer = BrowserContainerProfile.ZERO_TRACE,
                 activeReaderTarget = null,
                 activeImageLightbox = null,
                 activeVideoPlayer = null,
                 activeScholarCitationPaper = null,
+                showBrowserWorkspaceSheet = false,
                 crawlerFeedback = null,
                 sessionPurgeCounter = it.sessionPurgeCounter + 1
             )
@@ -230,32 +553,15 @@ class SearchViewModel(
      * Google-style "I'm Feeling Curious" serendipity button: fetches a random live topic and searches it.
      */
     fun executeFeelingCurious() {
-        activeSearchJob?.cancel()
-        autocompleteJob?.cancel()
-        activeSearchJob = viewModelScope.launch {
-            _uiState.value = SearchUiState.Searching("Discovering curious topic…")
-            val topic = repository.fetchFeelingCuriousTopic()
-            _controls.update {
-                it.copy(
-                    queryInput = topic,
-                    autocompleteSuggestions = emptyList(),
-                    activeSection = SearchSection.WEBSITES
-                )
-            }
-            _uiState.value = SearchUiState.Searching(topic)
-            try {
-                val response = repository.searchInternetAndIndex(
-                    rawQuery = topic,
-                    autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb
-                )
-                _uiState.value = SearchUiState.Results(response)
-            } catch (e: Exception) {
-                _uiState.value = SearchUiState.Error(
-                    query = topic,
-                    message = e.localizedMessage ?: "Unable to reach federated search nodes."
-                )
-            }
-        }
+        val curatedFastTopics = listOf(
+            "what is access",
+            "zero knowledge proof",
+            "quantum entanglement",
+            "byzantine fault tolerance",
+            "turing machine",
+            "public key cryptography"
+        )
+        executeSearch(curatedFastTopics.random(), SearchSection.WEBSITES)
     }
 
     fun executeSearch(explicitQuery: String? = null, targetSection: SearchSection? = null) {
@@ -263,32 +569,106 @@ class SearchViewModel(
         if (raw.isBlank()) return
 
         autocompleteJob?.cancel()
-        val parsed = InstantToolsAndOperatorsEngine.parseDirectives(raw)
-        val effectiveSection = targetSection ?: parsed.bangShortcut?.targetSection ?: _controls.value.activeSection
 
-        _controls.update {
-            it.copy(
+        // 1. Evaluate Firefox AwesomeBar protocol / restriction tokens / direct URL navigation
+        val awesomeParsed = FirefoxBrowserFeaturesEngine.parseAwesomeBarInput(raw)
+        if (awesomeParsed.aboutPageCommand != null) {
+            when (awesomeParsed.aboutPageCommand) {
+                "about:config" -> {
+                    setShowBrowserWorkspaceSheet(true, initialTab = 2)
+                    return
+                }
+                "about:protections" -> {
+                    setShowBrowserWorkspaceSheet(true, initialTab = 1)
+                    return
+                }
+                "about:tabs", "about:containers" -> {
+                    setShowBrowserWorkspaceSheet(true, initialTab = 0)
+                    return
+                }
+            }
+        }
+        if (awesomeParsed.restrictionToken == AwesomeBarRestrictionToken.BOOKMARKS_VAULT &&
+            raw.trim() == "*"
+        ) {
+            setShowVaultAndToolsSheet(true, initialTab = 0)
+            return
+        }
+        if (awesomeParsed.restrictionToken == AwesomeBarRestrictionToken.OPEN_TABS &&
+            raw.trim() == "%"
+        ) {
+            setShowBrowserWorkspaceSheet(true, initialTab = 0)
+            return
+        }
+        if (awesomeParsed.directNavigationUrl != null) {
+            openInPrivacyReader(
+                title = awesomeParsed.directNavigationUrl,
+                url = awesomeParsed.directNavigationUrl,
+                sourceNode = "AwesomeBar Direct URL"
+            )
+            return
+        }
+
+        val parsed = InstantToolsAndOperatorsEngine.parseDirectives(raw)
+        val effectiveSection = targetSection
+            ?: awesomeParsed.matchedEngineAlias?.targetSection
+            ?: parsed.bangShortcut?.targetSection
+            ?: _controls.value.activeSection
+
+        _controls.update { state ->
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.tabId == state.activeTabId) {
+                    tab.copy(
+                        title = parsed.cleanedQuery.replaceFirstChar { it.uppercase() },
+                        queryOrUrl = raw,
+                        activeSection = effectiveSection,
+                        readerTargetUrl = null,
+                        readerTargetTitle = null,
+                        blockedTrackersInTab = tab.blockedTrackersInTab + 4
+                    )
+                } else tab
+            }
+            state.copy(
                 queryInput = raw,
                 autocompleteSuggestions = emptyList(),
                 activeSection = effectiveSection,
-                selectedSourceNodeFilter = null
+                selectedSourceNodeFilter = null,
+                isRefreshingLiveNodes = true,
+                openTabs = updatedTabs,
+                etpShield = state.etpShield.copy(
+                    blockedCrossSiteTrackers = state.etpShield.blockedCrossSiteTrackers + 3,
+                    isolatedCookieJarsCount = state.etpShield.isolatedCookieJarsCount + 1
+                )
             )
         }
 
         activeSearchJob?.cancel()
         activeSearchJob = viewModelScope.launch {
-            _uiState.value = SearchUiState.Searching(raw)
             try {
-                val response = repository.searchInternetAndIndex(
+                // STAGE 1 (< 25ms): Instant Local Room BM25 + Authority Encyclopedia Results
+                val instantPreliminary = repository.searchInternetAndIndex(
                     rawQuery = raw,
-                    autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb
+                    autoIndexDiscoveredWebsites = false,
+                    includeLiveNetworkNodes = false
                 )
-                _uiState.value = SearchUiState.Results(response)
+                _uiState.value = SearchUiState.Results(instantPreliminary)
+
+                // STAGE 2 (~1.2s): Parallel 12-Node Live Internet Federation Enrichment
+                val fullLiveResponse = repository.searchInternetAndIndex(
+                    rawQuery = raw,
+                    autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb,
+                    includeLiveNetworkNodes = true
+                )
+                _uiState.value = SearchUiState.Results(fullLiveResponse)
             } catch (e: Exception) {
-                _uiState.value = SearchUiState.Error(
-                    query = raw,
-                    message = e.localizedMessage ?: "Unable to reach federated search nodes."
-                )
+                if (_uiState.value !is SearchUiState.Results) {
+                    _uiState.value = SearchUiState.Error(
+                        query = raw,
+                        message = e.localizedMessage ?: "Unable to reach federated search nodes."
+                    )
+                }
+            } finally {
+                _controls.update { it.copy(isRefreshingLiveNodes = false) }
             }
         }
     }

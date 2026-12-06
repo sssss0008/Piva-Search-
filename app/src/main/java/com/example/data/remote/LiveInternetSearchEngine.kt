@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -24,20 +25,20 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
- * Multi-Source 10-Node Open-Source Live Internet Search Aggregator, Live Autocomplete Provider,
- * Crossref Academic Scholar Engine, and On-Demand Public Web Crawler.
+ * Multi-Source 12-Node Open-Source Live Internet Search Aggregator, Live Autocomplete Provider,
+ * Crossref/OpenAlex Academic Scholar Engine, and On-Demand Public Web Crawler.
  */
 class LiveInternetSearchEngine {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(2100, TimeUnit.MILLISECONDS)
+        .readTimeout(2300, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()
                 .header(
                     "User-Agent",
-                    "ZeroTraceSearch/1.0 (Android; Open-Source Privacy Search Platform; +https://en.wikipedia.org)"
+                    "ZeroTraceSearch/3.0 (Android; Open-Source Privacy Search Platform; +https://en.wikipedia.org)"
                 )
                 .header("Accept", "application/json, text/html;q=0.9")
                 .header("DNT", "1")
@@ -577,8 +578,9 @@ class LiveInternetSearchEngine {
         val images = mutableListOf<ImageSearchResult>()
         val commonsWebsites = mutableListOf<WebsiteSearchResult>()
 
+        // 1. Wikimedia Commons File Namespace (supports bitmaps, diagrams, and SVG->PNG 640px thumbnails)
         try {
-            val gsrSearch = encode("filetype:bitmap $coreSubject")
+            val gsrSearch = encode(coreSubject)
             val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=$gsrSearch&gsrnamespace=6&gsrlimit=18&prop=imageinfo&iiprop=url|dimensions|mime|extmetadata&iiurlwidth=640&format=json"
             val body = getJson(url)
             if (body != null) {
@@ -598,9 +600,14 @@ class LiveInternetSearchEngine {
                     val fullUrl = ii.optString("url")
                     val thumbUrl = ii.optString("thumburl").ifBlank { fullUrl }
                     val descUrl = ii.optString("descriptionurl").ifBlank { fullUrl }
-                    val width = ii.optInt("width", 800)
-                    val height = ii.optInt("height", 600)
+                    val width = ii.optInt("width", 800).coerceAtLeast(320)
+                    val height = ii.optInt("height", 600).coerceAtLeast(240)
                     val mime = ii.optString("mime", "image/jpeg")
+
+                    // Skip audio/video/pdf files when building image results
+                    if (mime.startsWith("audio/") || mime.startsWith("video/") || mime.contains("pdf")) {
+                        continue
+                    }
 
                     val extMeta = ii.optJSONObject("extmetadata")
                     val license = extMeta?.optJSONObject("LicenseShortName")?.optString("value")
@@ -613,16 +620,16 @@ class LiveInternetSearchEngine {
                         val score = Bm25RankingEngine.scoreDocument(
                             rawQuery = rawQuery,
                             title = cleanTitle,
-                            snippet = "$license $artist",
+                            snippet = "$license $artist $coreSubject",
                             urlOrDomain = descUrl,
-                            baseDomainAuthority = 0.91,
+                            baseDomainAuthority = 0.92,
                             nodeWeight = weight
                         )
                         images.add(
                             ImageSearchResult(
                                 id = "commons_img_$key",
                                 title = cleanTitle,
-                                imageUrl = fullUrl,
+                                imageUrl = thumbUrl,
                                 thumbnailUrl = thumbUrl,
                                 sourcePageUrl = descUrl,
                                 domain = "commons.wikimedia.org",
@@ -654,8 +661,166 @@ class LiveInternetSearchEngine {
                     }
                 }
             }
+        } catch (_: Exception) {
+        }
 
-            // Also fetch Wikimedia Commons Category & Gallery Web Pages (Namespace 0 & 14)
+        // 2. Wikipedia PageImages API (High-res encyclopedic article diagrams & photos)
+        try {
+            val wikiImgUrl = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encode(coreSubject)}&gsrlimit=12&prop=pageimages|extracts&piprop=thumbnail|original&pithumbsize=640&exintro=1&explaintext=1&exchars=180&format=json"
+            val wikiImgBody = getJson(wikiImgUrl)
+            if (wikiImgBody != null) {
+                val pages = JSONObject(wikiImgBody).optJSONObject("query")?.optJSONObject("pages")
+                val keys = pages?.keys()
+                while (keys != null && keys.hasNext()) {
+                    val key = keys.next()
+                    val page = pages.optJSONObject(key) ?: continue
+                    val title = page.optString("title")
+                    val thumbObj = page.optJSONObject("thumbnail")
+                    val origObj = page.optJSONObject("original")
+                    val thumbUrl = thumbObj?.optString("source").orEmpty()
+                    val fullUrl = origObj?.optString("source")?.takeIf {
+                        !it.endsWith(".svg", ignoreCase = true) && !it.endsWith(".tif", ignoreCase = true)
+                    } ?: thumbUrl
+                    val width = thumbObj?.optInt("width", 640) ?: 640
+                    val height = thumbObj?.optInt("height", 480) ?: 480
+                    val extract = page.optString("extract").ifBlank { "Wikipedia encyclopedic illustration for $title." }
+                    if (title.isNotBlank() && thumbUrl.startsWith("http")) {
+                        val pageUrl = "https://en.wikipedia.org/wiki/${encode(title.replace(" ", "_"))}"
+                        val score = Bm25RankingEngine.scoreDocument(
+                            rawQuery = rawQuery,
+                            title = title,
+                            snippet = extract,
+                            urlOrDomain = pageUrl,
+                            baseDomainAuthority = 0.96,
+                            nodeWeight = weight
+                        )
+                        images.add(
+                            ImageSearchResult(
+                                id = "wiki_pageimg_$key",
+                                title = "$title — Wikipedia Illustration",
+                                imageUrl = fullUrl.ifBlank { thumbUrl },
+                                thumbnailUrl = thumbUrl,
+                                sourcePageUrl = pageUrl,
+                                domain = "en.wikipedia.org",
+                                width = width,
+                                height = height,
+                                mimeType = "image/jpeg",
+                                authorOrLicense = "CC BY-SA 4.0 • Wikipedia Encyclopedia",
+                                sourceNode = "Wikipedia Visual Graph",
+                                score = score.totalScore + 1.2
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // 3. Internet Archive Digital Library & Museum Image Services (archive.org/services/img)
+        try {
+            val iaQuery = encode("($coreSubject) AND mediatype:(image OR texts)")
+            val iaUrl = "https://archive.org/advancedsearch.php?q=$iaQuery&fl[]=identifier,title,creator,mediatype&rows=8&page=1&output=json"
+            val iaBody = getJson(iaUrl)
+            if (iaBody != null) {
+                val docs = JSONObject(iaBody).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
+                for (i in 0 until docs.length()) {
+                    val d = docs.getJSONObject(i)
+                    val id = d.optString("identifier")
+                    val title = d.optString("title").ifBlank { id }
+                    val creator = d.optString("creator").ifBlank { "Internet Archive Collection" }
+                    val mediaType = d.optString("mediatype", "image")
+                    if (id.isNotBlank()) {
+                        val imgUrl = "https://archive.org/services/img/$id"
+                        val detailsUrl = "https://archive.org/details/$id"
+                        val score = Bm25RankingEngine.scoreDocument(
+                            rawQuery = rawQuery,
+                            title = title,
+                            snippet = "Internet Archive $mediaType visual record by $creator",
+                            urlOrDomain = detailsUrl,
+                            baseDomainAuthority = 0.92,
+                            nodeWeight = weight
+                        )
+                        images.add(
+                            ImageSearchResult(
+                                id = "ia_img_$id",
+                                title = title,
+                                imageUrl = imgUrl,
+                                thumbnailUrl = imgUrl,
+                                sourcePageUrl = detailsUrl,
+                                domain = "archive.org",
+                                width = 640,
+                                height = 480,
+                                mimeType = "image/jpeg",
+                                authorOrLicense = "Open Archive • ${creator.take(32)}",
+                                sourceNode = "Internet Archive Media",
+                                score = score.totalScore
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // 4. NASA Open Image & Science Library API (images-api.nasa.gov)
+        try {
+            val nasaUrl = "https://images-api.nasa.gov/search?q=${encode(coreSubject)}&media_type=image&page_size=6"
+            val nasaBody = getJson(nasaUrl)
+            if (nasaBody != null) {
+                val items = JSONObject(nasaBody).optJSONObject("collection")?.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until items.length()) {
+                    val item = items.getJSONObject(i)
+                    val dataArr = item.optJSONArray("data")
+                    val linksArr = item.optJSONArray("links")
+                    if (dataArr != null && dataArr.length() > 0 && linksArr != null && linksArr.length() > 0) {
+                        val d = dataArr.getJSONObject(0)
+                        val nasaId = d.optString("nasa_id", "nasa_$i")
+                        val title = d.optString("title", coreSubject)
+                        val desc = d.optString("description", "NASA public domain scientific visual archive.")
+                        val center = d.optString("center", "NASA")
+                        var thumbUrl = ""
+                        for (k in 0 until linksArr.length()) {
+                            val l = linksArr.getJSONObject(k)
+                            if (l.optString("render") == "image" || l.optString("rel") == "preview") {
+                                thumbUrl = l.optString("href")
+                                break
+                            }
+                        }
+                        if (thumbUrl.startsWith("http")) {
+                            val pageUrl = "https://images.nasa.gov/details/$nasaId"
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = desc.take(200),
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.95,
+                                nodeWeight = weight
+                            )
+                            images.add(
+                                ImageSearchResult(
+                                    id = "nasa_img_$nasaId",
+                                    title = title,
+                                    imageUrl = thumbUrl,
+                                    thumbnailUrl = thumbUrl,
+                                    sourcePageUrl = pageUrl,
+                                    domain = "images.nasa.gov",
+                                    width = 800,
+                                    height = 600,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "Public Domain • $center",
+                                    sourceNode = "NASA Open Media",
+                                    score = score.totalScore
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // 5. Also fetch Wikimedia Commons Category & Gallery Web Pages (Namespace 0 & 14)
+        try {
             val catUrl = "https://commons.wikimedia.org/w/api.php?action=query&list=search&srsearch=${encode(coreSubject)}&srnamespace=0|14&srlimit=6&format=json"
             val catBody = getJson(catUrl)
             if (catBody != null) {
@@ -697,16 +862,19 @@ class LiveInternetSearchEngine {
         }
 
         val elapsed = System.currentTimeMillis() - start
+        val distinctImages = images
+            .distinctBy { it.thumbnailUrl }
+            .sortedByDescending { it.score }
         LiveNodeBundle(
             websites = commonsWebsites,
-            images = images.sortedByDescending { it.score },
+            images = distinctImages,
             telemetry = NodeTelemetry(
                 nodeId = "wikimedia_commons",
-                nodeName = "Wikimedia Commons Web & Media",
+                nodeName = "Multi-Source Visual & Commons Media",
                 latencyMs = elapsed,
-                resultCount = images.size + commonsWebsites.size,
+                resultCount = distinctImages.size + commonsWebsites.size,
                 isLiveInternet = true,
-                status = if (images.isNotEmpty() || commonsWebsites.isNotEmpty()) "LIVE" else "STANDBY"
+                status = if (distinctImages.isNotEmpty() || commonsWebsites.isNotEmpty()) "LIVE" else "STANDBY"
             )
         )
     }
@@ -2069,7 +2237,8 @@ class LiveInternetSearchEngine {
     }
 
     /**
-     * Executes all enabled live internet search nodes concurrently in parallel.
+     * Executes all enabled live internet search nodes concurrently in parallel with a strict 2,200ms
+     * non-blocking per-node deadline so slow external servers never delay search results.
      */
     suspend fun executeFederatedLiveSearch(
         rawQuery: String,
@@ -2082,43 +2251,43 @@ class LiveInternetSearchEngine {
 
         val jobs = buildList {
             if (isEnabled("mediawiki_live")) {
-                add(async { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) })
+                add(async { withTimeoutOrNull(2200L) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) } })
             }
             if (isEnabled("wikimedia_britannica_hub")) {
-                add(async { fetchGlobalEncyclopediasAndSisterPortals(rawQuery, coreSubject, weightOf("wikimedia_britannica_hub")) })
+                add(async { withTimeoutOrNull(2200L) { fetchGlobalEncyclopediasAndSisterPortals(rawQuery, coreSubject, weightOf("wikimedia_britannica_hub")) } })
             }
             if (isEnabled("duckduckgo_instant")) {
-                add(async { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) })
+                add(async { withTimeoutOrNull(2000L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) } })
             }
             if (isEnabled("algolia_hn_web")) {
-                add(async { fetchAlgoliaWebIndex(rawQuery, coreSubject, weightOf("algolia_hn_web")) })
+                add(async { withTimeoutOrNull(2000L) { fetchAlgoliaWebIndex(rawQuery, coreSubject, weightOf("algolia_hn_web")) } })
             }
             if (isEnabled("wikimedia_commons")) {
-                add(async { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
+                add(async { withTimeoutOrNull(2400L) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) } })
             }
             if (isEnabled("internet_archive_media")) {
-                add(async { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
+                add(async { withTimeoutOrNull(2200L) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) } })
             }
             if (isEnabled("crossref_scholar_api")) {
-                add(async { fetchCrossrefScholarPapers(rawQuery, coreSubject, weightOf("crossref_scholar_api")) })
+                add(async { withTimeoutOrNull(2200L) { fetchCrossrefScholarPapers(rawQuery, coreSubject, weightOf("crossref_scholar_api")) } })
             }
             if (isEnabled("openalex_academic_graph")) {
-                add(async { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) })
+                add(async { withTimeoutOrNull(2200L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) } })
             }
             if (isEnabled("github_open_source")) {
-                add(async { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) })
+                add(async { withTimeoutOrNull(2200L) { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) } })
             }
             if (isEnabled("live_news_feed")) {
-                add(async { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
+                add(async { withTimeoutOrNull(2000L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) } })
             }
             if (isEnabled("open_knowledge_lexicon")) {
-                add(async { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) })
+                add(async { withTimeoutOrNull(2000L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) } })
             }
             if (isEnabled("reddit_community_web")) {
-                add(async { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
+                add(async { withTimeoutOrNull(2000L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) } })
             }
         }
 
-        jobs.map { it.await() }
+        jobs.mapNotNull { it.await() }
     }
 }

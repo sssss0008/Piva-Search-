@@ -2,39 +2,43 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Cyber-Obsidian & Zero-Trace Prism Palette
-val ObsidianBackground = Color(0xFF070D15)
-val ObsidianSurface = Color(0xFF0E1724)
-val ObsidianSurfaceElevated = Color(0xFF152234)
-val ObsidianSurfaceBright = Color(0xFF1D2E45)
+// Quantum Prism & Aurora Mint-Amethyst Command Deck Palette
+// Distinct from Brave's Orange/Lion and Firefox's Orange/Purple
+val ObsidianBackground = Color(0xFF060913)
+val ObsidianSurface = Color(0xFF0C1222)
+val ObsidianSurfaceElevated = Color(0xFF141D35)
+val ObsidianSurfaceBright = Color(0xFF1E2B4D)
 
-val ElectricCyan = Color(0xFF00E5FF)
-val ElectricCyanContainer = Color(0xFF003844)
-val OnElectricCyanContainer = Color(0xFFB3F7FF)
+// Primary: Electric Aurora Mint-Teal
+val ElectricCyan = Color(0xFF00F5D4)
+val ElectricCyanContainer = Color(0xFF003B34)
+val OnElectricCyanContainer = Color(0xFFB8FFF3)
 
-val EmeraldMint = Color(0xFF10B981)
-val EmeraldMintContainer = Color(0xFF063B2A)
-val OnEmeraldMintContainer = Color(0xFFA7F3D0)
+// Secondary: Quantum Amethyst Violet
+val EmeraldMint = Color(0xFFC084FC)
+val EmeraldMintContainer = Color(0xFF331454)
+val OnEmeraldMintContainer = Color(0xFFF3E8FF)
 
-val AmberPulse = Color(0xFFF59E0B)
-val AmberPulseContainer = Color(0xFF3E2704)
-val OnAmberPulseContainer = Color(0xFFFDE68A)
+// Tertiary: Laser Sky Blue
+val AmberPulse = Color(0xFF38BDF8)
+val AmberPulseContainer = Color(0xFF082F49)
+val OnAmberPulseContainer = Color(0xFFE0F2FE)
 
-val CoralAlert = Color(0xFFEF4444)
-val CoralAlertContainer = Color(0xFF451212)
+val CoralAlert = Color(0xFFF43F5E)
+val CoralAlertContainer = Color(0xFF4C0519)
 
-val SlateTextPrimary = Color(0xFFF1F5F9)
-val SlateTextSecondary = Color(0xFF94A3B8)
-val SlateOutline = Color(0xFF263850)
+val SlateTextPrimary = Color(0xFFF8FAFC)
+val SlateTextSecondary = Color(0xFFA5B4FC)
+val SlateOutline = Color(0xFF2E3C62)
 
-// Clean Daylight Palette for optional Light Mode
-val DaylightBackground = Color(0xFFF4F7FB)
+// Crisp Arctic Daylight Palette for Light Mode
+val DaylightBackground = Color(0xFFF5F3FF)
 val DaylightSurface = Color(0xFFFFFFFF)
-val DaylightSurfaceElevated = Color(0xFFE9F0F8)
-val DaylightPrimary = Color(0xFF006778)
-val DaylightPrimaryContainer = Color(0xFFC4F2FF)
-val DaylightSecondary = Color(0xFF067655)
-val DaylightSecondaryContainer = Color(0xFFD1FAE5)
-val DaylightTextPrimary = Color(0xFF0B1524)
-val DaylightTextSecondary = Color(0xFF475569)
-val DaylightOutline = Color(0xFFCBD5E1)
+val DaylightSurfaceElevated = Color(0xFFEDE9FE)
+val DaylightPrimary = Color(0xFF0D9488)
+val DaylightPrimaryContainer = Color(0xFFCCFBF1)
+val DaylightSecondary = Color(0xFF7E22CE)
+val DaylightSecondaryContainer = Color(0xFFF3E8FF)
+val DaylightTextPrimary = Color(0xFF0F172A)
+val DaylightTextSecondary = Color(0xFF4C1D95)
+val DaylightOutline = Color(0xFFC4B5FD)

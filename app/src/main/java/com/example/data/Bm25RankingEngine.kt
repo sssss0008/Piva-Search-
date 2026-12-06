@@ -523,4 +523,97 @@ object Bm25RankingEngine {
             matchedTerms = matchedTerms
         )
     }
+
+    data class CorpusBm25Stats(
+        val totalDocuments: Int,
+        val averageDocumentLength: Double,
+        val termDocumentFrequencies: Map<String, Int>
+    )
+
+    /**
+     * Computes actual corpus-wide Document Frequency df(t), total corpus size N, and average
+     * document length avgdl across a collection of candidate documents so BM25 IDF weights rare,
+     * high-significance keywords higher than common words.
+     */
+    fun computeCorpusStatistics(
+        rawQuery: String,
+        documents: List<Triple<String, String, String>> // (title, snippet, keywordsAndUrl)
+    ): CorpusBm25Stats {
+        if (documents.isEmpty()) {
+            return CorpusBm25Stats(
+                totalDocuments = 1,
+                averageDocumentLength = 45.0,
+                termDocumentFrequencies = emptyMap()
+            )
+        }
+        val coreSubject = extractCoreSubject(rawQuery)
+        val queryTokens = tokenize(coreSubject, filterStopWords = true).distinct()
+            .ifEmpty { tokenize(rawQuery, filterStopWords = false).distinct() }
+
+        val dfMap = mutableMapOf<String, Int>()
+        var totalTokenCount = 0
+
+        for ((title, snippet, extra) in documents) {
+            val docTokens = tokenize("$title $snippet $extra", filterStopWords = false)
+            totalTokenCount += max(1, docTokens.size)
+            val docStems = docTokens.map { stemWord(it) }.toSet()
+            val docTokenSet = docTokens.toSet()
+
+            for (qTerm in queryTokens) {
+                val qStem = stemWord(qTerm)
+                val appears = qTerm in docTokenSet ||
+                    qStem in docStems ||
+                    docTokenSet.any { it.startsWith(qTerm) || computeBigramSimilarity(it, qTerm) >= 0.80 }
+                if (appears) {
+                    dfMap[qTerm] = (dfMap[qTerm] ?: 0) + 1
+                }
+            }
+        }
+
+        val n = documents.size.coerceAtLeast(1)
+        val avgDl = (totalTokenCount.toDouble() / n.toDouble()).coerceAtLeast(12.0)
+        return CorpusBm25Stats(
+            totalDocuments = n,
+            averageDocumentLength = avgDl,
+            termDocumentFrequencies = dfMap
+        )
+    }
+
+    /**
+     * Re-scores and ranks a candidate corpus of WebsiteSearchResult items using true corpus-level
+     * Okapi BM25 TF-IDF (actual df(t), N, and avgdl across all retrieved documents) combined with
+     * multi-engine consensus and domain authority.
+     */
+    fun rankCorpusWithBm25TfIdf(
+        rawQuery: String,
+        candidates: List<WebsiteSearchResult>
+    ): List<WebsiteSearchResult> {
+        if (candidates.isEmpty()) return emptyList()
+        val corpusTriples = candidates.map {
+            Triple(it.title, it.snippet, "${it.domain} ${it.url} ${it.tags.joinToString(" ")}")
+        }
+        val stats = computeCorpusStatistics(rawQuery, corpusTriples)
+
+        return candidates.map { site ->
+            val baseAuth = (site.score.domainAuthority / 3.3).coerceIn(0.75, 0.99)
+            val recomputed = scoreDocument(
+                rawQuery = rawQuery,
+                title = site.title,
+                snippet = site.snippet,
+                urlOrDomain = "${site.domain} ${site.url}",
+                keywords = site.tags.joinToString(" "),
+                baseDomainAuthority = baseAuth,
+                nodeWeight = 1.0,
+                explicitBacklinks = site.score.backlinkCount,
+                explicitCitations = site.score.citationCount,
+                avgDocLen = stats.averageDocumentLength,
+                totalDocsInPool = stats.totalDocuments.coerceAtLeast(15),
+                termDocFreqs = stats.termDocumentFrequencies
+            )
+            site.copy(score = recomputed)
+        }.sortedWith(
+            compareByDescending<WebsiteSearchResult> { it.score.bm25Score * 1.45 + it.score.totalScore }
+                .thenByDescending { it.score.trustScorePercent }
+        )
+    }
 }

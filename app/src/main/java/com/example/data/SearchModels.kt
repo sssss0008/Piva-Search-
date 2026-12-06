@@ -244,3 +244,150 @@ data class FederatedSearchResponse(
     val nodeTelemetries: List<NodeTelemetry>,
     val totalResultsCount: Int
 )
+
+enum class BrowserContainerProfile(
+    val id: String,
+    val label: String,
+    val shortBadge: String,
+    val accentHex: Long,
+    val isolationSummary: String
+) {
+    ZERO_TRACE(
+        id = "container_zerotrace",
+        label = "Zero-Trace Ephemeral",
+        shortBadge = "Zero-Trace",
+        accentHex = 0xFF00E5FF,
+        isolationSummary = "Ephemeral RAM-only sandbox • Zero cookies or storage persisted"
+    ),
+    PERSONAL(
+        id = "container_personal",
+        label = "Personal Container",
+        shortBadge = "Personal",
+        accentHex = 0xFF38BDF8,
+        isolationSummary = "First-Party Isolated cookie jar for general web & encyclopedias"
+    ),
+    RESEARCH_SCHOLAR(
+        id = "container_research",
+        label = "Research & Scholar",
+        shortBadge = "Research",
+        accentHex = 0xFF10B981,
+        isolationSummary = "Academic DOI, Crossref, OpenAlex & Wikipedia isolated research container"
+    ),
+    WORK_ENTERPRISE(
+        id = "container_work",
+        label = "Work & Dev Ops",
+        shortBadge = "Work/Dev",
+        accentHex = 0xFFF59E0B,
+        isolationSummary = "Isolated technical documentation, GitHub & architecture container"
+    ),
+    STRICT_SECURITY(
+        id = "container_strict",
+        label = "Strict Vault Container",
+        shortBadge = "Strict Guard",
+        accentHex = 0xFFF43F5E,
+        isolationSummary = "Maximum fingerprinting resistance + strict script/tracker quarantine"
+    )
+}
+
+data class BrowserTabSession(
+    val tabId: String,
+    val title: String,
+    val queryOrUrl: String,
+    val container: BrowserContainerProfile = BrowserContainerProfile.ZERO_TRACE,
+    val activeSection: SearchSection = SearchSection.WEBSITES,
+    val readerTargetUrl: String? = null,
+    val readerTargetTitle: String? = null,
+    val isPinnedTab: Boolean = false,
+    val isPrivateZeroTrace: Boolean = true,
+    val blockedTrackersInTab: Int = 14
+)
+
+enum class EtpProtectionLevel(val label: String, val summary: String) {
+    STANDARD(
+        "Standard ETP",
+        "Balanced protection: blocks social trackers, cross-site tracking cookies (Total Cookie Protection), and cryptominers."
+    ),
+    STRICT(
+        "Strict ETP (ZeroTrace Default)",
+        "Maximum protection: blocks all known trackers, fingerprinters, canvas/font readout, cryptominers, and suspicious scripts."
+    ),
+    CUSTOM(
+        "Custom ETP Rules",
+        "Granular user-defined tracker, cookie isolation, fingerprinter, and HTTPS-Only rules."
+    )
+}
+
+data class EtpShieldTelemetry(
+    val level: EtpProtectionLevel = EtpProtectionLevel.STRICT,
+    val totalCookieProtection: Boolean = true,
+    val blockFingerprinters: Boolean = true,
+    val blockCryptominers: Boolean = true,
+    val blockSocialTrackers: Boolean = true,
+    val httpsOnlyMode: Boolean = true,
+    val dnsOverHttpsProvider: String = "Cloudflare 1.1.1.1 (DoH Encrypted)",
+    val blockedCrossSiteTrackers: Int = 42,
+    val blockedFingerprintersCount: Int = 19,
+    val isolatedCookieJarsCount: Int = 12,
+    val blockedCryptominersCount: Int = 6,
+    val blockedSocialTrackersCount: Int = 15
+) {
+    val totalBlockedEvents: Int
+        get() = blockedCrossSiteTrackers + blockedFingerprintersCount +
+            isolatedCookieJarsCount + blockedCryptominersCount + blockedSocialTrackersCount
+}
+
+enum class AwesomeBarRestrictionToken(
+    val symbol: String,
+    val label: String,
+    val description: String
+) {
+    BOOKMARKS_VAULT("*", "Pinned Vault", "Search only pinned research vault items"),
+    OPEN_TABS("%", "Open Tabs", "Filter & switch among currently open browser tabs"),
+    PAGE_TITLES("#", "Titles Only", "Match query strictly against document <title> tags"),
+    DOMAINS_URLS("@", "Domains/URLs", "Match query against domain names and URLs"),
+    LOCAL_CORPUS("^", "Local BM25 DB", "Query strictly local Room SQLite BM25 index")
+}
+
+data class AwesomeBarEngineAlias(
+    val alias: String,
+    val engineName: String,
+    val queryPrefixOrOperator: String,
+    val targetSection: SearchSection,
+    val badgeColorHex: Long
+)
+
+enum class ReaderThemeMode(
+    val label: String,
+    val bgHex: Long,
+    val textHex: Long,
+    val accentHex: Long
+) {
+    CYBER_DARK("Cyber Dark", 0xFF0B1120, 0xFFE2E8F0, 0xFF38BDF8),
+    SEPIA_PAPER("Sepia Paper", 0xFFF4ECD8, 0xFF2D2418, 0xFF9A3412),
+    DAYLIGHT_CONTRAST("Daylight Clean", 0xFFF8FAFC, 0xFF0F172A, 0xFF0284C7),
+    AMOLED_MIDNIGHT("AMOLED Pitch", 0xFF000000, 0xFFF1F5F9, 0xFF10B981)
+}
+
+enum class ReaderFontFamily(val label: String) {
+    SANS_SERIF("Sans-Serif"),
+    EDITORIAL_SERIF("Editorial Serif"),
+    MONOSPACE_CODE("Monospace Code")
+}
+
+data class ReaderViewStyleConfig(
+    val theme: ReaderThemeMode = ReaderThemeMode.CYBER_DARK,
+    val fontFamily: ReaderFontFamily = ReaderFontFamily.SANS_SERIF,
+    val fontSizeSp: Int = 16,
+    val lineSpacingMultiplier: Float = 1.45f,
+    val ttsSpeechRate: Float = 1.0f
+)
+
+data class AboutConfigFlag(
+    val key: String,
+    val value: String,
+    val isBoolean: Boolean,
+    val boolValue: Boolean,
+    val category: String,
+    val description: String
+)
+
