@@ -9,9 +9,10 @@ import androidx.room.RoomDatabase
     entities = [
         IndexedDocumentEntity::class,
         SearchNodeEntity::class,
-        PinnedVaultEntity::class
+        PinnedVaultEntity::class,
+        SearchHistoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SearchIndexDatabase : RoomDatabase() {

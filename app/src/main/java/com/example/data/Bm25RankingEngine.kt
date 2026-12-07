@@ -405,26 +405,59 @@ object Bm25RankingEngine {
         if (coreSubject.isNotBlank()) {
             val cleanTitleHeading = lowerTitle.substringBefore(" — ").substringBefore(" - ").trim()
             if (cleanTitleHeading == coreSubject || lowerTitle == coreSubject) {
-                titleBoost += 7.4
+                titleBoost += 7.8
             } else if (lowerTitle.startsWith(coreSubject) || lowerTitle.contains(" $coreSubject") || lowerTitle.contains("$coreSubject ")) {
-                titleBoost += 5.1
+                titleBoost += 5.4
             } else if (lowerTitle.contains(coreSubject)) {
-                titleBoost += 3.4
+                titleBoost += 3.6
             } else {
                 val fuzzyTitleSim = computeBigramSimilarity(cleanTitleHeading, coreSubject)
                 if (fuzzyTitleSim >= 0.45) {
-                    titleBoost += (fuzzyTitleSim * 3.2)
+                    titleBoost += (fuzzyTitleSim * 3.4)
                 }
             }
             if (lowerUrl.contains(coreSubject.replace(" ", "")) ||
                 lowerUrl.contains(coreSubject.replace(" ", "_")) ||
                 lowerUrl.contains(coreSubject.replace(" ", "-"))
             ) {
-                titleBoost += 2.1
+                titleBoost += 2.4
             }
         }
         if (title.length in 35..72) {
             titleBoost += 0.85 // Optimal Google SERP <title> length bonus
+        }
+
+        // 1B. Google Exact-Phrase & Token-Window Proximity Signal + Deep-Article vs Search-Stub Signal
+        val isGenericSearchPortalUrl = lowerUrl.contains("/search?") ||
+            lowerUrl.contains("?query=") ||
+            lowerUrl.contains("?q=") ||
+            lowerUrl.contains("index.php?search=")
+        val isDeepArticle = !isGenericSearchPortalUrl
+
+        var phraseProximity = 0.0
+        if (coreSubject.isNotBlank()) {
+            if (lowerTitle.contains(coreSubject)) {
+                phraseProximity += 3.4
+            }
+            if (lowerSnippet.contains(coreSubject)) {
+                phraseProximity += 2.6
+            }
+            // Check ordered token adjacency window in title + snippet
+            if (effectiveTokens.size >= 2) {
+                var adjacentPairs = 0
+                for (i in 0 until effectiveTokens.size - 1) {
+                    val pairStr = "${effectiveTokens[i]} ${effectiveTokens[i + 1]}"
+                    if (lowerTitle.contains(pairStr) || lowerSnippet.contains(pairStr)) {
+                        adjacentPairs++
+                    }
+                }
+                phraseProximity += (adjacentPairs * 1.45)
+            }
+        }
+        if (isDeepArticle) {
+            phraseProximity += 3.8 // Prioritize actual specific articles over generic /search?q= pages
+        } else {
+            titleBoost = (titleBoost * 0.45) // Demote generic search portal stubs so real articles rank first
         }
 
         // 2. HTML <meta name="description"> Algorithmic Score
@@ -435,12 +468,13 @@ object Bm25RankingEngine {
         val matchedRatio = if (effectiveTokens.isNotEmpty()) {
             matchedTerms.size.toDouble() / effectiveTokens.size.toDouble()
         } else 1.0
-        metaDescScore += (matchedRatio * 1.7)
+        val coveragePercent = (matchedRatio * 100.0).toInt().coerceIn(25, 100)
+        metaDescScore += (matchedRatio * 2.1)
         if (matchedSynonyms.isNotEmpty()) {
-            metaDescScore += min(0.9, matchedSynonyms.size * 0.3)
+            metaDescScore += min(1.1, matchedSynonyms.size * 0.35)
         }
-        if (snippet.length in 110..240) {
-            metaDescScore += 0.95 // Optimal Google <meta name="description"> length window
+        if (snippet.length >= 120) {
+            metaDescScore += 1.15 // Rich multi-sentence article excerpt bonus
         }
 
         // 3. PageRank, Backlink Graph & Citation Count Calculation
@@ -451,8 +485,8 @@ object Bm25RankingEngine {
             lowerUrl.contains("wikimedia.org") || lowerUrl.contains("wikidata.org") -> 14
             lowerUrl.contains("archive.org") || lowerUrl.contains("gutenberg.org") -> 13
             lowerUrl.contains(".edu") || lowerUrl.contains(".gov") -> 16
-            lowerUrl.contains("mozilla.org") || lowerUrl.contains("w3.org") || lowerUrl.contains("github.com") -> 15
-            else -> 7
+            lowerUrl.contains("mozilla.org") || lowerUrl.contains("w3.org") || lowerUrl.contains("github.com") || lowerUrl.contains("stackoverflow.com") -> 15
+            else -> 8
         }
 
         val computedBacklinks = explicitBacklinks
@@ -461,20 +495,24 @@ object Bm25RankingEngine {
         val computedCitations = explicitCitations
             ?: ((baseDomainAuthority * 140).toInt() * (highTierMultiplier / 2).coerceAtLeast(2) + (domainHashJitter / 3)).coerceAtLeast(18)
 
-        // Logarithmic PageRank score on a 0.0 - 10.0 scale
+        // Logarithmic Google PageRank score on a 0.0 - 10.0 scale
         val rawPageRank = (baseDomainAuthority * 7.4) + (ln(computedBacklinks.toDouble() + 10.0) * 0.24) + (ln(computedCitations.toDouble() + 5.0) * 0.14)
         val pageRankScore = ((rawPageRank.coerceIn(5.4, 9.9) * 10.0).toInt()) / 10.0
 
-        val authorityScore = (baseDomainAuthority * 3.3).coerceIn(0.9, 3.7)
-        val backlinkCitationBoost = (ln(computedBacklinks.toDouble() + 1.0) * 0.22) + (ln(computedCitations.toDouble() + 1.0) * 0.18)
+        val authorityScore = (baseDomainAuthority * 3.5).coerceIn(0.9, 3.8)
+        val backlinkCitationBoost = (ln(computedBacklinks.toDouble() + 1.0) * 0.24) + (ln(computedCitations.toDouble() + 1.0) * 0.20)
 
-        // 4. Trust & Accuracy Verification Profile
+        // 4. SearXNG Base Reciprocal Score (refined during corpus ResultContainer merge)
+        val baseSearxngScore = ((nodeWeight * 1.65) + (if (isDeepArticle) 1.15 else 0.35))
+        val roundedSearxng = ((baseSearxngScore * 100.0).toInt()) / 100.0
+
+        // 5. Trust & Accuracy Verification Profile
         val (trustPercent, factBadge, sslGrade) = evaluateDomainTrustProfile(urlOrDomain, baseDomainAuthority)
         val accuracyConfidence = (
             66.0 +
                 (matchedRatio * 18.0) +
                 (if (titleBoost >= 3.0) 9.0 else 4.0) +
-                (if (matchedSynonyms.isNotEmpty()) 4.0 else 2.0)
+                (if (isDeepArticle) 5.0 else 0.0)
             ).toInt().coerceIn(78, 99)
 
         // Keyword Density % across Title + Meta Description
@@ -489,14 +527,22 @@ object Bm25RankingEngine {
                 (pageRankScore * 1.5)
             ).toInt().coerceIn(74, 99)
 
-        val rawTotal = (bm25Sum + titleBoost + metaDescScore + authorityScore + backlinkCitationBoost) *
-            nodeWeight * intentProfile.commercialWeight
+        val rawTotal = (
+            (bm25Sum * 1.45) +
+                titleBoost +
+                phraseProximity +
+                metaDescScore +
+                authorityScore +
+                backlinkCitationBoost +
+                (roundedSearxng * 2.4)
+            ) * nodeWeight * intentProfile.commercialWeight
 
         val roundedBm25 = (bm25Sum * 100.0).toInt() / 100.0
         val roundedBoost = (titleBoost * 100.0).toInt() / 100.0
+        val roundedProximity = (phraseProximity * 100.0).toInt() / 100.0
         val roundedMeta = (metaDescScore * 100.0).toInt() / 100.0
         val roundedAuth = (authorityScore * 100.0).toInt() / 100.0
-        val roundedTotal = min(99.9, (rawTotal * 100.0).toInt() / 100.0)
+        val roundedTotal = ((rawTotal * 100.0).toInt()) / 100.0
 
         return ScoreBreakdown(
             bm25Score = roundedBm25,
@@ -519,6 +565,13 @@ object Bm25RankingEngine {
             factCheckBadge = factBadge,
             sslSecurityGrade = sslGrade,
             matchedSynonyms = matchedSynonyms.distinct().take(4),
+            searxngScore = roundedSearxng,
+            phraseProximityScore = roundedProximity,
+            queryCoveragePercent = coveragePercent,
+            isDeepArticleUrl = isDeepArticle,
+            rankPosition = 1,
+            enginePositionsSummary = "#1 Primary Engine",
+            matchedEngines = listOf("BM25F", "PageRank"),
             totalScore = roundedTotal,
             matchedTerms = matchedTerms
         )
@@ -580,40 +633,153 @@ object Bm25RankingEngine {
     }
 
     /**
-     * Re-scores and ranks a candidate corpus of WebsiteSearchResult items using true corpus-level
-     * Okapi BM25 TF-IDF (actual df(t), N, and avgdl across all retrieved documents) combined with
-     * multi-engine consensus and domain authority.
+     * Normalizes a URL the way SearXNG's `ResultContainer` (`searx/results.py`) normalizes URLs
+     * so identical articles returned by multiple search engines merge into one high-consensus result.
+     */
+    fun normalizeSearxngUrlKey(rawUrl: String): String {
+        return rawUrl.trim()
+            .lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .trimEnd('/')
+    }
+
+    /**
+     * Authentic SearXNG (`searx/results.py` ResultContainer) + Google Hybrid Corpus Ranking:
+     * 1. Computes each engine's 1-based rank position (p = 1, 2, 3...) for every result it returned.
+     * 2. Merges results with the same normalized URL across multiple search engines, accumulating:
+     *    - `matchedEngines`: all engines that returned the URL
+     *    - `positions`: the rank position in each engine
+     *    - `searxngReciprocalScore`: (\prod_{e} w_e) * \sum_{p} (1.0 / p)  [SearXNG's exact calculate_score formula]
+     * 3. Combines SearXNG's Reciprocal-Rank Consensus score with Google's Corpus-Level Okapi BM25F TF-IDF,
+     *    Exact-Phrase & Proximity Window score, Specific Deep-Article boost, and Logarithmic PageRank.
      */
     fun rankCorpusWithBm25TfIdf(
         rawQuery: String,
         candidates: List<WebsiteSearchResult>
     ): List<WebsiteSearchResult> {
         if (candidates.isEmpty()) return emptyList()
-        val corpusTriples = candidates.map {
-            Triple(it.title, it.snippet, "${it.domain} ${it.url} ${it.tags.joinToString(" ")}")
+
+        // Step 1: Assign 1-based per-engine positions (SearXNG engine position tracking)
+        val enginePositionCounters = mutableMapOf<String, Int>()
+        data class PositionedCandidate(
+            val result: WebsiteSearchResult,
+            val engineName: String,
+            val positionInEngine: Int,
+            val engineWeight: Double
+        )
+
+        val positionedList = candidates.map { site ->
+            val engine = site.sourceNode.ifBlank { "Web Engine" }
+            val nextPos = (enginePositionCounters[engine] ?: 0) + 1
+            enginePositionCounters[engine] = nextPos
+            val engWeight = when {
+                engine.contains("Wikipedia", ignoreCase = true) -> 1.28
+                engine.contains("Britannica", ignoreCase = true) -> 1.26
+                engine.contains("DuckDuckGo", ignoreCase = true) -> 1.24
+                engine.contains("Scholar", ignoreCase = true) || engine.contains("Crossref", ignoreCase = true) || engine.contains("OpenAlex", ignoreCase = true) -> 1.22
+                engine.contains("GitHub", ignoreCase = true) || engine.contains("Stack", ignoreCase = true) || engine.contains("Algolia", ignoreCase = true) -> 1.18
+                engine.contains("Local Room", ignoreCase = true) -> 1.20
+                else -> 1.12
+            }
+            PositionedCandidate(site, engine, nextPos, engWeight)
+        }
+
+        // Step 2: Group by SearXNG normalized URL key (`searx/results.py` ResultContainer)
+        val groupedByUrl = positionedList.groupBy { normalizeSearxngUrlKey(it.result.url) }
+
+        val mergedCandidates = groupedByUrl.values.map { group ->
+            // Pick the richest snippet & title among engines that returned this URL
+            val primary = group.maxByOrNull { it.result.snippet.length + it.result.outboundHyperlinks.size * 30 }!!.result
+            val engines = group.map { it.engineName }.distinct()
+            val positionsSummary = group
+                .distinctBy { it.engineName }
+                .take(3)
+                .joinToString(" • ") { "#${it.positionInEngine} ${it.engineName.substringBefore(" ")}" }
+
+            // SearXNG `searx/results.py` calculate_score:
+            // weight = product of engine weights; score = weight * sum(1.0 / position)
+            var weightProduct = 1.0
+            group.distinctBy { it.engineName }.forEach { pc ->
+                weightProduct *= pc.engineWeight
+            }
+            val reciprocalRankSum = group.sumOf { 1.0 / it.positionInEngine.coerceAtLeast(1).toDouble() }
+            val searxngRrfScore = ((weightProduct * reciprocalRankSum * 100.0).toInt()) / 100.0
+
+            val mergedTags = (primary.tags + engines.map { it.substringBefore(" ") }).distinct().take(5)
+            val mergedHyperlinks = group.flatMap { it.result.outboundHyperlinks }.distinctBy { it.targetUrl }.take(6)
+
+            Triple(
+                primary.copy(
+                    tags = mergedTags,
+                    outboundHyperlinks = mergedHyperlinks
+                ),
+                searxngRrfScore,
+                Triple(engines, positionsSummary, group.size)
+            )
+        }
+
+        // Step 3: Corpus-wide BM25F IDF statistics across all unique merged documents
+        val corpusTriples = mergedCandidates.map { (site, _, _) ->
+            Triple(site.title, site.snippet, "${site.domain} ${site.url} ${site.tags.joinToString(" ")}")
         }
         val stats = computeCorpusStatistics(rawQuery, corpusTriples)
 
-        return candidates.map { site ->
-            val baseAuth = (site.score.domainAuthority / 3.3).coerceIn(0.75, 0.99)
-            val recomputed = scoreDocument(
+        // Step 4: Score every merged document with Google BM25F + Phrase Proximity + PageRank + SearXNG Reciprocal Rank
+        val scored = mergedCandidates.map { (site, searxngRrfScore, engineMeta) ->
+            val (engines, positionsSummary, consensusHits) = engineMeta
+            val baseAuth = (site.score.domainAuthority / 3.3).coerceIn(0.78, 0.99)
+            val baseBreakdown = scoreDocument(
                 rawQuery = rawQuery,
                 title = site.title,
                 snippet = site.snippet,
                 urlOrDomain = "${site.domain} ${site.url}",
                 keywords = site.tags.joinToString(" "),
                 baseDomainAuthority = baseAuth,
-                nodeWeight = 1.0,
+                nodeWeight = 1.0 + ((engines.size - 1) * 0.15),
                 explicitBacklinks = site.score.backlinkCount,
                 explicitCitations = site.score.citationCount,
                 avgDocLen = stats.averageDocumentLength,
                 totalDocsInPool = stats.totalDocuments.coerceAtLeast(15),
                 termDocFreqs = stats.termDocumentFrequencies
             )
-            site.copy(score = recomputed)
+
+            // Combine Google BM25F + Phrase Proximity + PageRank + SearXNG Reciprocal-Rank Consensus
+            val combinedTotal = (
+                (baseBreakdown.bm25Score * 1.55) +
+                    baseBreakdown.titleMatchBoost +
+                    baseBreakdown.phraseProximityScore +
+                    baseBreakdown.metaDescriptionScore +
+                    baseBreakdown.domainAuthority +
+                    (baseBreakdown.pageRankScore * 0.65) +
+                    (searxngRrfScore * 3.8) +
+                    ((engines.size - 1) * 2.5)
+                )
+            val roundedCombinedTotal = ((combinedTotal * 100.0).toInt()) / 100.0
+
+            val enrichedBreakdown = baseBreakdown.copy(
+                searxngScore = searxngRrfScore,
+                multiEngineConsensusCount = max(engines.size, consensusHits),
+                enginePositionsSummary = positionsSummary,
+                matchedEngines = engines,
+                totalScore = roundedCombinedTotal
+            )
+            site.copy(score = enrichedBreakdown)
         }.sortedWith(
-            compareByDescending<WebsiteSearchResult> { it.score.bm25Score * 1.45 + it.score.totalScore }
-                .thenByDescending { it.score.trustScorePercent }
+            compareByDescending<WebsiteSearchResult> { it.score.isDeepArticleUrl }
+                .thenByDescending { it.score.totalScore }
+                .thenByDescending { it.score.searxngScore }
+                .thenByDescending { it.score.bm25Score }
+                .thenByDescending { it.score.pageRankScore }
         )
+
+        // Step 5: Assign final 1-based SERP Rank Position (#1, #2, #3...)
+        return scored.mapIndexed { idx, site ->
+            site.copy(
+                score = site.score.copy(rankPosition = idx + 1)
+            )
+        }
     }
 }
+

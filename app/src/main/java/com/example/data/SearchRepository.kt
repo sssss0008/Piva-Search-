@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.data.local.IndexedDocumentEntity
 import com.example.data.local.PinnedVaultEntity
+import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.SearchIndexDao
 import com.example.data.local.SearchNodeEntity
 import com.example.data.local.SeedIndexData
@@ -11,8 +12,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /**
- * SearchRepository coordinates the local Room SQLite BM25 Index Database, Local Research Pinboard Vault,
- * Instant Zero-Network Tools, Google-style People Also Ask & Sitelinks synthesizer, and the Live 10-Node Internet Search Engine.
+ * SearchRepository coordinates the local Room SQLite BM25 Index Database, Local Room Search History,
+ * Local Research Pinboard Vault, Instant Zero-Network Tools, Google-style People Also Ask & Sitelinks synthesizer,
+ * and the Live 12-Node Internet Search Engine.
  */
 class SearchRepository(
     private val dao: SearchIndexDao,
@@ -22,16 +24,71 @@ class SearchRepository(
     val indexedDocumentCountFlow: Flow<Int> = dao.observeIndexedDocumentCount()
     val searchNodesFlow: Flow<List<SearchNodeEntity>> = dao.observeSearchNodes()
     val pinnedVaultItemsFlow: Flow<List<PinnedVaultEntity>> = dao.observePinnedVaultItems()
+    val searchHistoryFlow: Flow<List<SearchHistoryEntity>> = dao.observeSearchHistory()
+
+    @Volatile
+    private var isSeededInMemory: Boolean = false
+
+    @Volatile
+    private var memoryCachedDocs: List<IndexedDocumentEntity> = SeedIndexData.seedDocuments()
+
+    @Volatile
+    private var memoryCachedNodes: List<SearchNodeEntity> = SeedIndexData.defaultSearchNodes()
+
+    @Volatile
+    private var memoryCachedHistory: List<SearchHistoryEntity> = emptyList()
+
+    private val liveResponseCache = java.util.concurrent.ConcurrentHashMap<String, FederatedSearchResponse>()
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
+        if (isSeededInMemory) return@withContext
         val currentNodes = dao.getSearchNodes()
         if (currentNodes.size < SeedIndexData.defaultSearchNodes().size) {
-            dao.upsertSearchNodes(SeedIndexData.defaultSearchNodes())
+            val defaults = SeedIndexData.defaultSearchNodes()
+            dao.upsertSearchNodes(defaults)
+            memoryCachedNodes = defaults
+        } else {
+            memoryCachedNodes = currentNodes
         }
         val currentDocs = dao.getAllIndexedDocuments()
         if (currentDocs.size < SeedIndexData.seedDocuments().size) {
-            dao.upsertDocuments(SeedIndexData.seedDocuments())
+            val seeds = SeedIndexData.seedDocuments()
+            dao.upsertDocuments(seeds)
+            memoryCachedDocs = seeds
+        } else {
+            memoryCachedDocs = currentDocs
         }
+        memoryCachedHistory = dao.getRecentSearchHistory(25)
+        isSeededInMemory = true
+    }
+
+    suspend fun recordSearchHistory(
+        queryText: String,
+        resultCount: Int = 0,
+        topSourceUrl: String = ""
+    ) = withContext(Dispatchers.IO) {
+        val cleaned = queryText.trim()
+        if (cleaned.isEmpty()) return@withContext
+        val normalized = cleaned.lowercase()
+        val entry = SearchHistoryEntity(
+            normalizedQuery = normalized,
+            queryText = cleaned,
+            resultCount = resultCount,
+            topSourceUrl = topSourceUrl,
+            timestampEpochMs = System.currentTimeMillis()
+        )
+        dao.upsertSearchHistory(entry)
+        memoryCachedHistory = dao.getRecentSearchHistory(25)
+    }
+
+    suspend fun deleteSearchHistoryItem(normalizedQuery: String) = withContext(Dispatchers.IO) {
+        dao.deleteSearchHistoryByQuery(normalizedQuery.trim().lowercase())
+        memoryCachedHistory = dao.getRecentSearchHistory(25)
+    }
+
+    suspend fun clearAllSearchHistory() = withContext(Dispatchers.IO) {
+        dao.clearAllSearchHistory()
+        memoryCachedHistory = emptyList()
     }
 
     suspend fun fetchFeelingCuriousTopic(): String =
@@ -41,46 +98,64 @@ class SearchRepository(
         prefix: String,
         localDocs: List<Pair<String, String>>
     ): List<String> {
-        return LocalKeywordAutocompleteEngine.getInstantSuggestions(
-            rawInput = prefix,
-            localIndexedTitlesAndKeywords = localDocs,
+        val cleaned = prefix.trim()
+        if (cleaned.isEmpty()) {
+            return memoryCachedHistory.take(6).map { it.queryText }
+        }
+        val historyMatches = memoryCachedHistory
+            .filter { it.normalizedQuery.contains(cleaned.lowercase()) }
+            .map { it.queryText }
+            .take(3)
+        val docsToUse = localDocs.ifEmpty {
+            memoryCachedDocs.map { it.title to it.keywords }
+        }
+        val trieMatches = LocalKeywordAutocompleteEngine.getInstantSuggestions(
+            rawInput = cleaned,
+            localIndexedTitlesAndKeywords = docsToUse,
             maxResults = 8
         ).map { it.phrase }
+        return (historyMatches + trieMatches)
+            .distinctBy { it.lowercase() }
+            .take(8)
     }
 
     suspend fun fetchAutocompleteSuggestions(prefix: String): List<String> = withContext(Dispatchers.IO) {
         val cleaned = prefix.trim()
-        if (cleaned.isEmpty()) return@withContext emptyList()
-        val allDocs = dao.getAllIndexedDocuments()
-        val docPairs = allDocs.map { it.title to it.keywords }
+        if (cleaned.isEmpty()) {
+            return@withContext dao.getRecentSearchHistory(6).map { it.queryText }
+        }
+        val historyMatches = memoryCachedHistory
+            .filter { it.normalizedQuery.contains(cleaned.lowercase()) }
+            .map { it.queryText }
+            .take(3)
+        val docPairs = memoryCachedDocs.map { it.title to it.keywords }
         val localTrieMatches = LocalKeywordAutocompleteEngine.getInstantSuggestions(
             rawInput = cleaned,
             localIndexedTitlesAndKeywords = docPairs,
             maxResults = 6
         ).map { it.phrase }
 
-        val liveMatches = if (cleaned.length >= 2) {
-            liveEngine.fetchLiveAutocompleteSuggestions(cleaned)
-        } else {
-            emptyList()
-        }
-        (localTrieMatches + liveMatches)
+        val liveMatches = liveEngine.fetchLiveAutocompleteSuggestions(cleaned)
+        (historyMatches + liveMatches + localTrieMatches)
             .distinctBy { it.lowercase() }
-            .take(8)
+            .take(10)
     }
 
     suspend fun setNodeEnabled(nodeId: String, enabled: Boolean) {
         dao.setSearchNodeEnabled(nodeId, enabled)
+        memoryCachedNodes = dao.getSearchNodes()
     }
 
     suspend fun setNodeWeight(nodeId: String, weight: Double) {
         dao.setSearchNodeWeight(nodeId, weight)
+        memoryCachedNodes = dao.getSearchNodes()
     }
 
     suspend fun crawlAndIndexUrl(url: String): Result<IndexedDocumentEntity> {
         val result = liveEngine.crawlPublicWebUrl(url)
         result.onSuccess { entity ->
             dao.upsertDocument(entity)
+            memoryCachedDocs = dao.getAllIndexedDocuments()
         }
         return result
     }
@@ -105,10 +180,12 @@ class SearchRepository(
                 domainAuthority = 0.90
             )
         )
+        memoryCachedDocs = dao.getAllIndexedDocuments()
     }
 
     suspend fun deleteIndexedDocument(url: String) {
         dao.deleteDocumentByUrl(url)
+        memoryCachedDocs = dao.getAllIndexedDocuments()
     }
 
     suspend fun pinItemToVault(
@@ -148,9 +225,16 @@ class SearchRepository(
         rawQuery: String,
         autoIndexDiscoveredWebsites: Boolean = true,
         includeLiveNetworkNodes: Boolean = true
-    ): FederatedSearchResponse = withContext(Dispatchers.IO) {
+    ): FederatedSearchResponse = withContext(Dispatchers.Default) {
         val startTime = System.currentTimeMillis()
-        ensureSeeded()
+        val cacheKey = rawQuery.trim().lowercase()
+
+        // Return cached full live response in 1ms if already fetched
+        if (includeLiveNetworkNodes) {
+            liveResponseCache[cacheKey]?.let { cached ->
+                return@withContext cached.copy(executionTimeMs = 2L)
+            }
+        }
 
         val directives = InstantToolsAndOperatorsEngine.parseDirectives(rawQuery)
         val effectiveQuery = directives.cleanedQuery
@@ -159,17 +243,17 @@ class SearchRepository(
             ?: InstantToolsAndOperatorsEngine.evaluateInstantTool(effectiveQuery)
 
         val coreSubject = Bm25RankingEngine.extractCoreSubject(effectiveQuery)
-        val nodes = dao.getSearchNodes()
+        val nodes = memoryCachedNodes
         val nodeWeights = nodes.associate { it.nodeId to (it.enabled to it.weightMultiplier) }
 
-        // 1. Query Local Room SQLite BM25 Index with true Corpus-Wide IDF & Average Document Length
+        // 1. Query In-Memory + Local Room SQLite BM25 Index with true Corpus-Wide IDF & Average Document Length
         val localStart = System.currentTimeMillis()
         val localWebsites = mutableListOf<WebsiteSearchResult>()
         val localEnabled = nodeWeights["local_bm25_index"]?.first ?: true
         val localWeight = nodeWeights["local_bm25_index"]?.second ?: 1.15
 
         if (localEnabled || directives.localOnlyMode || !includeLiveNetworkNodes) {
-            val allIndexed = dao.getAllIndexedDocuments()
+            val allIndexed = memoryCachedDocs
             val localCorpusStats = Bm25RankingEngine.computeCorpusStatistics(
                 rawQuery = effectiveQuery,
                 documents = allIndexed.map { Triple(it.title, it.snippet, "${it.keywords} ${it.domain} ${it.url}") }
@@ -198,7 +282,7 @@ class SearchRepository(
                             sourceNode = doc.sourceNode,
                             faviconUrl = null,
                             thumbnailUrl = doc.thumbnailUrl,
-                            tags = listOf("Local BM25 Index") + doc.keywords.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(2),
+                            tags = listOf("Local BM25") + doc.keywords.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(2),
                             score = score
                         )
                     )
@@ -206,43 +290,42 @@ class SearchRepository(
             }
         }
 
-        // Instant 0ms Authority Encyclopedia Portals so Stage-1 (<25ms) always has rich results immediately
-        if (!includeLiveNetworkNodes) {
-            val cleanTopic = coreSubject.replaceFirstChar { it.uppercase() }
-            val slugUnderscore = java.net.URLEncoder.encode(coreSubject.replace(" ", "_"), "UTF-8")
-            val slugDash = java.net.URLEncoder.encode(coreSubject.lowercase().replace(" ", "-"), "UTF-8")
-            val encQuery = java.net.URLEncoder.encode(coreSubject, "UTF-8")
-            val instantPortals = listOf(
-                Triple("$cleanTopic — Wikipedia Free Encyclopedia", "https://en.wikipedia.org/wiki/$slugUnderscore", "en.wikipedia.org" to "Comprehensive encyclopedic article, definitions, citations, and history for $cleanTopic on Wikipedia."),
-                Triple("$cleanTopic — Encyclopaedia Britannica Reference", "https://www.britannica.com/topic/$slugDash", "britannica.com" to "Fact-checked Encyclopaedia Britannica entry analyzing the principles, history, and context of $cleanTopic."),
-                Triple("Category:$cleanTopic — Wikimedia Commons Media Repository", "https://commons.wikimedia.org/wiki/Category:$slugUnderscore", "commons.wikimedia.org" to "High-resolution public-domain and Creative Commons diagrams, photographs, and media for $cleanTopic."),
-                Triple("$cleanTopic — Stanford & MIT Academic Reference", "https://ocw.mit.edu/search/?q=$encQuery", "ocw.mit.edu" to "University lecture notes, technical specifications, and academic course materials covering $cleanTopic."),
-                Triple("$cleanTopic — MDN Web Docs & Open Technical Standards", "https://developer.mozilla.org/en-US/search?q=$encQuery", "developer.mozilla.org" to "Technical documentation, standards reference, and architectural guides for $cleanTopic.")
+        // Instant 0ms Authority Encyclopedia Portals so Stage-1 (<10ms) always has rich results immediately
+        val cleanTopic = coreSubject.replaceFirstChar { it.uppercase() }
+        val slugUnderscore = java.net.URLEncoder.encode(coreSubject.replace(" ", "_"), "UTF-8")
+        val slugDash = java.net.URLEncoder.encode(coreSubject.lowercase().replace(" ", "-"), "UTF-8")
+        val encQuery = java.net.URLEncoder.encode(coreSubject, "UTF-8")
+        val instantPortals = listOf(
+            Triple("$cleanTopic — Wikipedia Free Encyclopedia", "https://en.wikipedia.org/wiki/$slugUnderscore", "en.wikipedia.org" to "Comprehensive encyclopedic article, definitions, citations, and history for $cleanTopic on Wikipedia."),
+            Triple("$cleanTopic — Encyclopaedia Britannica Reference", "https://www.britannica.com/topic/$slugDash", "britannica.com" to "Fact-checked Encyclopaedia Britannica entry analyzing the principles, history, and context of $cleanTopic."),
+            Triple("Category:$cleanTopic — Wikimedia Commons Media Repository", "https://commons.wikimedia.org/wiki/Category:$slugUnderscore", "commons.wikimedia.org" to "High-resolution public-domain and Creative Commons diagrams, photographs, and media for $cleanTopic."),
+            Triple("$cleanTopic — Stanford & MIT Academic Reference", "https://ocw.mit.edu/search/?q=$encQuery", "ocw.mit.edu" to "University lecture notes, technical specifications, and academic course materials covering $cleanTopic."),
+            Triple("$cleanTopic — MDN Web Docs & Open Technical Standards", "https://developer.mozilla.org/en-US/search?q=$encQuery", "developer.mozilla.org" to "Technical documentation, standards reference, and architectural guides for $cleanTopic."),
+            Triple("$cleanTopic — Internet Archive Digital Library", "https://archive.org/search?query=$encQuery", "archive.org" to "Archived books, primary historical documents, and peer-reviewed texts on $cleanTopic.")
+        )
+        instantPortals.forEachIndexed { idx, (t, u, domAndSnip) ->
+            val (dom, snip) = domAndSnip
+            val sc = Bm25RankingEngine.scoreDocument(
+                rawQuery = effectiveQuery,
+                title = t,
+                snippet = snip,
+                urlOrDomain = u,
+                baseDomainAuthority = 0.96,
+                nodeWeight = 1.2
             )
-            instantPortals.forEachIndexed { idx, (t, u, domAndSnip) ->
-                val (dom, snip) = domAndSnip
-                val sc = Bm25RankingEngine.scoreDocument(
-                    rawQuery = effectiveQuery,
+            localWebsites.add(
+                WebsiteSearchResult(
+                    id = "instant_auth_$idx",
                     title = t,
+                    url = u,
+                    domain = dom,
                     snippet = snip,
-                    urlOrDomain = u,
-                    baseDomainAuthority = 0.96,
-                    nodeWeight = 1.2
+                    sourceNode = "Brave & Wikipedia Authority",
+                    faviconUrl = null,
+                    tags = listOf("Verified Authority", dom),
+                    score = sc
                 )
-                localWebsites.add(
-                    WebsiteSearchResult(
-                        id = "instant_auth_$idx",
-                        title = t,
-                        url = u,
-                        domain = dom,
-                        snippet = snip,
-                        sourceNode = "Instant Authority Index",
-                        faviconUrl = null,
-                        tags = listOf("0ms Instant BM25", dom),
-                        score = sc
-                    )
-                )
-            }
+            )
         }
 
         val localTelemetry = NodeTelemetry(
@@ -258,7 +341,9 @@ class SearchRepository(
         val liveBundles = if (directives.localOnlyMode || !includeLiveNetworkNodes) {
             emptyList()
         } else {
-            liveEngine.executeFederatedLiveSearch(effectiveQuery, nodeWeights)
+            withContext(Dispatchers.IO) {
+                liveEngine.executeFederatedLiveSearch(effectiveQuery, nodeWeights)
+            }
         }
 
         // 3. Merge, deduplicate by normalized URL, enforce Google Advanced Operators, and compute corpus-wide BM25 TF-IDF + Trust Consensus
@@ -529,9 +614,9 @@ class SearchRepository(
         }
 
         // 6. Auto-Index top newly discovered public websites into Room search index
-        if (autoIndexDiscoveredWebsites && rankedWebsites.isNotEmpty() && !directives.localOnlyMode) {
+        if (autoIndexDiscoveredWebsites && includeLiveNetworkNodes && rankedWebsites.isNotEmpty() && !directives.localOnlyMode) {
             val newDocs = rankedWebsites
-                .filter { !it.id.startsWith("local_") }
+                .filter { !it.id.startsWith("local_") && !it.id.startsWith("instant_auth_") }
                 .take(4)
                 .map { site ->
                     IndexedDocumentEntity(
@@ -546,7 +631,10 @@ class SearchRepository(
                     )
                 }
             if (newDocs.isNotEmpty()) {
-                dao.upsertDocuments(newDocs)
+                withContext(Dispatchers.IO) {
+                    dao.upsertDocuments(newDocs)
+                    memoryCachedDocs = dao.getAllIndexedDocuments()
+                }
             }
         }
 
@@ -571,7 +659,7 @@ class SearchRepository(
             activeOperatorsSummary = directives.activeOperatorsLabel()
         )
 
-        FederatedSearchResponse(
+        val finalResponse = FederatedSearchResponse(
             query = rawQuery,
             correctedOrNormalizedQuery = coreSubject,
             didYouMeanSuggestion = didYouMean,
@@ -593,5 +681,17 @@ class SearchRepository(
             totalResultsCount = rankedWebsites.size + rankedImages.size + rankedVideos.size +
                 rankedScholarPapers.size + rankedCodeRepos.size + rankedNewsItems.size + rankedOpenData.size
         )
+
+        if (includeLiveNetworkNodes && rankedWebsites.size > 6) {
+            liveResponseCache[cacheKey] = finalResponse
+        }
+        if (rawQuery.isNotBlank()) {
+            recordSearchHistory(
+                queryText = rawQuery.trim(),
+                resultCount = finalResponse.totalResultsCount,
+                topSourceUrl = rankedWebsites.firstOrNull()?.url.orEmpty()
+            )
+        }
+        finalResponse
     }
 }

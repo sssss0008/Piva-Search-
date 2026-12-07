@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
             val indexedCount by searchViewModel.indexedDocumentCount.collectAsStateWithLifecycle()
             val nodes by searchViewModel.searchNodes.collectAsStateWithLifecycle()
             val pinnedVault by searchViewModel.pinnedVaultItems.collectAsStateWithLifecycle()
+            val searchHistory by searchViewModel.searchHistory.collectAsStateWithLifecycle()
 
             MyApplicationTheme(darkTheme = controls.isDarkTheme) {
                 ZeroTraceSearchScreen(
@@ -39,10 +40,13 @@ class MainActivity : ComponentActivity() {
                     indexedDocumentCount = indexedCount,
                     searchNodes = nodes,
                     pinnedVaultItems = pinnedVault,
+                    searchHistory = searchHistory,
                     onQueryChange = searchViewModel::updateQueryInput,
                     onClearAutocomplete = searchViewModel::clearAutocomplete,
                     onExecuteSearch = searchViewModel::executeSearch,
                     onExecuteFeelingCurious = searchViewModel::executeFeelingCurious,
+                    onDeleteSearchHistoryItem = searchViewModel::deleteSearchHistoryItem,
+                    onClearSearchHistory = searchViewModel::clearAllSearchHistory,
                     onSelectSection = searchViewModel::selectSection,
                     onSetSortOrder = searchViewModel::setSortOrder,
                     onSetDomainScopeFilter = searchViewModel::setDomainScopeFilter,
@@ -53,6 +57,7 @@ class MainActivity : ComponentActivity() {
                     onToggleDarkTheme = searchViewModel::toggleDarkTheme,
                     onOpenBackendConsole = searchViewModel::setShowBackendConsole,
                     onOpenVaultAndTools = searchViewModel::setShowVaultAndToolsSheet,
+                    onOpenUserProfileHistorySheet = searchViewModel::setShowUserProfileHistorySheet,
                     onPurgeSession = searchViewModel::purgeEphemeralSession,
                     onReturnHome = searchViewModel::returnToPlainHome,
                     onOpenReader = searchViewModel::openInPrivacyReader,

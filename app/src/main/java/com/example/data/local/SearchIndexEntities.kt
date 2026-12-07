@@ -53,3 +53,16 @@ data class PinnedVaultEntity(
     val sourceNode: String,
     val pinnedAtEpochMs: Long = System.currentTimeMillis()
 )
+
+/**
+ * Local Room Database entity for storing user search history on-device with 1-tap clear for privacy.
+ */
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey val normalizedQuery: String,
+    val queryText: String,
+    val resultCount: Int = 0,
+    val topSourceUrl: String = "",
+    val timestampEpochMs: Long = System.currentTimeMillis()
+)
+

@@ -24,6 +24,7 @@ import com.example.data.UrlSanitizationResult
 import com.example.data.VideoSearchResult
 import com.example.data.local.IndexedDocumentEntity
 import com.example.data.local.PinnedVaultEntity
+import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.SearchNodeEntity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,7 +54,7 @@ private fun defaultInitialBrowserTabs(): List<BrowserTabSession> = listOf(
     BrowserTabSession(
         tabId = "tab_zerotrace_1",
         title = "ZeroTrace Search Home",
-        queryOrUrl = "what is access",
+        queryOrUrl = "",
         container = BrowserContainerProfile.ZERO_TRACE,
         activeSection = SearchSection.WEBSITES,
         isPinnedTab = true,
@@ -97,6 +98,7 @@ data class EphemeralSearchControlsState(
     val showBackendConsole: Boolean = false,
     val showVaultAndToolsSheet: Boolean = false,
     val vaultSheetInitialTab: Int = 0,
+    val showUserProfileHistorySheet: Boolean = false,
     val showBrowserWorkspaceSheet: Boolean = false,
     val browserWorkspaceInitialTab: Int = 0,
     val openTabs: List<BrowserTabSession> = defaultInitialBrowserTabs(),
@@ -136,6 +138,9 @@ class SearchViewModel(
     val pinnedVaultItems: StateFlow<List<PinnedVaultEntity>> = repository.pinnedVaultItemsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val searchHistory: StateFlow<List<SearchHistoryEntity>> = repository.searchHistoryFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private var activeSearchJob: Job? = null
     private var autocompleteJob: Job? = null
 
@@ -152,7 +157,7 @@ class SearchViewModel(
             _controls.update { it.copy(queryInput = newQuery, autocompleteSuggestions = emptyList()) }
             return
         }
-        // 1. Instant 0ms local dictionary + Trie + n-gram fuzzy suggestions
+        // 1. Instant 0ms local dictionary + Trie + Room history + n-gram fuzzy suggestions
         val localDocPairs = indexedDocuments.value.map { it.title to it.keywords }
         val instantLocalSuggestions = repository.getInstantLocalAutocomplete(trimmed, localDocPairs)
         _controls.update {
@@ -162,19 +167,29 @@ class SearchViewModel(
             )
         }
 
-        // 2. Asynchronously enrich with live internet autocomplete suggestions
-        if (trimmed.length >= 2) {
-            autocompleteJob = viewModelScope.launch {
-                delay(160)
-                val mergedSuggestions = repository.fetchAutocompleteSuggestions(trimmed)
-                _controls.update { state ->
-                    if (state.queryInput.trim() == trimmed && mergedSuggestions.isNotEmpty()) {
-                        state.copy(autocompleteSuggestions = mergedSuggestions)
-                    } else {
-                        state
-                    }
+        // 2. Asynchronously enrich with live internet autocomplete API suggestions
+        autocompleteJob = viewModelScope.launch {
+            delay(110)
+            val mergedSuggestions = repository.fetchAutocompleteSuggestions(trimmed)
+            _controls.update { state ->
+                if (state.queryInput.trim() == trimmed && mergedSuggestions.isNotEmpty()) {
+                    state.copy(autocompleteSuggestions = mergedSuggestions)
+                } else {
+                    state
                 }
             }
+        }
+    }
+
+    fun deleteSearchHistoryItem(normalizedQuery: String) {
+        viewModelScope.launch {
+            repository.deleteSearchHistoryItem(normalizedQuery)
+        }
+    }
+
+    fun clearAllSearchHistory() {
+        viewModelScope.launch {
+            repository.clearAllSearchHistory()
         }
     }
 
@@ -261,6 +276,12 @@ class SearchViewModel(
     fun setShowVaultAndToolsSheet(show: Boolean, initialTab: Int = 0) {
         _controls.update {
             it.copy(showVaultAndToolsSheet = show, vaultSheetInitialTab = initialTab)
+        }
+    }
+
+    fun setShowUserProfileHistorySheet(show: Boolean) {
+        _controls.update {
+            it.copy(showUserProfileHistorySheet = show)
         }
     }
 

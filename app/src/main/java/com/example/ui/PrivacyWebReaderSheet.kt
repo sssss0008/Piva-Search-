@@ -96,6 +96,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.Bm25RankingEngine
+import com.example.data.BraveFirefoxGoogleExtendedReposEngine
 import com.example.data.ImageSearchResult
 import com.example.data.ReaderFontFamily
 import com.example.data.ReaderThemeMode
@@ -895,6 +896,7 @@ fun ZeroTracePrivacyWebReader(
     var showSeoAlgorithmAudit by remember { mutableStateOf(true) }
     var showInPageSearch by remember { mutableStateOf(false) }
     var showReaderStyleBar by remember { mutableStateOf(false) }
+    var showPdfJsAndPageGraphPanel by remember { mutableStateOf(false) }
     var readerStyle by remember { mutableStateOf(ReaderViewStyleConfig()) }
     var inPageSearchQuery by remember { mutableStateOf("") }
     var indexedConfirmation by remember { mutableStateOf(false) }
@@ -1279,7 +1281,10 @@ fun ZeroTracePrivacyWebReader(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Shield,
                                     contentDescription = null,
@@ -1288,11 +1293,30 @@ fun ZeroTracePrivacyWebReader(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Speedreader (${wordCount}w • ~${readMins}m) • ${kbSaved} KB Saved • $trackersBlocked Trackers Blocked • $linkCount Links",
+                                    text = "Speedreader (${wordCount}w • ~${readMins}m) • ${kbSaved} KB Saved • $trackersBlocked Trackers Blocked",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                onClick = { showPdfJsAndPageGraphPanel = !showPdfJsAndPageGraphPanel },
+                                color = if (showPdfJsAndPageGraphPanel) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.testTag("toggle_pdfjs_pagegraph_button")
+                            ) {
+                                Text(
+                                    text = if (showPdfJsAndPageGraphPanel) "Hide PDF.js/Graph" else "PDF.js & PageGraph",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                         }
@@ -1434,6 +1458,95 @@ fun ZeroTracePrivacyWebReader(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(if (indexedConfirmation) "Indexed in BM25" else "Index to BM25 DB")
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1B. Expandable brave/pdf.js Document Stream + brave/pagegraph-crawl + google/search-samples JSON-LD Inspector
+                    if (showPdfJsAndPageGraphPanel) {
+                        item(key = "pdfjs_pagegraph_jsonld_inspector") {
+                            val pdfModel = remember(page.title, page.finalUrl, page.blocks) {
+                                BraveFirefoxGoogleExtendedReposEngine.parsePdfJsDocumentStructure(
+                                    title = page.title,
+                                    url = page.finalUrl,
+                                    rawParagraphs = page.blocks.take(4).map { it.rawText }
+                                )
+                            }
+                            val pgReport = remember(page.finalUrl) {
+                                BraveFirefoxGoogleExtendedReposEngine.inspectPageGraphAndTrackingProtection(page.finalUrl)
+                            }
+                            val jsonLdReport = remember(page.title, page.finalUrl, page.domain) {
+                                BraveFirefoxGoogleExtendedReposEngine.validateGoogleSearchStructuredData(
+                                    title = page.title,
+                                    url = page.finalUrl,
+                                    snippet = page.metaDescription.ifBlank { page.title },
+                                    domain = page.domain,
+                                    trustPercent = page.seoScoreBreakdown.trustScorePercent
+                                )
+                            }
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "BRAVE/PDF.JS STREAM • PAGEGRAPH-CRAWL • GOOGLE JSON-LD SCHEMA",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${pdfModel.publicationVenue} • ${pdfModel.pdfStandardVersion} • DOI: ${pdfModel.doiOrIdentifier}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                    pdfModel.pages.forEach { pg ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Text(
+                                                    text = "PDF.js Page ${pg.pageNumber}/${pdfModel.totalPages}: ${pg.heading}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = pg.bodyExtract,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "PageGraph Provenance (${pgReport.nodes.size} Nodes, ${pgReport.edges.size} Edges) • Ephemeral Key: ${pgReport.ephemeralStorageKey}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                    Text(
+                                        text = "Google Search JSON-LD: ${jsonLdReport.richSnippetPreviewBadge}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }

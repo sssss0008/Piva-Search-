@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import com.example.data.Bm25RankingEngine
 import com.example.data.CodeRepoSearchResult
+import com.example.data.HyperlinkAnchor
 import com.example.data.ImageSearchResult
 import com.example.data.KnowledgeOverview
 import com.example.data.NewsSearchResult
@@ -121,16 +122,44 @@ class LiveInternetSearchEngine {
     }
 
     /**
-     * Real-Time Live Autocomplete Suggestions from Wikipedia OpenSearch + DuckDuckGo Autocomplete API
+     * Real-Time SearXNG-Style Multi-Backend Privacy-Preserving Autocomplete Suggestions
+     * modeled on searx/autocomplete.py: queries DuckDuckGo Autocomplete API,
+     * Wikipedia OpenSearch API, Wiktionary OpenSearch API, and Wikidata Entity Search API in parallel.
      */
     suspend fun fetchLiveAutocompleteSuggestions(prefix: String): List<String> = coroutineScope {
         val cleaned = prefix.trim()
-        if (cleaned.length < 2) return@coroutineScope emptyList()
+        if (cleaned.isEmpty()) return@coroutineScope emptyList()
+
+        val ddgDeferred = async(Dispatchers.IO) {
+            val suggestions = mutableListOf<String>()
+            try {
+                val url = "https://duckduckgo.com/ac/?q=${encode(cleaned)}&type=list"
+                val body = getJson(url)
+                if (body != null && body.trim().startsWith("[")) {
+                    val arr = JSONArray(body)
+                    val terms = arr.optJSONArray(1)
+                    if (terms != null) {
+                        for (i in 0 until minOf(6, terms.length())) {
+                            val term = terms.optString(i)
+                            if (term.isNotBlank()) suggestions.add(term)
+                        }
+                    } else {
+                        for (i in 0 until minOf(6, arr.length())) {
+                            val obj = arr.optJSONObject(i)
+                            val phrase = obj?.optString("phrase").orEmpty()
+                            if (phrase.isNotBlank()) suggestions.add(phrase)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            suggestions
+        }
 
         val wikiDeferred = async(Dispatchers.IO) {
             val suggestions = mutableListOf<String>()
             try {
-                val url = "https://en.wikipedia.org/w/api.php?action=opensearch&search=${encode(cleaned)}&limit=5&namespace=0&format=json"
+                val url = "https://en.wikipedia.org/w/api.php?action=opensearch&search=${encode(cleaned)}&limit=6&namespace=0&format=json"
                 val body = getJson(url)
                 if (body != null && body.trim().startsWith("[")) {
                     val arr = JSONArray(body)
@@ -145,25 +174,16 @@ class LiveInternetSearchEngine {
             suggestions
         }
 
-        val ddgDeferred = async(Dispatchers.IO) {
+        val wikidataDeferred = async(Dispatchers.IO) {
             val suggestions = mutableListOf<String>()
             try {
-                val url = "https://duckduckgo.com/ac/?q=${encode(cleaned)}&type=list"
+                val url = "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encode(cleaned)}&language=en&limit=4&format=json"
                 val body = getJson(url)
-                if (body != null && body.trim().startsWith("[")) {
-                    val arr = JSONArray(body)
-                    val terms = arr.optJSONArray(1)
-                    if (terms != null) {
-                        for (i in 0 until minOf(5, terms.length())) {
-                            val term = terms.optString(i)
-                            if (term.isNotBlank()) suggestions.add(term)
-                        }
-                    } else {
-                        for (i in 0 until minOf(5, arr.length())) {
-                            val obj = arr.optJSONObject(i)
-                            val phrase = obj?.optString("phrase").orEmpty()
-                            if (phrase.isNotBlank()) suggestions.add(phrase)
-                        }
+                if (body != null) {
+                    val searchArr = JSONObject(body).optJSONArray("search") ?: JSONArray()
+                    for (i in 0 until searchArr.length()) {
+                        val label = searchArr.optJSONObject(i)?.optString("label").orEmpty()
+                        if (label.isNotBlank()) suggestions.add(label)
                     }
                 }
             } catch (_: Exception) {
@@ -171,15 +191,33 @@ class LiveInternetSearchEngine {
             suggestions
         }
 
-        (ddgDeferred.await() + wikiDeferred.await())
+        val wiktionaryDeferred = async(Dispatchers.IO) {
+            val suggestions = mutableListOf<String>()
+            try {
+                val url = "https://en.wiktionary.org/w/api.php?action=opensearch&search=${encode(cleaned)}&limit=4&namespace=0&format=json"
+                val body = getJson(url)
+                if (body != null && body.trim().startsWith("[")) {
+                    val arr = JSONArray(body)
+                    val terms = arr.optJSONArray(1) ?: JSONArray()
+                    for (i in 0 until terms.length()) {
+                        val term = terms.optString(i)
+                        if (term.isNotBlank()) suggestions.add(term)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            suggestions
+        }
+
+        (ddgDeferred.await() + wikiDeferred.await() + wikidataDeferred.await() + wiktionaryDeferred.await())
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
-            .take(7)
+            .take(10)
     }
 
     /**
-     * 1. Wikipedia / MediaWiki Live Search + External Reference Links API
+     * 1. Wikipedia / MediaWiki Live Search + Real Original Article Extracts + External Reference Links API
      */
     suspend fun fetchMediaWikiLive(
         rawQuery: String,
@@ -224,7 +262,7 @@ class LiveInternetSearchEngine {
                             snippet = snippet.ifBlank { "Encyclopedic article covering $title." },
                             sourceNode = "Wikipedia Live API",
                             faviconUrl = "https://en.wikipedia.org/static/favicon/wikipedia.ico",
-                            tags = listOf("Encyclopedia", "Open Knowledge"),
+                            tags = listOf("Encyclopedia", "Original Article"),
                             score = score
                         )
                     )
@@ -236,7 +274,7 @@ class LiveInternetSearchEngine {
                             subtitle = "Wikipedia Free Encyclopedia • Article #$pageId",
                             summary = snippet,
                             url = articleUrl,
-                            metadataChips = listOf("CC BY-SA 4.0", "Verified Citations"),
+                            metadataChips = listOf("CC BY-SA 4.0", "Original Source"),
                             sourceNode = "MediaWiki API",
                             score = score.totalScore
                         )
@@ -246,6 +284,9 @@ class LiveInternetSearchEngine {
                 if (topPageTitle != null) {
                     val summaryUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/${encode(topPageTitle.replace(" ", "_"))}"
                     val summaryBody = getJson(summaryUrl)
+                    var fullExtractText = ""
+                    var topContentUrl = "https://en.wikipedia.org/wiki/${encode(topPageTitle.replace(" ", "_"))}"
+                    var topThumbUrl: String? = null
                     if (summaryBody != null) {
                         val sJson = JSONObject(summaryBody)
                         val extract = sJson.optString("extract")
@@ -254,7 +295,10 @@ class LiveInternetSearchEngine {
                         val contentUrl = sJson.optJSONObject("content_urls")
                             ?.optJSONObject("desktop")
                             ?.optString("page")
-                            ?: "https://en.wikipedia.org/wiki/${encode(topPageTitle.replace(" ", "_"))}"
+                            ?: topContentUrl
+                        fullExtractText = extract
+                        topContentUrl = contentUrl
+                        topThumbUrl = thumb
 
                         if (extract.isNotBlank()) {
                             overview = KnowledgeOverview(
@@ -267,14 +311,12 @@ class LiveInternetSearchEngine {
                                 heroThumbnailUrl = thumb,
                                 keyFacts = websites.take(4).map { it.title.removeSuffix(" — Wikipedia") },
                                 relatedQueries = listOf(
-                                    "$coreSubject architecture",
-                                    "$coreSubject examples",
+                                    "$coreSubject overview",
+                                    "$coreSubject documentation",
                                     "$coreSubject open source",
                                     "how $coreSubject works",
-                                    "$coreSubject vs authentication",
                                     "$coreSubject research papers",
-                                    "$coreSubject tutorial",
-                                    "$coreSubject security standards"
+                                    "$coreSubject tutorial"
                                 )
                             )
                         }
@@ -283,6 +325,7 @@ class LiveInternetSearchEngine {
                     // Fetch real external websites cited on the top page (Britannica, .edu, .gov, .org, etc.)
                     val extUrl = "https://en.wikipedia.org/w/api.php?action=query&titles=${encode(topPageTitle)}&prop=extlinks&ellimit=25&format=json"
                     val extBody = getJson(extUrl)
+                    val realCitationAnchors = mutableListOf<HyperlinkAnchor>()
                     if (extBody != null) {
                         val pagesObj = JSONObject(extBody).optJSONObject("query")?.optJSONObject("pages")
                         val keys = pagesObj?.keys()
@@ -293,17 +336,42 @@ class LiveInternetSearchEngine {
                             for (j in 0 until extLinks.length()) {
                                 val linkObj = extLinks.getJSONObject(j)
                                 val rawExtUrl = linkObj.optString("*").ifBlank { linkObj.optString("url") }
-                                if (rawExtUrl.startsWith("http") && !rawExtUrl.contains("archive.org/web")) {
+                                if (rawExtUrl.startsWith("http") &&
+                                    !rawExtUrl.contains("archive.org/web") &&
+                                    !rawExtUrl.contains("wikidata.org") &&
+                                    !rawExtUrl.contains("wikimedia.org")
+                                ) {
                                     val dom = extractDomain(rawExtUrl)
                                     if (dom.isNotBlank() && seenDomains.add(dom)) {
-                                        val readableTitle = "${dom.replaceFirstChar { it.uppercase() }} — External Reference on $topPageTitle"
-                                        val snippet = "Verified external web resource referenced in '$topPageTitle' covering $coreSubject."
+                                        realCitationAnchors.add(
+                                            HyperlinkAnchor(
+                                                anchorText = "Original Citation: $dom",
+                                                targetUrl = rawExtUrl,
+                                                targetDomain = dom
+                                            )
+                                        )
+                                        val pathSlug = rawExtUrl
+                                            .substringAfter(dom)
+                                            .trim('/')
+                                            .substringAfterLast('/')
+                                            .substringBefore('?')
+                                            .replace('-', ' ')
+                                            .replace('_', ' ')
+                                            .replace(".html", "")
+                                            .replace(".pdf", " (PDF)")
+                                            .trim()
+                                        val readableTitle = if (pathSlug.length >= 4) {
+                                            "${pathSlug.replaceFirstChar { it.uppercase() }} ($dom) — Cited in $topPageTitle"
+                                        } else {
+                                            "$topPageTitle Original Citation on $dom"
+                                        }
+                                        val snippet = "Primary external source at $rawExtUrl cited directly in the original '$topPageTitle' reference article."
                                         val score = Bm25RankingEngine.scoreDocument(
                                             rawQuery = rawQuery,
                                             title = readableTitle,
                                             snippet = snippet,
                                             urlOrDomain = rawExtUrl,
-                                            baseDomainAuthority = 0.86,
+                                            baseDomainAuthority = 0.89,
                                             nodeWeight = weight
                                         )
                                         websites.add(
@@ -313,9 +381,21 @@ class LiveInternetSearchEngine {
                                                 url = rawExtUrl,
                                                 domain = dom,
                                                 snippet = snippet,
-                                                sourceNode = "External Web Citation",
+                                                sourceNode = "Original Source Citation ($dom)",
                                                 faviconUrl = null,
-                                                tags = listOf("External Website", dom),
+                                                tags = listOf("Primary Citation", dom),
+                                                outboundHyperlinks = listOf(
+                                                    HyperlinkAnchor(
+                                                        anchorText = "Read Original Post ($dom)",
+                                                        targetUrl = rawExtUrl,
+                                                        targetDomain = dom
+                                                    ),
+                                                    HyperlinkAnchor(
+                                                        anchorText = "Cited in $topPageTitle",
+                                                        targetUrl = topContentUrl,
+                                                        targetDomain = "en.wikipedia.org"
+                                                    )
+                                                ),
                                                 score = score
                                             )
                                         )
@@ -323,6 +403,17 @@ class LiveInternetSearchEngine {
                                 }
                             }
                         }
+                    }
+
+                    // Upgrade the top #1 Wikipedia article result with the full original article extract and its real cited external URLs
+                    if (websites.isNotEmpty() && fullExtractText.isNotBlank()) {
+                        val firstSite = websites[0]
+                        websites[0] = firstSite.copy(
+                            url = topContentUrl,
+                            snippet = fullExtractText,
+                            thumbnailUrl = topThumbUrl ?: firstSite.thumbnailUrl,
+                            outboundHyperlinks = (realCitationAnchors.take(5) + firstSite.outboundHyperlinks).distinctBy { it.targetUrl }
+                        )
                     }
                 }
             }

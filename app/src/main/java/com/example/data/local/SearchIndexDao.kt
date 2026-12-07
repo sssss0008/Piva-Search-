@@ -53,4 +53,21 @@ interface SearchIndexDao {
 
     @Query("DELETE FROM pinned_vault_items")
     suspend fun wipeAllPinnedVaultItems()
+
+    // Local Room Search History
+    @Query("SELECT * FROM search_history ORDER BY timestampEpochMs DESC LIMIT 30")
+    fun observeSearchHistory(): Flow<List<SearchHistoryEntity>>
+
+    @Query("SELECT * FROM search_history ORDER BY timestampEpochMs DESC LIMIT :limit")
+    suspend fun getRecentSearchHistory(limit: Int = 20): List<SearchHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSearchHistory(item: SearchHistoryEntity)
+
+    @Query("DELETE FROM search_history WHERE normalizedQuery = :normalizedQuery")
+    suspend fun deleteSearchHistoryByQuery(normalizedQuery: String)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearAllSearchHistory()
 }
+

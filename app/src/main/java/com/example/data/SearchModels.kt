@@ -41,6 +41,12 @@ data class HyperlinkAnchor(
     val targetDomain: String
 )
 
+data class SearxngAutocompleteItem(
+    val phrase: String,
+    val backendSource: String,
+    val isFromLocalHistory: Boolean = false
+)
+
 data class ScoreBreakdown(
     val bm25Score: Double,
     val titleMatchBoost: Double,
@@ -62,6 +68,13 @@ data class ScoreBreakdown(
     val factCheckBadge: String = "Verified Multi-Node Authority",
     val sslSecurityGrade: String = "TLS 1.3 Verified HTTPS",
     val matchedSynonyms: List<String> = emptyList(),
+    val searxngScore: Double = 2.45,
+    val phraseProximityScore: Double = 3.8,
+    val queryCoveragePercent: Int = 100,
+    val isDeepArticleUrl: Boolean = true,
+    val rankPosition: Int = 1,
+    val enginePositionsSummary: String = "#1 Wikipedia • #1 BM25F",
+    val matchedEngines: List<String> = listOf("Wikipedia", "Local BM25F"),
     val totalScore: Double,
     val matchedTerms: List<String>
 )
