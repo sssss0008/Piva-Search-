@@ -1,0 +1,142 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: /users/{userId}/crawled_pages/{pageId}
+    // Fields:
+    //   - userId: string (required, matches path userId)
+    //   - url: string (required, 1..2048 chars)
+    //   - title: string (required, 1..500 chars)
+    //   - domain: string (required, 1..255 chars)
+    //   - snippet: string (required, 0..5000 chars)
+    //   - category: string (required, 1..120 chars)
+    //   - crawlerAgent: string (required, 1..120 chars)
+    //   - authorityScore: number (required, 0..100)
+    //   - createdAt: timestamp (required, <= request.time, immutable on update)
+    //
+    // Collection: /users/{userId}/search_history/{historyId}
+    // Fields:
+    //   - userId: string (required, matches path userId)
+    //   - query: string (required, 1..500 chars)
+    //   - portalFilter: string (required, 1..100 chars)
+    //   - resultCount: number (required, >= 0)
+    //   - createdAt: timestamp (required, <= request.time, immutable on update)
+    //
+    // Collection: /users/{userId}/bookmarks/{bookmarkId}
+    // Fields:
+    //   - userId: string (required, matches path userId)
+    //   - url: string (required, 1..2048 chars)
+    //   - title: string (required, 1..500 chars)
+    //   - domain: string (required, 1..255 chars)
+    //   - snippet: string (required, 0..4000 chars)
+    //   - imageUrl: string (required, 0..2048 chars)
+    //   - createdAt: timestamp (required, <= request.time, immutable on update)
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCrawledPage(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'url', 'title', 'domain', 'snippet',
+          'category', 'crawlerAgent', 'authorityScore', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'url', 'title', 'domain', 'snippet',
+          'category', 'crawlerAgent', 'authorityScore', 'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 2048
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 500
+        && data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 255
+        && data.snippet is string && data.snippet.size() <= 5000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.crawlerAgent is string && data.crawlerAgent.size() >= 1 && data.crawlerAgent.size() <= 120
+        && data.authorityScore is number && data.authorityScore >= 0 && data.authorityScore <= 100
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSearchHistory(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'query', 'portalFilter', 'resultCount', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'query', 'portalFilter', 'resultCount', 'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.query is string && data.query.size() >= 1 && data.query.size() <= 500
+        && data.portalFilter is string && data.portalFilter.size() >= 1 && data.portalFilter.size() <= 100
+        && data.resultCount is number && data.resultCount >= 0 && data.resultCount <= 100000
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'url', 'title', 'domain', 'snippet', 'imageUrl', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'url', 'title', 'domain', 'snippet', 'imageUrl', 'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 2048
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 500
+        && data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 255
+        && data.snippet is string && data.snippet.size() <= 4000
+        && data.imageUrl is string && data.imageUrl.size() <= 2048
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      match /crawled_pages/{pageId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(pageId)
+          && isValidCrawledPage(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidId(pageId)
+          && isValidCrawledPage(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /search_history/{historyId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(historyId)
+          && isValidSearchHistory(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidId(historyId)
+          && isValidSearchHistory(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /bookmarks/{bookmarkId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(bookmarkId)
+          && isValidBookmark(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidId(bookmarkId)
+          && isValidBookmark(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

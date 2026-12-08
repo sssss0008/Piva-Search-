@@ -1,6 +1,6 @@
 {
-  "name": "ZeroTrace Search",
-  "description": "Privacy-first live internet search engine federating websites, images, videos, and open knowledge with a local BM25 search index and zero user data tracking.",
+  "name": "Piva Search",
+  "description": "Multi-source internet search engine and PivaBot web crawler aggregating global government portals, news, social profiles, and technical references with BM25 ranking.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -1,0 +1,159 @@
+{
+  "entities": {
+    "CrawledPage": {
+      "title": "CrawledPage",
+      "description": "Web page indexed by PivaBot and synced to the authenticated user's cloud search index.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the owning authenticated user."
+        },
+        "url": {
+          "type": "string",
+          "description": "Canonical sanitized URL of the crawled page."
+        },
+        "title": {
+          "type": "string",
+          "description": "Page title extracted by PivaBot."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Host domain of the page."
+        },
+        "snippet": {
+          "type": "string",
+          "description": "Sanitized article summary or body snippet."
+        },
+        "category": {
+          "type": "string",
+          "description": "Portal category (e.g., Global Government, News, Social, Reference, Tech)."
+        },
+        "crawlerAgent": {
+          "type": "string",
+          "description": "Crawler identifier (PivaBot/3.0)."
+        },
+        "authorityScore": {
+          "type": "number",
+          "description": "Authority and trust score between 0 and 100."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when indexed."
+        }
+      },
+      "required": [
+        "userId",
+        "url",
+        "title",
+        "domain",
+        "snippet",
+        "category",
+        "crawlerAgent",
+        "authorityScore",
+        "createdAt"
+      ]
+    },
+    "SearchHistory": {
+      "title": "SearchHistory",
+      "description": "Authenticated user's cloud-synced search query entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the owning authenticated user."
+        },
+        "query": {
+          "type": "string",
+          "description": "Search query text."
+        },
+        "portalFilter": {
+          "type": "string",
+          "description": "Active portal filter when searched."
+        },
+        "resultCount": {
+          "type": "number",
+          "description": "Number of indexed results returned."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the search."
+        }
+      },
+      "required": [
+        "userId",
+        "query",
+        "portalFilter",
+        "resultCount",
+        "createdAt"
+      ]
+    },
+    "CloudBookmark": {
+      "title": "CloudBookmark",
+      "description": "Authenticated user's saved web article bookmark in Piva Search.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the owning authenticated user."
+        },
+        "url": {
+          "type": "string",
+          "description": "Canonical article URL."
+        },
+        "title": {
+          "type": "string",
+          "description": "Saved article title."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Source domain."
+        },
+        "snippet": {
+          "type": "string",
+          "description": "Brief summary of the bookmarked post."
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional preview image URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when bookmarked."
+        }
+      },
+      "required": [
+        "userId",
+        "url",
+        "title",
+        "domain",
+        "snippet",
+        "imageUrl",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/crawled_pages/{pageId}": {
+      "schema": {
+        "$ref": "#/entities/CrawledPage"
+      },
+      "description": "User-scoped pages crawled by PivaBot."
+    },
+    "/users/{userId}/search_history/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/SearchHistory"
+      },
+      "description": "User-scoped cloud search history log."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": {
+        "$ref": "#/entities/CloudBookmark"
+      },
+      "description": "User-scoped cloud saved bookmarks."
+    }
+  }
+}

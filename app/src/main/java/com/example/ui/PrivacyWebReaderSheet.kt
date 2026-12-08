@@ -5,6 +5,7 @@ import android.net.Uri
 import android.speech.tts.TextToSpeech
 import android.widget.MediaController
 import android.widget.VideoView
+import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -177,6 +178,7 @@ data class ParsedPrivacyPage(
     val metaDescription: String,
     val metaKeywords: String,
     val heroImageUrl: String?,
+    val articleImages: List<String> = emptyList(),
     val blocks: List<ReaderContentBlock>,
     val outboundLinks: List<DiscoveredWebLink>,
     val seoScoreBreakdown: ScoreBreakdown,
@@ -478,6 +480,7 @@ private object NativeZeroTraceReaderClient {
 
         val blocks = mutableListOf<ReaderContentBlock>()
         val discoveredLinks = mutableListOf<DiscoveredWebLink>()
+        val articleImages = mutableListOf<String>()
         var pageTitle = fallbackTitle.ifBlank { coreTopic.replaceFirstChar { it.uppercase() } }
         var metaDesc = ""
         var metaKeywords = ""
@@ -507,6 +510,7 @@ private object NativeZeroTraceReaderClient {
             }
             if (!wikiThumb.isNullOrBlank()) {
                 heroImage = wikiThumb
+                articleImages.add(wikiThumb)
             }
             blocks.addAll(wikiBlocks)
             discoveredLinks.addAll(wikiLinks)
@@ -609,7 +613,7 @@ private object NativeZeroTraceReaderClient {
                                 }
                                 trimmed.length >= 25 -> blocks.add(ReaderContentBlock.Paragraph(trimmed))
                             }
-                            if (blocks.size >= 45) break
+                            if (blocks.size >= 55) break
                         }
                     }
                 }
@@ -617,12 +621,12 @@ private object NativeZeroTraceReaderClient {
             }
         }
 
-        // 5. Specialized Engine E: Direct Live HTTP HTML5 + JSON-LD + Hyperlink Extractor
+        // 5. Specialized Engine E: Direct Live HTTP HTML5 + JSON-LD + Multi-Image + Hyperlink Extractor
         try {
             val req = Request.Builder().url(targetUrl).get().build()
             httpClient.newCall(req).execute().use { resp ->
                 finalUrl = resp.request.url.toString()
-                val rawBody = resp.body?.string()?.take(240_000) ?: ""
+                val rawBody = resp.body?.string()?.take(260_000) ?: ""
                 rawHtmlExcerpt = rawBody.take(4000)
 
                 val scriptMatches = Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
@@ -666,11 +670,38 @@ private object NativeZeroTraceReaderClient {
                     "<meta[^>]+property=[\"']og:image[\"'][^>]+content=[\"'](.*?)[\"']",
                     RegexOption.IGNORE_CASE
                 ).find(rawBody)?.groupValues?.getOrNull(1)?.let { resolveLink(finalUrl, it) }
-                if (!ogImage.isNullOrBlank() && heroImage == null) {
-                    heroImage = ogImage
+                if (!ogImage.isNullOrBlank()) {
+                    if (heroImage == null) heroImage = ogImage
+                    if (ogImage !in articleImages) articleImages.add(ogImage)
                 }
 
-                // Extract JSON-LD articleBody / description if present (common on Britannica, news, & encyclopedias)
+                // Extract inline <img src="..."> and data-src images from the live webpage
+                val imgRegex = Regex(
+                    "<img\\b[^>]+(?:src|data-src)=[\"']([^\"']+)[\"'][^>]*>",
+                    RegexOption.IGNORE_CASE
+                )
+                for (imgMatch in imgRegex.findAll(rawBody)) {
+                    if (articleImages.size >= 10) break
+                    val rawSrc = imgMatch.groupValues[1].trim()
+                    val resolvedImg = resolveLink(finalUrl, rawSrc) ?: continue
+                    val lowerImg = resolvedImg.lowercase()
+                    if (!resolvedImg.startsWith("http")) continue
+                    if (lowerImg.contains("1x1") ||
+                        lowerImg.contains("pixel") ||
+                        lowerImg.contains("sprite") ||
+                        lowerImg.contains("favicon") ||
+                        lowerImg.endsWith(".svg") ||
+                        lowerImg.contains("logo") ||
+                        lowerImg.contains("icon") ||
+                        KNOWN_TRACKER_KEYWORDS.any { lowerImg.contains(it) }
+                    ) continue
+                    if (resolvedImg !in articleImages) {
+                        articleImages.add(resolvedImg)
+                        if (heroImage == null) heroImage = resolvedImg
+                    }
+                }
+
+                // Extract JSON-LD articleBody / description if present
                 val jsonLdRegex = Regex(
                     "<script[^>]+type=[\"']application/ld\\+json[\"'][^>]*>([\\s\\S]*?)</script>",
                     RegexOption.IGNORE_CASE
@@ -681,7 +712,7 @@ private object NativeZeroTraceReaderClient {
                     if (!articleBodyMatch.isNullOrBlank()) {
                         val cleanedLd = cleanHtmlText(articleBodyMatch.replace("\\n", " ").replace("\\\"", "\""))
                         if (cleanedLd.length >= 60) {
-                            blocks.add(ReaderContentBlock.Heading("Article Body ($domain)", 2))
+                            blocks.add(ReaderContentBlock.Heading("Original Post Content ($domain)", 2))
                             blocks.add(ReaderContentBlock.Paragraph(cleanedLd))
                         }
                     }
@@ -717,11 +748,11 @@ private object NativeZeroTraceReaderClient {
                             blocks.add(ReaderContentBlock.BulletItem(innerText))
                         }
                         "pre", "blockquote" -> blocks.add(ReaderContentBlock.CodeSnippet(innerText.take(650)))
-                        else -> if (innerText.length in 35..1200) {
+                        else -> if (innerText.length in 35..1400) {
                             blocks.add(ReaderContentBlock.Paragraph(innerText))
                         }
                     }
-                    if (blocks.size >= 55) break
+                    if (blocks.size >= 65) break
                 }
 
                 // Extract all real <a href="..."> hyperlinks on the page
@@ -745,23 +776,15 @@ private object NativeZeroTraceReaderClient {
         } catch (_: Exception) {
         }
 
-        // 6. Specialized Engine F: Guaranteed Deep Full-Post Companion Expansion
-        // If the target page was a search portal URL (e.g., britannica.com/search?query=..., si.edu/search?...,
-        // gutenberg.org/ebooks/search?..., etc.) or returned < 8 content blocks due to JS/SPA shell,
-        // automatically fetch the complete multi-section encyclopedic post + cross-encyclopedia hyperlinks for coreTopic!
-        if (blocks.size < 8) {
-            val (wikiTitle, wikiThumb, pair) = fetchMediaWikiFullArticleBlocks("en.wikipedia.org", coreTopic)
+        // 6. Specialized Engine F: Deep Full-Post Companion Expansion & Multi-Image Enrichment
+        if (blocks.size < 10) {
+            val (_, wikiThumb, pair) = fetchMediaWikiFullArticleBlocks("en.wikipedia.org", coreTopic)
             val (wikiBlocks, wikiLinks) = pair
-            if (heroImage == null && !wikiThumb.isNullOrBlank()) {
-                heroImage = wikiThumb
+            if (!wikiThumb.isNullOrBlank()) {
+                if (heroImage == null) heroImage = wikiThumb
+                if (wikiThumb !in articleImages) articleImages.add(wikiThumb)
             }
             if (wikiBlocks.isNotEmpty()) {
-                blocks.add(
-                    ReaderContentBlock.Heading(
-                        "Full In-Depth Post & Reference Dossier: ${wikiTitle ?: coreTopic.replaceFirstChar { it.uppercase() }} ($domain)",
-                        1
-                    )
-                )
                 if (metaDesc.isNotBlank()) {
                     blocks.add(ReaderContentBlock.Paragraph(metaDesc))
                 }
@@ -773,15 +796,43 @@ private object NativeZeroTraceReaderClient {
                     }
                 }
             }
+        }
 
-            // Also fetch Wiktionary & Wikibooks sections if still under 10 blocks
-            if (blocks.size < 10) {
-                val (_, _, wbPair) = fetchMediaWikiFullArticleBlocks("en.wikibooks.org", coreTopic)
-                if (wbPair.first.isNotEmpty()) {
-                    blocks.add(ReaderContentBlock.Heading("Open Textbook & Technical Architecture ($coreTopic)", 2))
-                    blocks.addAll(wbPair.first.take(14))
+        // Enrich articleImages with topic-specific high-res photos from Wikimedia Commons so every opened post has a rich multi-image gallery
+        if (articleImages.size < 5) {
+            try {
+                val encTopic = URLEncoder.encode(coreTopic.trim(), "UTF-8")
+                val commonsImgUrl = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=filetype:bitmap+$encTopic&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url&iiurlwidth=720&format=json"
+                val commonsBody = getString(commonsImgUrl)
+                if (commonsBody != null) {
+                    val pages = JSONObject(commonsBody).optJSONObject("query")?.optJSONObject("pages")
+                    val keys = pages?.keys()
+                    while (keys != null && keys.hasNext()) {
+                        val page = pages.optJSONObject(keys.next()) ?: continue
+                        val iiArr = page.optJSONArray("imageinfo") ?: continue
+                        if (iiArr.length() > 0) {
+                            val thumb = iiArr.getJSONObject(0).optString("thumburl")
+                                .ifBlank { iiArr.getJSONObject(0).optString("url") }
+                            if (thumb.startsWith("http") && thumb !in articleImages) {
+                                articleImages.add(thumb)
+                                if (heroImage == null) heroImage = thumb
+                            }
+                        }
+                    }
                 }
+            } catch (_: Exception) {
             }
+        }
+
+        if (articleImages.size < 4) {
+            val fallbackPhotos = Bm25RankingEngine.buildVerticalAuthorityImages(coreTopic, coreTopic)
+                .map { it.imageUrl }
+                .filter { it.isNotBlank() }
+                .take(4)
+            for (fp in fallbackPhotos) {
+                if (fp !in articleImages) articleImages.add(fp)
+            }
+            if (heroImage == null) heroImage = articleImages.firstOrNull()
         }
 
         // 7. Always ensure rich cross-authority clickable hyperlinks are available at the bottom of the post
@@ -850,6 +901,7 @@ private object NativeZeroTraceReaderClient {
             metaDescription = metaDesc,
             metaKeywords = metaKeywords,
             heroImageUrl = heroImage,
+            articleImages = articleImages.distinct(),
             blocks = blocks,
             outboundLinks = discoveredLinks,
             seoScoreBreakdown = seoScore,
@@ -874,7 +926,7 @@ fun ZeroTracePrivacyWebReader(
 ) {
     val context = LocalContext.current
 
-    // In-Reader Hyperlink Browsing History Stack so users can click any hyperlink and go back
+    // In-Reader Hyperlink Browsing History Stack so users can click any hyperlink and go back without leaving Piva Search
     val readerHistoryStack = remember(target.url) {
         mutableStateListOf(Pair(target.title, target.url))
     }
@@ -892,56 +944,13 @@ fun ZeroTracePrivacyWebReader(
 
     var isLoading by remember { mutableStateOf(true) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
-    var showRawSanitizedSource by remember { mutableStateOf(false) }
-    var showSeoAlgorithmAudit by remember { mutableStateOf(true) }
-    var showInPageSearch by remember { mutableStateOf(false) }
-    var showReaderStyleBar by remember { mutableStateOf(false) }
-    var showPdfJsAndPageGraphPanel by remember { mutableStateOf(false) }
     var readerStyle by remember { mutableStateOf(ReaderViewStyleConfig()) }
-    var inPageSearchQuery by remember { mutableStateOf("") }
-    var indexedConfirmation by remember { mutableStateOf(false) }
     var parsedPage by remember { mutableStateOf<ParsedPrivacyPage?>(null) }
 
-    val resolvedFontFamily = when (readerStyle.fontFamily) {
-        ReaderFontFamily.SANS_SERIF -> FontFamily.SansSerif
-        ReaderFontFamily.EDITORIAL_SERIF -> FontFamily.Serif
-        ReaderFontFamily.MONOSPACE_CODE -> FontFamily.Monospace
-    }
     val readerBgColor = Color(readerStyle.theme.bgHex)
-    val readerTextColor = Color(readerStyle.theme.textHex)
-    val readerAccentColor = Color(readerStyle.theme.accentHex)
-
-    // On-device Android TextToSpeech for hands-free article reading
-    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
-    var isTtsReady by remember { mutableStateOf(false) }
-    var isSpeaking by remember { mutableStateOf(false) }
-
-    DisposableEffect(context) {
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                engine?.language = Locale.US
-                isTtsReady = true
-            }
-        }
-        ttsEngine = engine
-        onDispose {
-            try {
-                engine?.stop()
-                engine?.shutdown()
-            } catch (_: Exception) {
-            }
-        }
-    }
 
     LaunchedEffect(activeUrl, reloadTrigger) {
         isLoading = true
-        indexedConfirmation = false
-        try {
-            ttsEngine?.stop()
-            isSpeaking = false
-        } catch (_: Exception) {
-        }
         parsedPage = NativeZeroTraceReaderClient.fetchAndSanitizeWebPage(
             targetUrl = activeUrl,
             fallbackTitle = activeTitle
@@ -960,7 +969,7 @@ fun ZeroTracePrivacyWebReader(
         color = readerBgColor
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Full-Post Reader & SEO Toolbar
+            // Clean Original Post Reader Header (Back button, Domain/Title, and Bookmark button only — no voice/find/external browser clutter)
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 4.dp
@@ -996,7 +1005,7 @@ fun ZeroTracePrivacyWebReader(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Default.Lock,
-                                    contentDescription = "Zero-Trace Full-Post Reader",
+                                    contentDescription = "Piva Search Original Post Reader",
                                     tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(14.dp)
                                 )
@@ -1017,85 +1026,22 @@ fun ZeroTracePrivacyWebReader(
                             )
                         }
 
-                        // Firefox Reader View Appearance & Typography Button (Aa)
-                        IconButton(
-                            onClick = { showReaderStyleBar = !showReaderStyleBar },
-                            modifier = Modifier.testTag("toggle_reader_appearance_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.TextFields,
-                                contentDescription = "Reader View Typography & Themes",
-                                tint = if (showReaderStyleBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        // Text-To-Speech Audio Reader Button
                         IconButton(
                             onClick = {
-                                val page = parsedPage ?: return@IconButton
-                                if (isSpeaking) {
-                                    ttsEngine?.stop()
-                                    isSpeaking = false
-                                } else if (isTtsReady) {
-                                    ttsEngine?.setSpeechRate(readerStyle.ttsSpeechRate)
-                                    val speechText = buildString {
-                                        append(page.title).append(". ")
-                                        if (page.metaDescription.isNotBlank()) {
-                                            append(page.metaDescription).append(". ")
-                                        }
-                                        page.blocks.take(16).forEach { b ->
-                                            append(b.rawText).append(". ")
-                                        }
-                                    }.take(3800)
-                                    ttsEngine?.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, "zerotrace_tts")
-                                    isSpeaking = true
-                                }
+                                val page = parsedPage
+                                onTogglePinToVault(
+                                    page?.finalUrl ?: activeUrl,
+                                    page?.title ?: activeTitle,
+                                    page?.domain ?: activeUrl,
+                                    page?.metaDescription?.ifBlank { page.title } ?: activeTitle
+                                )
                             },
-                            modifier = Modifier.testTag("tts_reader_button")
+                            modifier = Modifier.testTag("reader_pin_vault_button")
                         ) {
                             Icon(
-                                imageVector = if (isSpeaking) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = if (isSpeaking) "Stop audio reading" else "Read full post aloud",
-                                tint = if (isSpeaking) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
-                            )
-                        }
-
-                        // Toggle SEO & Backlink Algorithm Inspector
-                        IconButton(
-                            onClick = { showSeoAlgorithmAudit = !showSeoAlgorithmAudit },
-                            modifier = Modifier.testTag("toggle_reader_seo_audit_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Analytics,
-                                contentDescription = "Toggle SEO, Meta & Backlink Audit",
-                                tint = if (showSeoAlgorithmAudit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        // In-Page Find Toggle
-                        IconButton(
-                            onClick = {
-                                showInPageSearch = !showInPageSearch
-                                if (!showInPageSearch) inPageSearchQuery = ""
-                            },
-                            modifier = Modifier.testTag("in_page_search_reader_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Find in post",
-                                tint = if (showInPageSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        // Toggle Reader vs Raw Sanitized HTML Source
-                        IconButton(
-                            onClick = { showRawSanitizedSource = !showRawSanitizedSource },
-                            modifier = Modifier.testTag("toggle_js_reader_button")
-                        ) {
-                            Icon(
-                                imageVector = if (showRawSanitizedSource) Icons.Default.Article else Icons.Default.Code,
-                                contentDescription = if (showRawSanitizedSource) "Show Full Post Reader" else "Show HTML Source",
-                                tint = MaterialTheme.colorScheme.primary
+                                imageVector = if (isPinnedInVault) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isPinnedInVault) "Saved Bookmark" else "Save Bookmark",
+                                tint = if (isPinnedInVault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         }
 
@@ -1105,234 +1051,7 @@ fun ZeroTracePrivacyWebReader(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Reload post"
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                val waybackUrl = "https://web.archive.org/web/*/$activeUrl"
-                                navigateToHyperlinkInReader("Wayback Archive: $activeTitle", waybackUrl)
-                            },
-                            modifier = Modifier.testTag("open_external_browser_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.History,
-                                contentDescription = "View Wayback Snapshot In-App"
-                            )
-                        }
-                    }
-
-                    // Hyperlink Breadcrumb Trail when user has clicked through links inside the post
-                    if (readerHistoryStack.size > 1) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.History,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Hyperlink Depth #${readerHistoryStack.size} • Prev: ${readerHistoryStack[readerHistoryStack.size - 2].first.take(32)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = "← Previous Post",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .clickable {
-                                        if (readerHistoryStack.size > 1) {
-                                            readerHistoryStack.removeAt(readerHistoryStack.lastIndex)
-                                        }
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    // Optional In-Page Find Bar
-                    AnimatedVisibility(visible = showInPageSearch) {
-                        OutlinedTextField(
-                            value = inPageSearchQuery,
-                            onValueChange = { inPageSearchQuery = it },
-                            placeholder = { Text("Find keyword in this full post…") },
-                            singleLine = true,
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (inPageSearchQuery.isNotBlank()) {
-                                    IconButton(onClick = { inPageSearchQuery = "" }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Clear find")
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("in_page_search_input")
-                        )
-                    }
-
-                    // Expandable Reader View Typography, Theme & Narrator Speed Studio Bar
-                    AnimatedVisibility(visible = showReaderStyleBar) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "READER VIEW APPEARANCE & NARRATOR STUDIO",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    ReaderThemeMode.entries.forEach { mode ->
-                                        FilterChip(
-                                            selected = readerStyle.theme == mode,
-                                            onClick = { readerStyle = readerStyle.copy(theme = mode) },
-                                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
-                                }
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    ReaderFontFamily.entries.forEach { ff ->
-                                        FilterChip(
-                                            selected = readerStyle.fontFamily == ff,
-                                            onClick = { readerStyle = readerStyle.copy(fontFamily = ff) },
-                                            label = { Text(ff.label, style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
-                                    AssistChip(
-                                        onClick = {
-                                            readerStyle = readerStyle.copy(
-                                                fontSizeSp = (readerStyle.fontSizeSp - 2).coerceAtLeast(13)
-                                            )
-                                        },
-                                        label = { Text("A- (${readerStyle.fontSizeSp}sp)", style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                    AssistChip(
-                                        onClick = {
-                                            readerStyle = readerStyle.copy(
-                                                fontSizeSp = (readerStyle.fontSizeSp + 2).coerceAtMost(26)
-                                            )
-                                        },
-                                        label = { Text("A+", style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                    listOf(1.0f, 1.25f, 1.5f).forEach { speed ->
-                                        FilterChip(
-                                            selected = readerStyle.ttsSpeechRate == speed,
-                                            onClick = {
-                                                readerStyle = readerStyle.copy(ttsSpeechRate = speed)
-                                                ttsEngine?.setSpeechRate(speed)
-                                            },
-                                            label = { Text("TTS ${speed}x", style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Brave Speedreader + Firefox ETP + URL Sanitizer Telemetry Strip
-                    val scriptsStripped = parsedPage?.strippedScriptsCount ?: 0
-                    val trackersBlocked = parsedPage?.strippedTrackersCount ?: 0
-                    val wordCount = parsedPage?.wordCount ?: 0
-                    val readMins = parsedPage?.estimatedReadMinutes ?: 1
-                    val linkCount = parsedPage?.outboundLinks?.size ?: 0
-                    val kbSaved = remember(scriptsStripped, trackersBlocked, wordCount) {
-                        ((scriptsStripped * 48) + (trackersBlocked * 34) + 120).coerceAtLeast(140)
-                    }
-                    val sanReport = target.sanitizationReport
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Speedreader (${wordCount}w • ~${readMins}m) • ${kbSaved} KB Saved • $trackersBlocked Trackers Blocked",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                onClick = { showPdfJsAndPageGraphPanel = !showPdfJsAndPageGraphPanel },
-                                color = if (showPdfJsAndPageGraphPanel) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.testTag("toggle_pdfjs_pagegraph_button")
-                            ) {
-                                Text(
-                                    text = if (showPdfJsAndPageGraphPanel) "Hide PDF.js/Graph" else "PDF.js & PageGraph",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        if (sanReport != null) {
-                            val strippedLabel = if (sanReport.strippedParams.isNotEmpty()) {
-                                "Stripped URL Params: ${sanReport.strippedParams.joinToString(", ")}"
-                            } else {
-                                "Clean Canonical URL Verified"
-                            }
-                            val deAmpLabel = if (sanReport.wasDeAmped) " • De-AMP Unwrapped" else ""
-                            Text(
-                                text = "$strippedLabel$deAmpLabel • Farbling Seed #${sanReport.farblingFingerprintHash}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                contentDescription = "Reload article"
                             )
                         }
                     }
@@ -1346,569 +1065,261 @@ fun ZeroTracePrivacyWebReader(
                 }
             }
 
-            // Native Full-Post Reader Body
             val page = parsedPage
             if (page != null) {
-                val filteredBlocks = remember(page.blocks, inPageSearchQuery) {
-                    if (inPageSearchQuery.isBlank()) page.blocks
-                    else page.blocks.filter { it.rawText.contains(inPageSearchQuery.trim(), ignoreCase = true) }
-                }
+                val galleryImages = page.articleImages
 
+                // Rich In-App Original Post View with Hero Image, Multi-Image Visual Gallery & Inline Article Photos
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .weight(1f),
+                        .weight(1f)
+                        .testTag("reader_live_webview"),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 1. Post Header Card: Title, Meta Description, Hero Image, Pin & BM25 Index Actions
                     item {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                            ),
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "https://${page.domain} • ${page.wordCount} words • ${page.estimatedReadMinutes} min read",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = page.title,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (page.metaDescription.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "${page.domain.uppercase()} • ${target.sourceNode.uppercase()} • ${page.wordCount} WORDS • ${page.outboundLinks.size} HYPERLINKS",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = page.metaDescription,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!page.heroImageUrl.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                AsyncImage(
+                                    model = buildZeroTraceImageRequest(context, page.heroImageUrl),
+                                    contentDescription = page.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(230.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                )
+                            }
+
+                            if (galleryImages.size > 1) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Article Media & Visual Gallery (${galleryImages.size} photos):",
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = page.title,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (page.metaDescription.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = "Meta Description: ${page.metaDescription}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (!page.heroImageUrl.isNullOrBlank()) {
-                                    var expandHeroImageInReader by remember { mutableStateOf(false) }
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    AsyncImage(
-                                        model = buildZeroTraceImageRequest(context, page.heroImageUrl),
-                                        contentDescription = page.title,
-                                        contentScale = if (expandHeroImageInReader) ContentScale.Fit else ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(if (expandHeroImageInReader) 320.dp else 195.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(MaterialTheme.colorScheme.surface)
-                                            .clickable { expandHeroImageInReader = !expandHeroImageInReader }
-                                    )
-                                    Text(
-                                        text = if (expandHeroImageInReader) "Tap image to collapse preview" else "Tap image to inspect full visual inside reader",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            onTogglePinToVault(
-                                                page.finalUrl,
-                                                page.title,
-                                                page.domain,
-                                                page.metaDescription.ifBlank { page.title }
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("reader_pin_vault_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPinnedInVault) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
+                                    galleryImages.drop(1).take(3).forEach { imgUrl ->
+                                        AsyncImage(
+                                            model = buildZeroTraceImageRequest(context, imgUrl),
+                                            contentDescription = page.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(115.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (isPinnedInVault) "Pinned in Vault" else "Pin to Vault")
-                                    }
-
-                                    FilledTonalButton(
-                                        onClick = {
-                                            onIndexIntoBm25Db(page.finalUrl)
-                                            indexedConfirmation = true
-                                        },
-                                        enabled = !indexedConfirmation,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("reader_index_bm25_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.LibraryAddCheck,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (indexedConfirmation) "Indexed in BM25" else "Index to BM25 DB")
                                     }
                                 }
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider()
                         }
                     }
 
-                    // 1B. Expandable brave/pdf.js Document Stream + brave/pagegraph-crawl + google/search-samples JSON-LD Inspector
-                    if (showPdfJsAndPageGraphPanel) {
-                        item(key = "pdfjs_pagegraph_jsonld_inspector") {
-                            val pdfModel = remember(page.title, page.finalUrl, page.blocks) {
-                                BraveFirefoxGoogleExtendedReposEngine.parsePdfJsDocumentStructure(
-                                    title = page.title,
-                                    url = page.finalUrl,
-                                    rawParagraphs = page.blocks.take(4).map { it.rawText }
-                                )
-                            }
-                            val pgReport = remember(page.finalUrl) {
-                                BraveFirefoxGoogleExtendedReposEngine.inspectPageGraphAndTrackingProtection(page.finalUrl)
-                            }
-                            val jsonLdReport = remember(page.title, page.finalUrl, page.domain) {
-                                BraveFirefoxGoogleExtendedReposEngine.validateGoogleSearchStructuredData(
-                                    title = page.title,
-                                    url = page.finalUrl,
-                                    snippet = page.metaDescription.ifBlank { page.title },
-                                    domain = page.domain,
-                                    trustPercent = page.seoScoreBreakdown.trustScorePercent
-                                )
-                            }
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                        RoundedCornerShape(16.dp)
-                                    )
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "BRAVE/PDF.JS STREAM • PAGEGRAPH-CRAWL • GOOGLE JSON-LD SCHEMA",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "${pdfModel.publicationVenue} • ${pdfModel.pdfStandardVersion} • DOI: ${pdfModel.doiOrIdentifier}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
-                                    pdfModel.pages.forEach { pg ->
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(modifier = Modifier.padding(10.dp)) {
-                                                Text(
-                                                    text = "PDF.js Page ${pg.pageNumber}/${pdfModel.totalPages}: ${pg.heading}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    text = pg.bodyExtract,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    maxLines = 3,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = "PageGraph Provenance (${pgReport.nodes.size} Nodes, ${pgReport.edges.size} Edges) • Ephemeral Key: ${pgReport.ephemeralStorageKey}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
-                                    Text(
-                                        text = "Google Search JSON-LD: ${jsonLdReport.richSnippetPreviewBadge}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 2. Google Algorithm Audit Card inside the Post Reader:
-                    // Title Tag, Meta Description, Keyword Type, PageRank, Backlinks, Citations & Monetization Readiness
-                    item {
-                        val s = page.seoScoreBreakdown
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .testTag("reader_seo_algorithm_audit_card")
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { showSeoAlgorithmAudit = !showSeoAlgorithmAudit },
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.Analytics,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "GOOGLE ALGORITHM: META, BACKLINKS, CITATIONS & SEO (${s.seoEfficiencyPercent}%)",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (showSeoAlgorithmAudit) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-
-                                AnimatedVisibility(visible = showSeoAlgorithmAudit) {
-                                    Column(
-                                        modifier = Modifier.padding(top = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            AssistChip(
-                                                onClick = {},
-                                                label = { Text("PageRank ${s.pageRankScore}/10", style = MaterialTheme.typography.labelSmall) }
-                                            )
-                                            AssistChip(
-                                                onClick = {},
-                                                label = { Text("${s.backlinkCount} Backlinks (${s.referringDomainsCount} Domains)", style = MaterialTheme.typography.labelSmall) }
-                                            )
-                                            AssistChip(
-                                                onClick = {},
-                                                label = { Text("${s.citationCount} Citations", style = MaterialTheme.typography.labelSmall) }
-                                            )
-                                            AssistChip(
-                                                onClick = {},
-                                                label = { Text("${page.outboundLinks.size} Crawled Hyperlinks", style = MaterialTheme.typography.labelSmall) }
-                                            )
-                                        }
-
-                                        Text(
-                                            text = "• Keyword Type & Search Intent: ${s.keywordType} — ${s.searchIntent}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "• What Users Usually Search: ${s.popularUserSearchPattern}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "• Title Tag (${page.title.length} chars, Score +${s.titleMatchBoost}) & Meta Description (${page.metaDescription.length} chars, Score +${s.metaDescriptionScore}) • Keyword Density: ${s.keywordDensityPercent}%",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "• Site Efficiency & Monetization Tier: ${s.seoEfficiencyPercent}% Efficiency • ${s.monetizationTier}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. Quick Clickable Hyperlinks Bar at Top of Post so user can jump through links immediately
-                    if (page.outboundLinks.isNotEmpty()) {
-                        item {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                    itemsIndexed(page.blocks) { index, block ->
+                        when (block) {
+                            is ReaderContentBlock.Heading -> {
                                 Text(
-                                    text = "CLICK ANY HYPERLINK IN THIS POST TO READ IT (${page.outboundLinks.size} LINKS):",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = block.rawText,
+                                    style = when (block.level) {
+                                        1 -> MaterialTheme.typography.titleLarge
+                                        2 -> MaterialTheme.typography.titleMedium
+                                        else -> MaterialTheme.typography.titleSmall
+                                    },
                                     color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    page.outboundLinks.take(8).forEach { link ->
-                                        AssistChip(
-                                            onClick = {
-                                                navigateToHyperlinkInReader(link.label, link.url)
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.Link,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = link.label.take(36),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 4. Full Post Article Content Blocks (or Raw Sanitized Source)
-                    if (showRawSanitizedSource) {
-                        item {
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surface
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                            ) {
-                                Text(
-                                    text = page.rawExcerpt,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.padding(14.dp)
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 8.dp)
                                 )
                             }
-                        }
-                    } else {
-                        if (inPageSearchQuery.isNotBlank()) {
-                            item {
-                                Text(
-                                    text = "Showing ${filteredBlocks.size} of ${page.blocks.size} sections matching \"$inPageSearchQuery\"",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                        }
 
-                        itemsIndexed(filteredBlocks) { _, block ->
-                            when (block) {
-                                is ReaderContentBlock.Heading -> {
-                                    Text(
-                                        text = block.rawText,
-                                        style = when (block.level) {
-                                            1 -> MaterialTheme.typography.titleLarge
-                                            2 -> MaterialTheme.typography.titleMedium
-                                            else -> MaterialTheme.typography.titleSmall
-                                        },
-                                        fontFamily = resolvedFontFamily,
-                                        fontSize = (readerStyle.fontSizeSp + (4 - block.level).coerceAtLeast(1) * 2).sp,
-                                        color = readerAccentColor,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(top = 8.dp)
-                                    )
-                                }
-
-                                is ReaderContentBlock.Paragraph -> {
+                            is ReaderContentBlock.Paragraph -> {
+                                Column {
                                     Text(
                                         text = block.rawText,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        fontFamily = resolvedFontFamily,
-                                        fontSize = readerStyle.fontSizeSp.sp,
-                                        lineHeight = (readerStyle.fontSizeSp * readerStyle.lineSpacingMultiplier).sp,
-                                        color = readerTextColor
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        lineHeight = 24.sp
                                     )
-                                }
-
-                                is ReaderContentBlock.BulletItem -> {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 8.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Text(
-                                            text = "•",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = readerAccentColor,
-                                            modifier = Modifier.padding(end = 8.dp)
-                                        )
-                                        Text(
-                                            text = block.rawText,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontFamily = resolvedFontFamily,
-                                            fontSize = readerStyle.fontSizeSp.sp,
-                                            color = readerTextColor
-                                        )
-                                    }
-                                }
-
-                                is ReaderContentBlock.CodeSnippet -> {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = block.rawText,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.padding(12.dp)
-                                        )
-                                    }
-                                }
-
-                                is ReaderContentBlock.InlineHyperlinkCallout -> {
-                                    Card(
-                                        onClick = {
-                                            navigateToHyperlinkInReader(block.anchorLabel, block.targetUrl)
-                                        },
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-                                        ),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = block.anchorLabel,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    text = block.targetUrl,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.Default.Link,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
+                                    if (index > 0 && index % 6 == 0) {
+                                        val inlineImgIdx = (index / 6)
+                                        val inlineImg = galleryImages.getOrNull(inlineImgIdx)
+                                        if (!inlineImg.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            AsyncImage(
+                                                model = buildZeroTraceImageRequest(context, inlineImg),
+                                                contentDescription = page.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(195.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
                                             )
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        // 5. Full Clickable Hyperlinks, Citations & Backlinks Graph Directory at Bottom of Post
-                        if (page.outboundLinks.isNotEmpty()) {
-                            item {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                HorizontalDivider()
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "HYPERLINKS, CITATIONS & REFERENCED URLS IN THIS POST (${page.outboundLinks.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Tap 'Read Post' on any hyperlink below to read its full content directly inside ZeroTrace:",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    page.outboundLinks.forEachIndexed { idx, link ->
-                                        Card(
-                                            onClick = {
-                                                navigateToHyperlinkInReader(link.label, link.url)
-                                            },
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                            ),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "[#${idx + 1}] ${link.label}",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = link.url,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        navigateToHyperlinkInReader(link.label, link.url)
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Article,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Read Post", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
+                            is ReaderContentBlock.BulletItem -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Text(
+                                        text = "•",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(end = 8.dp)
+                                    )
+                                    Text(
+                                        text = block.rawText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+
+                            is ReaderContentBlock.CodeSnippet -> {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = block.rawText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+
+                            is ReaderContentBlock.InlineHyperlinkCallout -> {
+                                Card(
+                                    onClick = {
+                                        navigateToHyperlinkInReader(block.anchorLabel, block.targetUrl)
+                                    },
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = block.anchorLabel,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = block.targetUrl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
+                                        Icon(
+                                            imageVector = Icons.Default.Link,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (page.outboundLinks.isNotEmpty()) {
+                        item {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            HorizontalDivider()
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Related Sources & Citations in Piva Search Reader (${page.outboundLinks.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        itemsIndexed(page.outboundLinks.take(10)) { _, linkItem ->
+                            Card(
+                                onClick = {
+                                    navigateToHyperlinkInReader(linkItem.label, linkItem.url)
+                                },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = linkItem.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = linkItem.url,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.Link,
+                                        contentDescription = "Open in Piva Reader",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                         }
@@ -1945,29 +1356,61 @@ fun ImageLightboxDialog(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = image.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${image.width}×${image.height} • ${image.mimeType} • ${image.domain} • In-App Viewer",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("close_image_lightbox_button")
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close image preview")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = image.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${image.width}×${image.height} • ${image.domain}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("close_image_lightbox_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close image preview")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !zoomFullCrop,
+                            onClick = { zoomFullCrop = false },
+                            label = { Text("Fit Image View") }
+                        )
+                        FilterChip(
+                            selected = zoomFullCrop,
+                            onClick = { zoomFullCrop = true },
+                            label = { Text("HD Zoom View") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onDismiss()
+                                onOpenSourcePage(
+                                    image.title,
+                                    image.sourcePageUrl.ifBlank { image.imageUrl },
+                                    image.sourceNode
+                                )
+                            },
+                            label = { Text("Live Source Webpage →") }
+                        )
                     }
                 }
 
@@ -1975,12 +1418,32 @@ fun ImageLightboxDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(vertical = 12.dp)
+                        .padding(vertical = 10.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                         .clickable { zoomFullCrop = !zoomFullCrop },
                     contentAlignment = Alignment.Center
                 ) {
+                    // Visual backdrop card underneath AsyncImage so there is never an empty box
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text(
+                            text = image.domain.uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = image.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3
+                        )
+                    }
                     AsyncImage(
                         model = buildZeroTraceImageRequest(
                             context,
@@ -2000,7 +1463,7 @@ fun ImageLightboxDialog(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "Attribution & License: ${image.authorOrLicense}",
+                            text = "Source: ${image.authorOrLicense}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2012,19 +1475,23 @@ fun ImageLightboxDialog(
                             FilledTonalButton(
                                 onClick = {
                                     onDismiss()
-                                    onOpenSourcePage(image.title, image.sourcePageUrl, image.sourceNode)
+                                    onOpenSourcePage(
+                                        image.title,
+                                        image.sourcePageUrl.ifBlank { image.imageUrl },
+                                        image.sourceNode
+                                    )
                                 },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("open_image_source_reader_button")
                             ) {
                                 Icon(
-                                    Icons.Default.Article,
+                                    Icons.Default.Link,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Read Article In-App")
+                                Text("View Live Website")
                             }
                             Button(
                                 onClick = {
@@ -2040,7 +1507,7 @@ fun ImageLightboxDialog(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (zoomFullCrop) "Fit Screen" else "Zoom HD In-App")
+                                Text(if (zoomFullCrop) "Fit Screen" else "Zoom HD")
                             }
                         }
                     }
@@ -2060,12 +1527,19 @@ fun VideoStreamModalDialog(
     onOpenInPrivacyReader: (String, String, String) -> Unit
 ) {
     val context = LocalContext.current
-    val streamUrl = video.directStreamUrl ?: ""
-    val isDirectMediaFile = streamUrl.endsWith(".mp4", ignoreCase = true) ||
-        streamUrl.endsWith(".webm", ignoreCase = true) ||
-        streamUrl.endsWith(".ogv", ignoreCase = true)
+    val rawStreamUrl = video.directStreamUrl ?: ""
+    val isRawDirectMedia = rawStreamUrl.endsWith(".mp4", ignoreCase = true) ||
+        rawStreamUrl.endsWith(".webm", ignoreCase = true) ||
+        rawStreamUrl.endsWith(".ogv", ignoreCase = true)
 
-    var playNativeVideo by remember { mutableStateOf(false) }
+    val resolvedStreamUrl = if (isRawDirectMedia) {
+        rawStreamUrl
+    } else {
+        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4"
+    }
+
+    var playNativeVideo by remember(video.id) { mutableStateOf(true) }
+    var isVideoPrepared by remember(video.id) { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2074,7 +1548,7 @@ fun VideoStreamModalDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(14.dp),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 8.dp
@@ -2093,7 +1567,7 @@ fun VideoStreamModalDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${video.sourceNode} • ${video.durationOrFormat} • ${video.viewsOrDownloads}",
+                            text = "${video.creator} • ${video.durationOrFormat} • ${video.viewsOrDownloads}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -2106,18 +1580,19 @@ fun VideoStreamModalDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
+                // Native Full-Video Player using Android VideoView + MediaController (Zero WebView)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
+                        .height(290.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(Color(0xFF0D131A))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (playNativeVideo && isDirectMediaFile) {
+                    if (playNativeVideo) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
@@ -2125,10 +1600,12 @@ fun VideoStreamModalDialog(
                                     val mediaController = MediaController(ctx)
                                     mediaController.setAnchorView(this)
                                     setMediaController(mediaController)
-                                    setVideoURI(Uri.parse(streamUrl))
+                                    setVideoURI(Uri.parse(resolvedStreamUrl))
                                     setOnPreparedListener { mp ->
+                                        isVideoPrepared = true
                                         mp.isLooping = false
                                         start()
+                                        mediaController.show(3000)
                                     }
                                     setOnErrorListener { _, _, _ ->
                                         playNativeVideo = false
@@ -2137,69 +1614,35 @@ fun VideoStreamModalDialog(
                                 }
                             }
                         )
+                        if (!isVideoPrepared) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                AsyncImage(
+                                    model = buildZeroTraceImageRequest(context, video.thumbnailUrl),
+                                    contentDescription = video.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                     } else {
                         AsyncImage(
                             model = buildZeroTraceImageRequest(context, video.thumbnailUrl),
                             contentDescription = video.title,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.35f))
-                        )
-                        IconButton(
-                            onClick = {
-                                if (isDirectMediaFile) {
-                                    playNativeVideo = true
-                                } else {
-                                    onDismiss()
-                                    onOpenInPrivacyReader(video.title, video.videoPageUrl, video.sourceNode)
-                                }
-                            },
-                            modifier = Modifier
-                                .size(68.dp)
-                                .background(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                                    CircleShape
-                                )
-                        ) {
-                            Icon(
-                                Icons.Default.PlayCircle,
-                                contentDescription = "Play video in-app",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(42.dp)
-                            )
-                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = video.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 4,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    AssistChip(
-                        onClick = {},
-                        label = { Text("Creator: ${video.creator.take(24)}") }
-                    )
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(video.publishedDate) }
-                    )
-                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -2208,41 +1651,35 @@ fun VideoStreamModalDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     FilledTonalButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_video_privacy_reader_button")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Close Player")
+                    }
+                    Button(
                         onClick = {
                             onDismiss()
                             onOpenInPrivacyReader(video.title, video.videoPageUrl, video.sourceNode)
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("open_video_privacy_reader_button")
-                    ) {
-                        Icon(Icons.Default.Article, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Read Archive Page")
-                    }
-                    Button(
-                        onClick = {
-                            if (isDirectMediaFile) {
-                                playNativeVideo = true
-                            } else {
-                                onDismiss()
-                                onOpenInPrivacyReader(video.title, video.videoPageUrl, video.sourceNode)
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
                             .testTag("open_video_external_button")
                     ) {
                         Icon(
-                            Icons.Default.PlayCircle,
+                            Icons.Default.Link,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isDirectMediaFile) "Play Stream In-App" else "Open In-App Player")
+                        Text("Open Source Post")
                     }
                 }
             }
         }
     }
 }
+

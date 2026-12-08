@@ -1,0 +1,12 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-privasea-7544e5d7-4096-48fe-9a3d-0726db774515",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8085
+    }
+  }
+}

@@ -112,13 +112,40 @@ object SeedIndexData {
             description = "Fetches real-world community discussions, peer-vetted technical solutions, and external web links shared across public forums."
         ),
         SearchNodeEntity(
+            nodeId = "social_twitter_linkedin_hub",
+            displayName = "Twitter (X), LinkedIn & Social Graph Aggregator",
+            endpointHost = "x.com / linkedin.com / facebook.com",
+            categoryScope = "WEBSITES",
+            enabled = true,
+            weightMultiplier = 1.24,
+            description = "Aggregates public profiles, official organization pages, real-time posts, and community threads across X (Twitter), LinkedIn, Facebook, Mastodon, and Bluesky."
+        ),
+        SearchNodeEntity(
+            nodeId = "global_gov_official_portals",
+            displayName = "Global Governments, UN, WHO, World Bank & Official Offices Index",
+            endpointHost = "un.org / who.int / worldbank.org / usa.gov / gov.uk / nepal.gov.np / india.gov.in / europa.eu",
+            categoryScope = "WEBSITES",
+            enabled = true,
+            weightMultiplier = 1.30,
+            description = "Queries all global governments (.gov, .gov.np, .gov.in, .gov.uk, canada.ca, gov.au, europa.eu, go.jp, bund.de, gov.sg), international organizations (UN, WHO, World Bank, IMF, UNESCO, WTO, OECD), and official offices."
+        ),
+        SearchNodeEntity(
+            nodeId = "autonomous_multibot_crawler",
+            displayName = "PivaBot Web Spider (PivaBot/3.0 Deep Crawler)",
+            endpointHost = "pivabot-crawler/v3.0",
+            categoryScope = "ALL",
+            enabled = true,
+            weightMultiplier = 1.28,
+            description = "Dispatches PivaBot/3.0 to concurrently crawl global governments, international organizations, news outlets, social portals, tech docs, and encyclopedias across the open web."
+        ),
+        SearchNodeEntity(
             nodeId = "local_bm25_index",
-            displayName = "Local Room SQLite BM25 Index",
+            displayName = "Piva Search Local BM25 Index",
             endpointHost = "localhost/room-sqlite",
             categoryScope = "ALL",
             enabled = true,
             weightMultiplier = 1.18,
-            description = "On-device public web document index of 40+ Wikipedia, Britannica, Wikimedia Commons & academic reference websites with 0 user logs."
+            description = "On-device public web document index of global reference, government, organization, news, and technical websites."
         )
     )
 

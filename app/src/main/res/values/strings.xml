@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ZeroTrace Search</string>
+    <string name="app_name">Piva Search</string>
     <string name="search_hint">Search the web privately (e.g., what is access)…</string>
     <string name="privacy_badge_zero_trace">0 Trackers • 0 Logs • Ephemeral RAM</string>
     <string name="tab_websites">Websites</string>

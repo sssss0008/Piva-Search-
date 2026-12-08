@@ -345,6 +345,24 @@ fun BackendIndexEngineSheet(
                 }
 
                 1 -> {
+                    var selectedBotMode by remember { mutableStateOf("PivaBot/3.0 (Deep Web Spider)") }
+                    val pivaBotModes = listOf(
+                        "PivaBot/3.0 (Deep Web Spider)" to "Full HTML, Images, Links & PageRank Crawler",
+                        "PivaBot/3.0 (Gov & UN Spider)" to "Global Governments, UN, WHO & World Bank Spider",
+                        "PivaBot/3.0 (News & Social)" to "Real-Time Global News & Social Graph Crawler",
+                        "PivaBot/3.0 (Tech & Docs)" to "Developer Docs, Research & Reference Crawler"
+                    )
+                    val presetCrawlTargets = listOf(
+                        "UN.org" to "https://www.un.org/en",
+                        "WHO.int" to "https://www.who.int",
+                        "World Bank" to "https://www.worldbank.org",
+                        "Nepal Gov" to "https://nepal.gov.np",
+                        "India Gov" to "https://www.india.gov.in",
+                        "Europa EU" to "https://european-union.europa.eu",
+                        "USA.gov" to "https://www.usa.gov",
+                        "GOV.UK" to "https://www.gov.uk"
+                    )
+
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -358,21 +376,92 @@ fun BackendIndexEngineSheet(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "Live On-Demand Public Web Crawler",
+                                        text = "PivaBot/3.0 Autonomous Global Web Crawler & Indexer",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Enter any public HTTPS website URL. ZeroTrace will fetch its live HTML <title>, meta description, and keywords over an ephemeral cookie-free connection and index it into the local Room BM25 database.",
+                                        text = "Dispatch PivaBot/3.0 to crawl global governments, international organizations (UN, WHO, World Bank, IMF), news wires, social networks, and technical portals across the internet to enrich BM25 + PageRank search ranking.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        pivaBotModes.chunked(2).forEach { pair ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                pair.forEach { (botId, botDesc) ->
+                                                    FilterChip(
+                                                        selected = selectedBotMode == botId,
+                                                        onClick = { selectedBotMode = botId },
+                                                        label = {
+                                                            Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                                                                Text(
+                                                                    text = botId,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontWeight = FontWeight.Bold
+                                                                )
+                                                                Text(
+                                                                    text = botDesc,
+                                                                    style = MaterialTheme.typography.labelSmall
+                                                                )
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "Quick 1-Tap PivaBot Crawl Targets (Global Governments & Organizations):",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        presetCrawlTargets.take(4).forEach { (label, targetUrl) ->
+                                            FilterChip(
+                                                selected = crawlUrlInput == targetUrl,
+                                                onClick = {
+                                                    crawlUrlInput = targetUrl
+                                                    onCrawlUrl(targetUrl)
+                                                },
+                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        presetCrawlTargets.drop(4).forEach { (label, targetUrl) ->
+                                            FilterChip(
+                                                selected = crawlUrlInput == targetUrl,
+                                                onClick = {
+                                                    crawlUrlInput = targetUrl
+                                                    onCrawlUrl(targetUrl)
+                                                },
+                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
                                     OutlinedTextField(
                                         value = crawlUrlInput,
                                         onValueChange = { crawlUrlInput = it },
-                                        label = { Text("Public HTTPS URL to Crawl & Index") },
+                                        label = { Text("Public HTTPS URL for PivaBot/3.0 to Crawl & Index") },
                                         singleLine = true,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -392,18 +481,18 @@ fun BackendIndexEngineSheet(
                                                 strokeWidth = 2.dp
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Crawling Live HTML…")
+                                            Text("PivaBot/3.0 Crawling Live HTML…")
                                         } else {
                                             Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Crawl Live URL & Add to BM25 Index")
+                                            Text("Dispatch PivaBot/3.0 & Index into BM25 DB")
                                         }
                                     }
 
                                     if (!crawlerFeedback.isNullOrBlank()) {
                                         Spacer(modifier = Modifier.height(8.dp))
                                         Text(
-                                            text = crawlerFeedback,
+                                            text = "[$selectedBotMode] $crawlerFeedback",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.secondary
                                         )

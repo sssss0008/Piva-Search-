@@ -1,21 +1,96 @@
 package com.example.data
 
 enum class SearchSection(val label: String) {
-    WEBSITES("All / Web"),
+    WEBSITES("All"),
     IMAGES("Images"),
     VIDEOS("Videos"),
+    MAPS("Maps"),
     SCHOLAR("Scholar"),
     CODE("Open Source"),
     NEWS("News & Feed"),
     OTHER("Lexicon & Q&A")
 }
 
+enum class PrimaryResultFilter(val label: String) {
+    ALL("All"),
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+    MAPS("Maps")
+}
+
+enum class TrustTier(
+    val badgeLabel: String,
+    val isVerifiedAuthority: Boolean,
+    val showVerifiedBadge: Boolean = isVerifiedAuthority
+) {
+    VERIFIED_AUTHORITY("Verified", true),
+    ESTABLISHED_PORTAL("Trusted Portal", true),
+    STANDARD_WEB("Web", false)
+}
+
+enum class QueryVertical(val label: String) {
+    ENTITY_ORGANIZATION("Entity & Organization"),
+    FINANCE_INVESTING("Finance & Investing"),
+    HEALTH_MEDICAL("Health & Medicine"),
+    SPORTS_FOOTBALL("Sports & Football"),
+    CODING_TECH("Developer & Coding"),
+    NEWS_MEDIA("World News & Media"),
+    GENERAL_KNOWLEDGE("Reference & Knowledge")
+}
+
+enum class SourcePortalFilterChip(
+    val label: String,
+    val badgeHint: String
+) {
+    ALL_PORTALS("All Sources", "All Ranked Sources"),
+    WIKIPEDIA_ENCYCLOPEDIA("Wikipedia & Britannica", "Wikipedia • Britannica • Encyclopedia"),
+    OFFICIAL_DIRECT("Official & Coding Docs", "W3Schools • GeeksforGeeks • Tutorialspoint • Official"),
+    SOCIAL_PROFILES("Social (FB • X • LinkedIn • IG)", "Facebook • X • LinkedIn • Instagram"),
+    YOUTUBE_VIDEO("YouTube & Video", "YouTube • Video Tutorials"),
+    NEWS_PORTALS("News (CNN • BBC • Reuters)", "CNN • BBC • Al Jazeera • Reuters"),
+    FINANCE_PORTALS("Finance (Investing • Groww • Zerodha)", "Investing.com • CNBC • Moneycontrol • Mint • Investopedia • Groww • Zerodha"),
+    HEALTH_PORTALS("Health (Mayo Clinic • NIH)", "Mayo Clinic • Cleveland Clinic • NIH"),
+    MEDIUM_ARTICLES("Medium", "Medium Articles & Insights")
+}
+
+data class TopicPerspectiveItem(
+    val categoryLabel: String,
+    val shortExplanation: String,
+    val trustedSources: String,
+    val targetUrl: String
+)
+
+data class PortalQuickLink(
+    val portalName: String,
+    val domain: String,
+    val liveUrl: String
+)
+
+data class TopicQuickSummary(
+    val queryTitle: String,
+    val plainLanguageSummary: String,
+    val primarySourceTitle: String,
+    val primarySourceUrl: String,
+    val primarySourceDomain: String,
+    val perspectives: List<TopicPerspectiveItem> = emptyList(),
+    val trustedDomainsList: List<String> = emptyList(),
+    val multiPortalLinks: List<PortalQuickLink> = emptyList()
+)
+
+data class CustomSourcePortal(
+    val id: String,
+    val name: String,
+    val homeUrl: String,
+    val domain: String,
+    val categoryBadge: String = "Source Portal"
+)
+
 enum class ResultSortOrder(val label: String) {
-    BM25_RELEVANCE("Hybrid (BM25 + PageRank)"),
-    TRUST_VERIFICATION("Trust & Consensus Score"),
-    BACKLINKS_CITATIONS("Backlinks & Citations"),
-    SEO_MONETIZATION("Site Efficiency & SEO"),
-    DOMAIN_AUTHORITY("Title & Meta Match"),
+    BM25_RELEVANCE("Best Match & Authority"),
+    TRUST_VERIFICATION("Verified Original Sources"),
+    BACKLINKS_CITATIONS("Most Cited Sources"),
+    SEO_MONETIZATION("Official & Primary Sites"),
+    DOMAIN_AUTHORITY("Title & Exact Match"),
     TITLE_AZ("Title A–Z")
 }
 
@@ -109,6 +184,7 @@ data class WebsiteSearchResult(
     val siteLinks: List<SiteLinkItem> = emptyList(),
     val outboundHyperlinks: List<HyperlinkAnchor> = emptyList(),
     val waybackArchiveUrl: String = "https://web.archive.org/web/*/$url",
+    val trustTier: TrustTier = TrustTier.VERIFIED_AUTHORITY,
     val score: ScoreBreakdown
 )
 

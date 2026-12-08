@@ -5,10 +5,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.AboutConfigFlag
 import com.example.data.AwesomeBarRestrictionToken
+import com.example.data.Bm25RankingEngine
 import com.example.data.BraveGogglePreset
 import com.example.data.BraveGogglesAndShieldsEngine
 import com.example.data.BrowserContainerProfile
 import com.example.data.BrowserTabSession
+import com.example.data.CustomSourcePortal
 import com.example.data.DomainScopeFilter
 import com.example.data.EtpProtectionLevel
 import com.example.data.EtpShieldTelemetry
@@ -16,12 +18,16 @@ import com.example.data.FederatedSearchResponse
 import com.example.data.FirefoxBrowserFeaturesEngine
 import com.example.data.ImageSearchResult
 import com.example.data.InstantToolsAndOperatorsEngine
+import com.example.data.PrimaryResultFilter
+import com.example.data.QueryVertical
 import com.example.data.ResultSortOrder
 import com.example.data.ScholarPaperSearchResult
 import com.example.data.SearchRepository
 import com.example.data.SearchSection
+import com.example.data.SourcePortalFilterChip
 import com.example.data.UrlSanitizationResult
 import com.example.data.VideoSearchResult
+import com.example.data.WebsiteSearchResult
 import com.example.data.local.IndexedDocumentEntity
 import com.example.data.local.PinnedVaultEntity
 import com.example.data.local.SearchHistoryEntity
@@ -53,37 +59,48 @@ data class ReaderTarget(
 private fun defaultInitialBrowserTabs(): List<BrowserTabSession> = listOf(
     BrowserTabSession(
         tabId = "tab_zerotrace_1",
-        title = "ZeroTrace Search Home",
+        title = "Search Home",
         queryOrUrl = "",
         container = BrowserContainerProfile.ZERO_TRACE,
         activeSection = SearchSection.WEBSITES,
         isPinnedTab = true,
         blockedTrackersInTab = 18
-    ),
-    BrowserTabSession(
-        tabId = "tab_research_2",
-        title = "Zero Trust & Access Control",
-        queryOrUrl = "!scholar access control",
-        container = BrowserContainerProfile.RESEARCH_SCHOLAR,
-        activeSection = SearchSection.SCHOLAR,
-        isPinnedTab = false,
-        blockedTrackersInTab = 24
-    ),
-    BrowserTabSession(
-        tabId = "tab_dev_3",
-        title = "BM25 & PageRank Architecture",
-        queryOrUrl = "bm25 ranking algorithm",
-        container = BrowserContainerProfile.WORK_ENTERPRISE,
-        activeSection = SearchSection.WEBSITES,
-        isPinnedTab = false,
-        blockedTrackersInTab = 15
     )
+)
+
+private fun defaultSourcePortals(): List<CustomSourcePortal> = listOf(
+    CustomSourcePortal("portal_wikipedia", "Wikipedia", "https://en.wikipedia.org", "en.wikipedia.org", "Encyclopedia"),
+    CustomSourcePortal("portal_britannica", "Britannica", "https://www.britannica.com", "britannica.com", "Encyclopedia"),
+    CustomSourcePortal("portal_investing", "Investing.com", "https://www.investing.com", "investing.com", "Finance"),
+    CustomSourcePortal("portal_cnbc", "CNBC", "https://www.cnbc.com", "cnbc.com", "Finance & News"),
+    CustomSourcePortal("portal_moneycontrol", "Moneycontrol", "https://www.moneycontrol.com", "moneycontrol.com", "Finance"),
+    CustomSourcePortal("portal_mint", "Mint", "https://www.livemint.com", "livemint.com", "Finance"),
+    CustomSourcePortal("portal_investopedia", "Investopedia", "https://www.investopedia.com", "investopedia.com", "Finance"),
+    CustomSourcePortal("portal_groww", "Groww", "https://groww.in", "groww.in", "Investing"),
+    CustomSourcePortal("portal_zerodha", "Zerodha", "https://zerodha.com/varsity/", "zerodha.com", "Investing"),
+    CustomSourcePortal("portal_mayoclinic", "Mayo Clinic", "https://www.mayoclinic.org", "mayoclinic.org", "Health"),
+    CustomSourcePortal("portal_medium", "Medium", "https://medium.com", "medium.com", "Articles"),
+    CustomSourcePortal("portal_bbc", "BBC News", "https://www.bbc.com/news", "bbc.com", "News"),
+    CustomSourcePortal("portal_youtube", "YouTube", "https://www.youtube.com", "youtube.com", "Video"),
+    CustomSourcePortal("portal_facebook", "Facebook", "https://www.facebook.com", "facebook.com", "Social"),
+    CustomSourcePortal("portal_x", "X (Twitter)", "https://x.com", "x.com", "Social"),
+    CustomSourcePortal("portal_linkedin", "LinkedIn", "https://www.linkedin.com", "linkedin.com", "Social"),
+    CustomSourcePortal("portal_instagram", "Instagram", "https://www.instagram.com", "instagram.com", "Social"),
+    CustomSourcePortal("portal_w3schools", "W3Schools", "https://www.w3schools.com", "w3schools.com", "Coding"),
+    CustomSourcePortal("portal_gfg", "GeeksforGeeks", "https://www.geeksforgeeks.org", "geeksforgeeks.org", "Coding"),
+    CustomSourcePortal("portal_tutorialspoint", "Tutorialspoint", "https://www.tutorialspoint.com", "tutorialspoint.com", "Coding"),
+    CustomSourcePortal("portal_mdn", "MDN Web Docs", "https://developer.mozilla.org", "developer.mozilla.org", "Coding"),
+    CustomSourcePortal("portal_cnn", "CNN", "https://edition.cnn.com", "cnn.com", "News"),
+    CustomSourcePortal("portal_osm", "OpenStreetMap", "https://www.openstreetmap.org", "openstreetmap.org", "Maps")
 )
 
 data class EphemeralSearchControlsState(
     val queryInput: String = "",
     val autocompleteSuggestions: List<String> = emptyList(),
+    val primaryResultFilter: PrimaryResultFilter = PrimaryResultFilter.ALL,
+    val selectedSourcePortalChip: SourcePortalFilterChip = SourcePortalFilterChip.ALL_PORTALS,
     val activeSection: SearchSection = SearchSection.WEBSITES,
+    val sourcePortals: List<CustomSourcePortal> = defaultSourcePortals(),
     val sortOrder: ResultSortOrder = ResultSortOrder.BM25_RELEVANCE,
     val domainScopeFilter: DomainScopeFilter = DomainScopeFilter.ALL_DOMAINS,
     val activeGogglePreset: BraveGogglePreset = BraveGogglePreset.ALL_WEB_NEUTRAL,
@@ -120,6 +137,12 @@ class SearchViewModel(
     private val repository: SearchRepository
 ) : ViewModel() {
 
+    private var cloudRepository: com.example.data.remote.PivaCloudFirestoreRepository? = null
+
+    fun attachCloudRepository(cloudRepo: com.example.data.remote.PivaCloudFirestoreRepository?) {
+        cloudRepository = cloudRepo
+    }
+
     private val _uiState = MutableStateFlow<SearchUiState>(SearchUiState.IdleHome)
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
@@ -149,6 +172,10 @@ class SearchViewModel(
             repository.ensureSeeded()
         }
     }
+
+    fun onQueryChange(newQuery: String) = updateQueryInput(newQuery)
+
+    fun onSearch() = executeSearch()
 
     fun updateQueryInput(newQuery: String) {
         val trimmed = newQuery.trim()
@@ -198,12 +225,187 @@ class SearchViewModel(
         _controls.update { it.copy(autocompleteSuggestions = emptyList()) }
     }
 
+    fun setPrimaryResultFilter(filter: PrimaryResultFilter) {
+        val mappedSection = when (filter) {
+            PrimaryResultFilter.ALL -> SearchSection.WEBSITES
+            PrimaryResultFilter.IMAGES -> SearchSection.IMAGES
+            PrimaryResultFilter.VIDEOS -> SearchSection.VIDEOS
+            PrimaryResultFilter.MAPS -> SearchSection.MAPS
+        }
+        _controls.update { state ->
+            val updatedTabs = state.openTabs.map { tab ->
+                if (tab.tabId == state.activeTabId) tab.copy(activeSection = mappedSection) else tab
+            }
+            state.copy(
+                primaryResultFilter = filter,
+                activeSection = mappedSection,
+                selectedSourceNodeFilter = null,
+                openTabs = updatedTabs
+            )
+        }
+    }
+
+    fun setSourcePortalChip(chip: SourcePortalFilterChip) {
+        _controls.update { it.copy(selectedSourcePortalChip = chip) }
+    }
+
     fun selectSection(section: SearchSection) {
+        val mappedFilter = when (section) {
+            SearchSection.IMAGES -> PrimaryResultFilter.IMAGES
+            SearchSection.VIDEOS -> PrimaryResultFilter.VIDEOS
+            SearchSection.MAPS -> PrimaryResultFilter.MAPS
+            else -> PrimaryResultFilter.ALL
+        }
         _controls.update { state ->
             val updatedTabs = state.openTabs.map { tab ->
                 if (tab.tabId == state.activeTabId) tab.copy(activeSection = section) else tab
             }
-            state.copy(activeSection = section, selectedSourceNodeFilter = null, openTabs = updatedTabs)
+            state.copy(
+                primaryResultFilter = mappedFilter,
+                activeSection = section,
+                selectedSourceNodeFilter = null,
+                openTabs = updatedTabs
+            )
+        }
+    }
+
+    /**
+     * Multi-Weighted Search Result Ranking Algorithm in ViewModel:
+     * 1. Direct Domain Match Weight (+34.0): Favors official brand/company/government websites whose domain directly matches the query subject.
+     * 2. Vertical-Specific Authority Leader Weight:
+     *    - CODING_TECH: #1 W3Schools (+38.0), #2 GeeksforGeeks (+35.0), #3 Tutorialspoint (+32.0), #4 MDN (+29.0), #5 freeCodeCamp (+25.0).
+     *    - NEWS_MEDIA: #1 CNN (+36.0), #2 BBC (+35.0), #3 Al Jazeera (+32.0), #4 Reuters (+30.0), #5 CNBC (+28.0).
+     *    - FINANCE_INVESTING: #1 Investing.com (+36.0), #2 CNBC (+34.0), #3 Moneycontrol (+32.0), #4 Mint (+30.0), #5 Investopedia (+29.0), #6 Groww (+27.0), #7 Zerodha (+26.0).
+     *    - HEALTH_MEDICAL: #1 Mayo Clinic (+36.0), #2 NIH MedlinePlus (+33.0), #3 Cleveland Clinic (+31.0).
+     *    - GENERAL_KNOWLEDGE / ENTITY_ORGANIZATION: Wikipedia (+28.0), Britannica (+26.0), Encyclopedia.com (+24.0).
+     * 3. Official Social Profile Weight for People, Companies, Sports & News (+22.0).
+     * 4. Generic Aggregator Penalty (-15.0).
+     * 5. User Click-Through Affinity Weight.
+     */
+    fun applyMultiWeightedViewModelRanking(response: FederatedSearchResponse): FederatedSearchResponse {
+        val coreSubject = Bm25RankingEngine.extractCoreSubject(response.query).lowercase()
+        val alnumSubject = coreSubject.replace(Regex("[^a-z0-9]"), "")
+        val vertical = Bm25RankingEngine.classifyQueryVertical(response.query)
+
+        val highAuthorityKnowledgeDomains = listOf(
+            "wikipedia.org", "britannica.com", "encyclopedia.com",
+            "investing.com", "cnbc.com", "moneycontrol.com", "livemint.com",
+            "investopedia.com", "groww.in", "zerodha.com",
+            "mayoclinic.org", "medlineplus.gov", "clevelandclinic.org",
+            "w3schools.com", "developer.mozilla.org", "geeksforgeeks.org",
+            "tutorialspoint.com", "freecodecamp.org",
+            "bbc.com", "aljazeera.com", "cnn.com", "reuters.com", "apnews.com",
+            "espn.com", "fifa.com", "openstreetmap.org", "usa.gov", "gov.uk"
+        )
+        val officialSocialDomains = listOf(
+            "facebook.com", "x.com", "twitter.com", "instagram.com", "linkedin.com", "youtube.com"
+        )
+
+        val multiWeightedWebsites = response.websites.map { site ->
+            val lowerDom = site.domain.lowercase().removePrefix("www.")
+            val domRoot = lowerDom.substringBefore(".")
+            val lowerUrl = site.url.lowercase()
+
+            // Weight 1: Direct Official Domain Match
+            val isDirectOfficialDomain = site.id.startsWith("vertical_official_site_") ||
+                (alnumSubject.length >= 3 && (domRoot == alnumSubject || lowerDom.startsWith(alnumSubject)))
+            val directDomainBoost = if (isDirectOfficialDomain) 34.0 else 0.0
+
+            // Weight 2: Vertical-Specific Authority Leader Weight
+            val isHighAuthorityKnowledge = highAuthorityKnowledgeDomains.any { lowerDom.contains(it) }
+            val verticalLeaderBoost = when (vertical) {
+                QueryVertical.CODING_TECH -> when {
+                    lowerDom.contains("w3schools.com") -> 38.0
+                    lowerDom.contains("geeksforgeeks.org") -> 35.0
+                    lowerDom.contains("tutorialspoint.com") -> 32.0
+                    lowerDom.contains("developer.mozilla.org") -> 29.0
+                    lowerDom.contains("freecodecamp.org") -> 25.0
+                    lowerDom.contains("wikipedia.org") -> 10.0
+                    isHighAuthorityKnowledge -> 16.0
+                    else -> 0.0
+                }
+                QueryVertical.NEWS_MEDIA -> when {
+                    lowerDom.contains("cnn.com") -> 36.0
+                    lowerDom.contains("bbc.com") || lowerDom.contains("bbc.co.uk") -> 35.0
+                    lowerDom.contains("aljazeera.com") -> 32.0
+                    lowerDom.contains("reuters.com") -> 30.0
+                    lowerDom.contains("cnbc.com") -> 28.0
+                    isHighAuthorityKnowledge -> 22.0
+                    else -> 0.0
+                }
+                QueryVertical.FINANCE_INVESTING -> when {
+                    lowerDom.contains("investing.com") -> 36.0
+                    lowerDom.contains("cnbc.com") -> 34.0
+                    lowerDom.contains("moneycontrol.com") -> 32.0
+                    lowerDom.contains("livemint.com") -> 30.0
+                    lowerDom.contains("investopedia.com") -> 29.0
+                    lowerDom.contains("groww.in") -> 27.0
+                    lowerDom.contains("zerodha.com") -> 26.0
+                    isHighAuthorityKnowledge -> 20.0
+                    else -> 0.0
+                }
+                QueryVertical.HEALTH_MEDICAL -> when {
+                    lowerDom.contains("mayoclinic.org") -> 36.0
+                    lowerDom.contains("medlineplus.gov") -> 33.0
+                    lowerDom.contains("clevelandclinic.org") -> 31.0
+                    isHighAuthorityKnowledge -> 22.0
+                    else -> 0.0
+                }
+                else -> if (isHighAuthorityKnowledge) 26.5 else 0.0
+            }
+
+            // Weight 3: Official Social Profiles for People, Companies, Sports & Breaking News
+            val isOfficialSocialProfile = officialSocialDomains.any { lowerDom.contains(it) }
+            val socialProfileBoost = when {
+                isOfficialSocialProfile && (
+                    vertical == QueryVertical.ENTITY_ORGANIZATION ||
+                        vertical == QueryVertical.SPORTS_FOOTBALL ||
+                        vertical == QueryVertical.NEWS_MEDIA
+                    ) -> 22.0
+                isOfficialSocialProfile -> 12.0
+                else -> 0.0
+            }
+
+            // Weight 4: Generic Aggregator Link Penalty
+            val isGenericAggregatorStub = (lowerUrl.contains("/search?") || lowerUrl.contains("?q=") || lowerUrl.contains("index.php?search=")) &&
+                !isHighAuthorityKnowledge && !isOfficialSocialProfile
+            val aggregatorPenalty = if (isGenericAggregatorStub) -15.0 else 0.0
+
+            val weightedScore = ((site.score.totalScore + directDomainBoost + verticalLeaderBoost + socialProfileBoost + aggregatorPenalty) * 100.0).toInt() / 100.0
+            site.copy(
+                score = site.score.copy(totalScore = weightedScore),
+                trustTier = Bm25RankingEngine.resolveTrustTier(site.domain, site.url)
+            )
+        }.sortedByDescending { it.score.totalScore }
+            .mapIndexed { idx, site ->
+                site.copy(score = site.score.copy(rankPosition = idx + 1))
+            }
+
+        val withMultiWeights = response.copy(websites = multiWeightedWebsites)
+        return repository.applyClickAffinityReRanking(withMultiWeights)
+    }
+
+    fun addCustomSourcePortal(name: String, rawUrl: String) {
+        val cleanName = name.trim().substringBefore(" — ").substringBefore(" | ").take(22).ifBlank { "Portal" }
+        val normalizedUrl = if (rawUrl.trim().startsWith("http")) rawUrl.trim() else "https://${rawUrl.trim()}"
+        val domain = normalizedUrl.substringAfter("://").substringBefore("/").removePrefix("www.")
+        val newPortal = CustomSourcePortal(
+            id = "portal_${domain.replace(".", "_")}_${System.currentTimeMillis()}",
+            name = cleanName,
+            homeUrl = normalizedUrl,
+            domain = domain
+        )
+        _controls.update { state ->
+            val exists = state.sourcePortals.any {
+                it.domain.equals(domain, ignoreCase = true) || it.name.equals(cleanName, ignoreCase = true)
+            }
+            if (exists) state else state.copy(sourcePortals = state.sourcePortals + newPortal)
+        }
+    }
+
+    fun removeCustomSourcePortal(portalId: String) {
+        _controls.update { state ->
+            state.copy(sourcePortals = state.sourcePortals.filterNot { it.id == portalId })
         }
     }
 
@@ -461,6 +663,11 @@ class SearchViewModel(
     }
 
     fun openInPrivacyReader(title: String, url: String, sourceNode: String) {
+        repository.recordUserClickAffinity(urlOrDomain = url, sourceLabel = sourceNode)
+        val currentUi = _uiState.value
+        if (currentUi is SearchUiState.Results) {
+            _uiState.value = SearchUiState.Results(applyMultiWeightedViewModelRanking(currentUi.response))
+        }
         _controls.update { state ->
             val sanitized = BraveGogglesAndShieldsEngine.sanitizeAndDeAmpUrl(
                 rawUrl = url,
@@ -507,6 +714,15 @@ class SearchViewModel(
     }
 
     fun openImageLightbox(image: ImageSearchResult) {
+        repository.recordUserClickAffinity(
+            urlOrDomain = image.domain.ifBlank { image.sourcePageUrl },
+            itemId = image.id,
+            sourceLabel = image.sourceNode
+        )
+        val currentUi = _uiState.value
+        if (currentUi is SearchUiState.Results) {
+            _uiState.value = SearchUiState.Results(applyMultiWeightedViewModelRanking(currentUi.response))
+        }
         _controls.update { it.copy(activeImageLightbox = image) }
     }
 
@@ -515,6 +731,16 @@ class SearchViewModel(
     }
 
     fun openVideoPlayer(video: VideoSearchResult) {
+        val creatorDom = video.creator.substringAfter("(").substringBefore(")").trim()
+        repository.recordUserClickAffinity(
+            urlOrDomain = creatorDom.ifBlank { video.videoPageUrl },
+            itemId = video.id,
+            sourceLabel = video.creator
+        )
+        val currentUi = _uiState.value
+        if (currentUi is SearchUiState.Results) {
+            _uiState.value = SearchUiState.Results(applyMultiWeightedViewModelRanking(currentUi.response))
+        }
         _controls.update { it.copy(activeVideoPlayer = video) }
     }
 
@@ -636,6 +862,13 @@ class SearchViewModel(
             ?: parsed.bangShortcut?.targetSection
             ?: _controls.value.activeSection
 
+        val effectiveFilter = when (effectiveSection) {
+            SearchSection.IMAGES -> PrimaryResultFilter.IMAGES
+            SearchSection.VIDEOS -> PrimaryResultFilter.VIDEOS
+            SearchSection.MAPS -> PrimaryResultFilter.MAPS
+            else -> PrimaryResultFilter.ALL
+        }
+
         _controls.update { state ->
             val updatedTabs = state.openTabs.map { tab ->
                 if (tab.tabId == state.activeTabId) {
@@ -652,6 +885,10 @@ class SearchViewModel(
             state.copy(
                 queryInput = raw,
                 autocompleteSuggestions = emptyList(),
+                primaryResultFilter = effectiveFilter,
+                selectedSourcePortalChip = SourcePortalFilterChip.ALL_PORTALS,
+                domainScopeFilter = DomainScopeFilter.ALL_DOMAINS,
+                verbatimExactMatch = false,
                 activeSection = effectiveSection,
                 selectedSourceNodeFilter = null,
                 isRefreshingLiveNodes = true,
@@ -672,15 +909,21 @@ class SearchViewModel(
                     autoIndexDiscoveredWebsites = false,
                     includeLiveNetworkNodes = false
                 )
-                _uiState.value = SearchUiState.Results(instantPreliminary)
+                _uiState.value = SearchUiState.Results(applyMultiWeightedViewModelRanking(instantPreliminary))
 
-                // STAGE 2 (~1.2s): Parallel 12-Node Live Internet Federation Enrichment
+                // STAGE 2 (~1.2s): Parallel Live Internet Federation Enrichment
                 val fullLiveResponse = repository.searchInternetAndIndex(
                     rawQuery = raw,
                     autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb,
                     includeLiveNetworkNodes = true
                 )
-                _uiState.value = SearchUiState.Results(fullLiveResponse)
+                val rankedFull = applyMultiWeightedViewModelRanking(fullLiveResponse)
+                _uiState.value = SearchUiState.Results(rankedFull)
+                cloudRepository?.recordSearchHistory(
+                    query = raw,
+                    portalFilter = _controls.value.selectedSourcePortalChip.label,
+                    resultCount = rankedFull.websites.size
+                )
             } catch (e: Exception) {
                 if (_uiState.value !is SearchUiState.Results) {
                     _uiState.value = SearchUiState.Error(
@@ -709,7 +952,7 @@ class SearchViewModel(
     fun crawlAndIndexPublicUrl(url: String) {
         if (url.isBlank()) return
         viewModelScope.launch {
-            _controls.update { it.copy(isCrawlingUrl = true, crawlerFeedback = "Crawling live HTML <title>, <meta description>, hyperlinks & PageRank from $url…") }
+            _controls.update { it.copy(isCrawlingUrl = true, crawlerFeedback = "PivaBot/3.0 crawling live HTML <title>, <meta description>, hyperlinks & PageRank from $url…") }
             val result = repository.crawlAndIndexUrl(url)
             result.fold(
                 onSuccess = { doc ->
@@ -725,14 +968,22 @@ class SearchViewModel(
                             (if (tokenCount >= 6) 20 else 12) +
                             (doc.domainAuthority * 20).toInt()
                         ).coerceIn(50, 99)
+                    cloudRepository?.saveCrawledPage(
+                        url = doc.url,
+                        title = doc.title,
+                        domain = doc.domain,
+                        snippet = doc.snippet,
+                        category = doc.category,
+                        authorityScore = seoScore
+                    )
                     _controls.update {
                         it.copy(
                             isCrawlingUrl = false,
-                            crawlerFeedback = "Indexed '${doc.title}' (${doc.domain})\n" +
+                            crawlerFeedback = "PivaBot/3.0 Indexed '${doc.title}' (${doc.domain})\n" +
                                 "• HTML <title>: $titleReady\n" +
                                 "• <meta description>: $metaReady\n" +
                                 "• Indexed Keywords & Hyperlink Anchors: $tokenCount tokens • Est. PageRank: $prEstimate/10\n" +
-                                "• Site SEO & Ad Monetization Efficiency: $seoScore% Ready"
+                                "• PivaBot Authority Score: $seoScore/100"
                         )
                     }
                 },
@@ -740,7 +991,7 @@ class SearchViewModel(
                     _controls.update {
                         it.copy(
                             isCrawlingUrl = false,
-                            crawlerFeedback = "Crawl error: ${err.localizedMessage ?: "Failed to fetch URL"}"
+                            crawlerFeedback = "PivaBot crawl error: ${err.localizedMessage ?: "Failed to fetch URL"}"
                         )
                     }
                 }
@@ -752,8 +1003,17 @@ class SearchViewModel(
         if (url.isBlank() || title.isBlank()) return
         viewModelScope.launch {
             repository.addCustomIndexEntry(url, title, snippet, keywords)
+            val domain = url.substringAfter("://").substringBefore("/").removePrefix("www.")
+            cloudRepository?.saveCrawledPage(
+                url = url,
+                title = title,
+                domain = domain,
+                snippet = snippet,
+                category = "WEBSITE",
+                authorityScore = 90
+            )
             _controls.update {
-                it.copy(crawlerFeedback = "Added '$title' to local Room search index.")
+                it.copy(crawlerFeedback = "Added '$title' to Piva Search index.")
             }
         }
     }
@@ -776,8 +1036,15 @@ class SearchViewModel(
             val isCurrentlyPinned = pinnedVaultItems.value.any { it.url.equals(url, ignoreCase = true) }
             if (isCurrentlyPinned) {
                 repository.unpinItemFromVault(url)
+                cloudRepository?.deleteBookmark(url)
             } else {
                 repository.pinItemToVault(url, title, domain, snippet, sectionType, sourceNode)
+                cloudRepository?.upsertBookmark(
+                    url = url,
+                    title = title,
+                    domain = domain,
+                    snippet = snippet
+                )
             }
         }
     }
@@ -785,6 +1052,7 @@ class SearchViewModel(
     fun unpinVaultItem(url: String) {
         viewModelScope.launch {
             repository.unpinItemFromVault(url)
+            cloudRepository?.deleteBookmark(url)
         }
     }
 

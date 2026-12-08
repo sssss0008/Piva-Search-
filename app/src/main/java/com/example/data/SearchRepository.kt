@@ -39,6 +39,76 @@ class SearchRepository(
     private var memoryCachedHistory: List<SearchHistoryEntity> = emptyList()
 
     private val liveResponseCache = java.util.concurrent.ConcurrentHashMap<String, FederatedSearchResponse>()
+    private val domainClickAffinityMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val itemClickAffinityMap = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    fun recordUserClickAffinity(
+        urlOrDomain: String,
+        itemId: String? = null,
+        sourceLabel: String? = null
+    ) {
+        val domainKey = urlOrDomain
+            .lowercase()
+            .substringAfter("://")
+            .substringBefore("/")
+            .removePrefix("www.")
+            .trim()
+        if (domainKey.isNotBlank()) {
+            domainClickAffinityMap[domainKey] = (domainClickAffinityMap[domainKey] ?: 0) + 1
+        }
+        if (!itemId.isNullOrBlank()) {
+            itemClickAffinityMap[itemId] = (itemClickAffinityMap[itemId] ?: 0) + 1
+        }
+        if (!sourceLabel.isNullOrBlank()) {
+            val cleanSource = sourceLabel.lowercase().trim()
+            domainClickAffinityMap[cleanSource] = (domainClickAffinityMap[cleanSource] ?: 0) + 1
+        }
+        liveResponseCache.clear()
+    }
+
+    fun getDomainAffinityBoost(domain: String, itemId: String = "", sourceLabel: String = ""): Double {
+        val cleanDomain = domain.lowercase().removePrefix("www.").trim()
+        val domainClicks = domainClickAffinityMap[cleanDomain] ?: 0
+        val itemClicks = if (itemId.isNotBlank()) (itemClickAffinityMap[itemId] ?: 0) else 0
+        val sourceClicks = if (sourceLabel.isNotBlank()) (domainClickAffinityMap[sourceLabel.lowercase().trim()] ?: 0) else 0
+        return (domainClicks * 14.5) + (itemClicks * 22.0) + (sourceClicks * 10.0)
+    }
+
+    fun applyClickAffinityReRanking(response: FederatedSearchResponse): FederatedSearchResponse {
+        val reRankedWebsites = response.websites
+            .map { site ->
+                val boost = getDomainAffinityBoost(site.domain, site.id, site.sourceNode)
+                if (boost > 0.0) {
+                    val boostedTotal = ((site.score.totalScore + boost) * 100.0).toInt() / 100.0
+                    site.copy(score = site.score.copy(totalScore = boostedTotal))
+                } else site
+            }
+            .sortedByDescending { it.score.totalScore }
+            .mapIndexed { idx, site ->
+                site.copy(score = site.score.copy(rankPosition = idx + 1))
+            }
+
+        val reRankedImages = response.images
+            .map { img ->
+                val boost = getDomainAffinityBoost(img.domain, img.id, img.sourceNode)
+                if (boost > 0.0) img.copy(score = img.score + boost) else img
+            }
+            .sortedByDescending { it.score }
+
+        val reRankedVideos = response.videos
+            .map { vid ->
+                val creatorDomain = vid.creator.substringAfter("(").substringBefore(")").trim()
+                val boost = getDomainAffinityBoost(creatorDomain, vid.id, vid.creator)
+                if (boost > 0.0) vid.copy(score = vid.score + boost) else vid
+            }
+            .sortedByDescending { it.score }
+
+        return response.copy(
+            websites = reRankedWebsites,
+            images = reRankedImages,
+            videos = reRankedVideos
+        )
+    }
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
         if (isSeededInMemory) return@withContext
@@ -290,43 +360,14 @@ class SearchRepository(
             }
         }
 
-        // Instant 0ms Authority Encyclopedia Portals so Stage-1 (<10ms) always has rich results immediately
-        val cleanTopic = coreSubject.replaceFirstChar { it.uppercase() }
-        val slugUnderscore = java.net.URLEncoder.encode(coreSubject.replace(" ", "_"), "UTF-8")
-        val slugDash = java.net.URLEncoder.encode(coreSubject.lowercase().replace(" ", "-"), "UTF-8")
-        val encQuery = java.net.URLEncoder.encode(coreSubject, "UTF-8")
-        val instantPortals = listOf(
-            Triple("$cleanTopic — Wikipedia Free Encyclopedia", "https://en.wikipedia.org/wiki/$slugUnderscore", "en.wikipedia.org" to "Comprehensive encyclopedic article, definitions, citations, and history for $cleanTopic on Wikipedia."),
-            Triple("$cleanTopic — Encyclopaedia Britannica Reference", "https://www.britannica.com/topic/$slugDash", "britannica.com" to "Fact-checked Encyclopaedia Britannica entry analyzing the principles, history, and context of $cleanTopic."),
-            Triple("Category:$cleanTopic — Wikimedia Commons Media Repository", "https://commons.wikimedia.org/wiki/Category:$slugUnderscore", "commons.wikimedia.org" to "High-resolution public-domain and Creative Commons diagrams, photographs, and media for $cleanTopic."),
-            Triple("$cleanTopic — Stanford & MIT Academic Reference", "https://ocw.mit.edu/search/?q=$encQuery", "ocw.mit.edu" to "University lecture notes, technical specifications, and academic course materials covering $cleanTopic."),
-            Triple("$cleanTopic — MDN Web Docs & Open Technical Standards", "https://developer.mozilla.org/en-US/search?q=$encQuery", "developer.mozilla.org" to "Technical documentation, standards reference, and architectural guides for $cleanTopic."),
-            Triple("$cleanTopic — Internet Archive Digital Library", "https://archive.org/search?query=$encQuery", "archive.org" to "Archived books, primary historical documents, and peer-reviewed texts on $cleanTopic.")
+        // Instant 0ms Intent-Aware Vertical Authority Websites (Official Site -> Wikipedia -> Socials for Entities;
+        // W3Schools/MDN/GeeksforGeeks/TutorialsPoint/freeCodeCamp for Coding; Investopedia/Investing.com/CNBC for Finance;
+        // BBC/Al Jazeera/CNN/CNBC/Reuters for News)
+        val verticalAuthoritySites = Bm25RankingEngine.buildVerticalAuthorityWebsites(
+            rawQuery = effectiveQuery,
+            coreSubject = coreSubject
         )
-        instantPortals.forEachIndexed { idx, (t, u, domAndSnip) ->
-            val (dom, snip) = domAndSnip
-            val sc = Bm25RankingEngine.scoreDocument(
-                rawQuery = effectiveQuery,
-                title = t,
-                snippet = snip,
-                urlOrDomain = u,
-                baseDomainAuthority = 0.96,
-                nodeWeight = 1.2
-            )
-            localWebsites.add(
-                WebsiteSearchResult(
-                    id = "instant_auth_$idx",
-                    title = t,
-                    url = u,
-                    domain = dom,
-                    snippet = snip,
-                    sourceNode = "Brave & Wikipedia Authority",
-                    faviconUrl = null,
-                    tags = listOf("Verified Authority", dom),
-                    score = sc
-                )
-            )
-        }
+        localWebsites.addAll(verticalAuthoritySites)
 
         val localTelemetry = NodeTelemetry(
             nodeId = "local_bm25_index",
@@ -401,13 +442,14 @@ class SearchRepository(
             val upgradedTrust = (site.score.trustScorePercent + (distinctEngineCount - 2).coerceAtLeast(0)).coerceIn(85, 99)
             val upgradedAccuracy = (site.score.accuracyConfidencePercent + (domainHits.coerceAtMost(4))).coerceIn(82, 99)
 
+            val affinityBoost = getDomainAffinityBoost(site.domain, site.id, site.sourceNode)
             val enrichedScore = site.score.copy(
                 backlinkCount = site.score.backlinkCount + (domainHits * 165),
                 citationCount = site.score.citationCount + (domainHits * 24),
                 trustScorePercent = upgradedTrust,
                 accuracyConfidencePercent = upgradedAccuracy,
                 multiEngineConsensusCount = distinctEngineCount.coerceIn(2, 8),
-                totalScore = (site.score.totalScore + consensusBoost).coerceAtMost(99.9)
+                totalScore = ((site.score.totalScore + consensusBoost + affinityBoost) * 100.0).toInt() / 100.0
             )
             val hyperlinks = site.outboundHyperlinks.ifEmpty {
                 Bm25RankingEngine.generateContextualHyperlinks(
@@ -429,7 +471,8 @@ class SearchRepository(
         }
         val rawRankedWebsites = mergedWebsitesMap.values
             .sortedWith(
-                compareByDescending<WebsiteSearchResult> { it.score.bm25Score * 1.35 + it.score.totalScore }
+                compareByDescending<WebsiteSearchResult> { it.score.totalScore }
+                    .thenByDescending { it.score.bm25Score }
                     .thenByDescending { it.score.trustScorePercent }
             )
 
@@ -515,12 +558,28 @@ class SearchRepository(
             )
         }
 
-        val rankedImages = (liveBundles.flatMap { it.images } + websiteDerivedImages)
-            .distinctBy { it.thumbnailUrl.ifBlank { it.imageUrl } }
+        val verticalImages = Bm25RankingEngine.buildVerticalAuthorityImages(
+            rawQuery = effectiveQuery,
+            coreSubject = coreSubject
+        )
+        val rankedImages = (verticalImages + liveBundles.flatMap { it.images } + websiteDerivedImages)
+            .map { img ->
+                val boost = getDomainAffinityBoost(img.domain, img.id, img.sourceNode)
+                if (boost > 0.0) img.copy(score = img.score + boost) else img
+            }
+            .distinctBy { "${it.title}_${it.thumbnailUrl.ifBlank { it.imageUrl }}" }
             .sortedByDescending { it.score }
 
-        val rankedVideos = liveBundles
-            .flatMap { it.videos }
+        val verticalVideos = Bm25RankingEngine.buildVerticalAuthorityVideos(
+            rawQuery = effectiveQuery,
+            coreSubject = coreSubject
+        )
+        val rankedVideos = (verticalVideos + liveBundles.flatMap { it.videos })
+            .map { vid ->
+                val creatorDom = vid.creator.substringAfter("(").substringBefore(")").trim()
+                val boost = getDomainAffinityBoost(creatorDom, vid.id, vid.creator)
+                if (boost > 0.0) vid.copy(score = vid.score + boost) else vid
+            }
             .distinctBy { it.videoPageUrl }
             .sortedByDescending { it.score }
 
