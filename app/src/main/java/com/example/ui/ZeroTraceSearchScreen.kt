@@ -217,10 +217,13 @@ fun ZeroTraceSearchScreen(
     searchNodes: List<SearchNodeEntity>,
     pinnedVaultItems: List<PinnedVaultEntity>,
     searchHistory: List<SearchHistoryEntity> = emptyList(),
+    cloudSearchDocuments: List<com.example.data.remote.CloudSearchDocument> = emptyList(),
     onQueryChange: (String) -> Unit,
     onClearAutocomplete: () -> Unit,
     onExecuteSearch: (String?, SearchSection?) -> Unit,
     onExecuteFeelingCurious: () -> Unit,
+    onSetPivaCategoryPill: (com.example.data.remote.PivaCategoryPill) -> Unit = {},
+    onSeedTopicDataset: (String) -> Unit = {},
     onDeleteSearchHistoryItem: (String) -> Unit = {},
     onClearSearchHistory: () -> Unit = {},
     onSetPrimaryResultFilter: (PrimaryResultFilter) -> Unit = {},
@@ -667,6 +670,13 @@ fun ZeroTraceSearchScreen(
                         voiceStatusHint = voiceStatusHint,
                         activeContainer = controls.activeContainer,
                         activeGogglePreset = controls.activeGogglePreset,
+                        activePivaCategoryPill = controls.activePivaCategoryPill,
+                        cloudSearchDocuments = cloudSearchDocuments,
+                        pinnedUrlsSet = pinnedUrlsSet,
+                        onSetPivaCategoryPill = onSetPivaCategoryPill,
+                        onOpenCrawlAndSeedModal = { onOpenBackendConsole(true) },
+                        onSeedTopicDataset = onSeedTopicDataset,
+                        onTogglePinItem = onTogglePinItem,
                         onQueryChange = onQueryChange,
                         onClearAutocomplete = onClearAutocomplete,
                         onLaunchVoiceSearch = launchVoiceSearch,
@@ -758,6 +768,9 @@ fun ZeroTraceSearchScreen(
                         response = uiState.response,
                         controls = controls,
                         pinnedUrlsSet = pinnedUrlsSet,
+                        cloudSearchDocuments = cloudSearchDocuments,
+                        onSetPivaCategoryPill = onSetPivaCategoryPill,
+                        onSeedTopicDataset = onSeedTopicDataset,
                         onQueryChange = onQueryChange,
                         onClearAutocomplete = onClearAutocomplete,
                         onLaunchVoiceSearch = launchVoiceSearch,
@@ -1265,6 +1278,13 @@ private fun PlainPrivacyHomeView(
     voiceStatusHint: String?,
     activeContainer: BrowserContainerProfile,
     activeGogglePreset: BraveGogglePreset,
+    activePivaCategoryPill: com.example.data.remote.PivaCategoryPill = com.example.data.remote.PivaCategoryPill.ALL,
+    cloudSearchDocuments: List<com.example.data.remote.CloudSearchDocument> = emptyList(),
+    pinnedUrlsSet: Set<String> = emptySet(),
+    onSetPivaCategoryPill: (com.example.data.remote.PivaCategoryPill) -> Unit = {},
+    onOpenCrawlAndSeedModal: () -> Unit = {},
+    onSeedTopicDataset: (String) -> Unit = {},
+    onTogglePinItem: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
     onQueryChange: (String) -> Unit,
     onClearAutocomplete: () -> Unit,
     onLaunchVoiceSearch: () -> Unit,
@@ -1284,7 +1304,42 @@ private fun PlainPrivacyHomeView(
         .replace(Regex("![a-zA-Z]+\\s*"), "")
         .replace(Regex("site:[^\\s]+\\s*"), "")
         .trim()
-        .ifBlank { "what is access" }
+        .ifBlank { "Nepal" }
+
+    var activeSortMode by remember { mutableStateOf(com.example.data.remote.PivaSortMode.RANKED) }
+    var activePlatformFilter by remember { mutableStateOf(com.example.data.remote.PivaPlatformFilter.ALL) }
+    var activeTimeRangeFilter by remember { mutableStateOf(com.example.data.remote.PivaTimeRangeFilter.ANY_TIME) }
+    var activeSearchLens by remember { mutableStateOf(com.example.data.remote.PivaSearchLens.BALANCED) }
+    var rankingWeights by remember { mutableStateOf(com.example.data.remote.PivaRankingWeights()) }
+
+    val homeRankedResults = remember(
+        cloudSearchDocuments,
+        activeTopic,
+        activePivaCategoryPill,
+        activeSortMode,
+        activePlatformFilter,
+        activeTimeRangeFilter,
+        activeSearchLens,
+        rankingWeights
+    ) {
+        com.example.data.remote.PivaSearchBotEngine.rankSearchResults(
+            documents = cloudSearchDocuments,
+            rawQuery = activeTopic,
+            categoryPill = activePivaCategoryPill,
+            sortMode = activeSortMode,
+            platformFilter = activePlatformFilter,
+            timeRangeFilter = activeTimeRangeFilter,
+            searchLens = activeSearchLens,
+            rankingWeights = rankingWeights
+        )
+    }
+
+    val homeSynthesizedSummary = remember(activeTopic, homeRankedResults) {
+        com.example.data.remote.PivaSearchBotEngine.synthesizeTopSummaryCard(
+            query = activeTopic,
+            rankedResults = homeRankedResults
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -1328,7 +1383,7 @@ private fun PlainPrivacyHomeView(
                         onValueChange = onQueryChange,
                         placeholder = {
                             Text(
-                                text = "Type anything to search across Wikipedia, Britannica, StackOverflow, GitHub, Scholar…",
+                                text = "Search 'Nepal' or any topic across Encyclopedia, Web, Social Media & Maps…",
                                 style = MaterialTheme.typography.bodyLarge
                             )
                         },
@@ -1382,7 +1437,7 @@ private fun PlainPrivacyHomeView(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
-                                val target = queryInput.trim().ifBlank { "what is access" }
+                                val target = queryInput.trim().ifBlank { "Nepal" }
                                 onSearchSubmit(target, null)
                             }
                         ),
@@ -1419,10 +1474,41 @@ private fun PlainPrivacyHomeView(
                         )
                     }
 
+                    // Category / Source Filter Pills (All, Web & Reference, Social Media, Maps & Places) + "+ Crawl URL / Seed Data"
+                    PivaCategoryFilterPillsBar(
+                        activePill = activePivaCategoryPill,
+                        activeSortMode = activeSortMode,
+                        activePlatformFilter = activePlatformFilter,
+                        activeTimeRangeFilter = activeTimeRangeFilter,
+                        activeSearchLens = activeSearchLens,
+                        rankingWeights = rankingWeights,
+                        cloudSearchDocuments = cloudSearchDocuments,
+                        indexedDocCount = cloudSearchDocuments.size,
+                        onSelectPill = onSetPivaCategoryPill,
+                        onSelectSortMode = { activeSortMode = it },
+                        onSelectPlatformFilter = { activePlatformFilter = it },
+                        onSelectTimeRangeFilter = { activeTimeRangeFilter = it },
+                        onSelectSearchLens = { activeSearchLens = it },
+                        onUpdateRankingWeights = { rankingWeights = it },
+                        onOpenCrawlAndSeedModal = onOpenCrawlAndSeedModal,
+                        onQuickSeedTopic = { topic ->
+                            onSeedTopicDataset(topic)
+                            onSearchSubmit(topic, null)
+                        },
+                        onApplyOperatorShortcut = { op ->
+                            val current = queryInput.trim().ifBlank { "Nepal" }
+                            onQueryChange("$op $current".trim())
+                        },
+                        onQuickSeedNepal = {
+                            onSeedTopicDataset("Nepal")
+                            onSearchSubmit("Nepal", null)
+                        }
+                    )
+
                     // Large "Search Now" Button placed directly below the search bar
                     Button(
                         onClick = {
-                            val targetQ = queryInput.trim().ifBlank { "what is access" }
+                            val targetQ = queryInput.trim().ifBlank { "Nepal" }
                             onSearchSubmit(targetQ, null)
                         },
                         shape = RoundedCornerShape(16.dp),
@@ -1462,6 +1548,50 @@ private fun PlainPrivacyHomeView(
                     }
                 }
             }
+        }
+
+        // 1B. Top Synthesized Overview Summary Card + Live Preview Multi-Source Result Cards
+        item(key = "home_piva_synthesized_summary_card") {
+            PivaSynthesizedSummaryTopCard(
+                summary = homeSynthesizedSummary,
+                totalRankedCount = homeRankedResults.size,
+                onOpenSourceInReader = { title, url, _ ->
+                    onOpenPortalWebsite(title, url)
+                },
+                onSelectFollowUpQuery = { followUp ->
+                    onSearchSubmit(followUp, null)
+                }
+            )
+        }
+
+        itemsIndexed(
+            homeRankedResults.take(6),
+            key = { idx, item -> "home_ranked_${idx}_${item.document.canonicalUrl}" }
+        ) { idx, rankedItem ->
+            val isPinned = rankedItem.document.canonicalUrl.lowercase() in pinnedUrlsSet ||
+                rankedItem.document.url.lowercase() in pinnedUrlsSet
+            PivaLivePreviewResultCard(
+                rankedDoc = rankedItem,
+                rankPosition = idx,
+                isBookmarked = isPinned,
+                highlightQuery = activeTopic,
+                onFilterByDomain = { domain ->
+                    rankingWeights = rankingWeights.copy(customBoostDomain = domain)
+                },
+                onOpenInReader = { title, url, _ ->
+                    onOpenPortalWebsite(title, url)
+                },
+                onToggleBookmark = { doc ->
+                    onTogglePinItem(
+                        doc.canonicalUrl.ifBlank { doc.url },
+                        doc.title,
+                        doc.domain,
+                        doc.snippet,
+                        "WEBSITE",
+                        doc.platform
+                    )
+                }
+            )
         }
 
         // 2. Local Search History Feature (Room Database) with 1-Tap Clear Option for Privacy
@@ -2008,6 +2138,9 @@ private fun SearchResultsContainerView(
     response: FederatedSearchResponse,
     controls: EphemeralSearchControlsState,
     pinnedUrlsSet: Set<String>,
+    cloudSearchDocuments: List<com.example.data.remote.CloudSearchDocument> = emptyList(),
+    onSetPivaCategoryPill: (com.example.data.remote.PivaCategoryPill) -> Unit = {},
+    onSeedTopicDataset: (String) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onClearAutocomplete: () -> Unit,
     onLaunchVoiceSearch: () -> Unit,
@@ -2031,6 +2164,12 @@ private fun SearchResultsContainerView(
     onOpenScholarCitation: (ScholarPaperSearchResult) -> Unit,
     onTogglePinItem: (String, String, String, String, String, String) -> Unit
 ) {
+    var activeSortMode by remember { mutableStateOf(com.example.data.remote.PivaSortMode.RANKED) }
+    var activePlatformFilter by remember { mutableStateOf(com.example.data.remote.PivaPlatformFilter.ALL) }
+    var activeTimeRangeFilter by remember { mutableStateOf(com.example.data.remote.PivaTimeRangeFilter.ANY_TIME) }
+    var activeSearchLens by remember { mutableStateOf(com.example.data.remote.PivaSearchLens.BALANCED) }
+    var rankingWeights by remember { mutableStateOf(com.example.data.remote.PivaRankingWeights()) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2045,6 +2184,38 @@ private fun SearchResultsContainerView(
                     .height(2.dp)
             )
         }
+
+        // Category/Source Filter Pills (`All`, `Web & Reference`, `Social Media`, `Maps & Places`) + "+ Crawl URL / Seed Data"
+        PivaCategoryFilterPillsBar(
+            activePill = controls.activePivaCategoryPill,
+            activeSortMode = activeSortMode,
+            activePlatformFilter = activePlatformFilter,
+            activeTimeRangeFilter = activeTimeRangeFilter,
+            activeSearchLens = activeSearchLens,
+            rankingWeights = rankingWeights,
+            cloudSearchDocuments = cloudSearchDocuments,
+            indexedDocCount = cloudSearchDocuments.size,
+            onSelectPill = onSetPivaCategoryPill,
+            onSelectSortMode = { activeSortMode = it },
+            onSelectPlatformFilter = { activePlatformFilter = it },
+            onSelectTimeRangeFilter = { activeTimeRangeFilter = it },
+            onSelectSearchLens = { activeSearchLens = it },
+            onUpdateRankingWeights = { rankingWeights = it },
+            onOpenCrawlAndSeedModal = onOpenBackendConsole,
+            onQuickSeedTopic = { topic ->
+                onSeedTopicDataset(topic)
+                onExecuteSearch(topic, SearchSection.WEBSITES)
+            },
+            onApplyOperatorShortcut = { op ->
+                val baseQ = response.correctedOrNormalizedQuery.ifBlank { response.query }.ifBlank { "Nepal" }
+                onExecuteSearch("$op $baseQ".trim(), SearchSection.WEBSITES)
+            },
+            onQuickSeedNepal = {
+                onSeedTopicDataset("Nepal")
+                onExecuteSearch("Nepal", SearchSection.WEBSITES)
+            },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+        )
 
         // 8 Clean Browser & Search Section Tabs (Websites, Images, Videos, Maps, Scholar, Code, News, Open Data)
         val sectionCounts = mapOf(
@@ -2106,6 +2277,15 @@ private fun SearchResultsContainerView(
                     response = response,
                     controls = controls,
                     pinnedUrlsSet = pinnedUrlsSet,
+                    cloudSearchDocuments = cloudSearchDocuments,
+                    activeSortMode = activeSortMode,
+                    activePlatformFilter = activePlatformFilter,
+                    activeTimeRangeFilter = activeTimeRangeFilter,
+                    activeSearchLens = activeSearchLens,
+                    rankingWeights = rankingWeights,
+                    onFilterByDomain = { dom ->
+                        rankingWeights = rankingWeights.copy(customBoostDomain = dom)
+                    },
                     onSetSortOrder = onSetSortOrder,
                     onSetDomainScopeFilter = onSetDomainScopeFilter,
                     onToggleVerbatimExactMatch = onToggleVerbatimExactMatch,
@@ -2409,6 +2589,13 @@ private fun WebsitesResultsList(
     response: FederatedSearchResponse,
     controls: EphemeralSearchControlsState,
     pinnedUrlsSet: Set<String>,
+    cloudSearchDocuments: List<com.example.data.remote.CloudSearchDocument> = emptyList(),
+    activeSortMode: com.example.data.remote.PivaSortMode = com.example.data.remote.PivaSortMode.RANKED,
+    activePlatformFilter: com.example.data.remote.PivaPlatformFilter = com.example.data.remote.PivaPlatformFilter.ALL,
+    activeTimeRangeFilter: com.example.data.remote.PivaTimeRangeFilter = com.example.data.remote.PivaTimeRangeFilter.ANY_TIME,
+    activeSearchLens: com.example.data.remote.PivaSearchLens = com.example.data.remote.PivaSearchLens.BALANCED,
+    rankingWeights: com.example.data.remote.PivaRankingWeights = com.example.data.remote.PivaRankingWeights(),
+    onFilterByDomain: (String) -> Unit = {},
     onSetSortOrder: (ResultSortOrder) -> Unit,
     onSetDomainScopeFilter: (DomainScopeFilter) -> Unit,
     onToggleVerbatimExactMatch: () -> Unit,
@@ -2423,6 +2610,39 @@ private fun WebsitesResultsList(
     onTogglePinItem: (String, String, String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
+
+    // Multi-Signal Ranked Firestore SearchDocuments (`rankSearchResults`)
+    val rankedPivaDocuments = remember(
+        cloudSearchDocuments,
+        response.correctedOrNormalizedQuery,
+        controls.activePivaCategoryPill,
+        activeSortMode,
+        activePlatformFilter,
+        activeTimeRangeFilter,
+        activeSearchLens,
+        rankingWeights
+    ) {
+        com.example.data.remote.PivaSearchBotEngine.rankSearchResults(
+            documents = cloudSearchDocuments,
+            rawQuery = response.correctedOrNormalizedQuery.ifBlank { response.query },
+            categoryPill = controls.activePivaCategoryPill,
+            sortMode = activeSortMode,
+            platformFilter = activePlatformFilter,
+            timeRangeFilter = activeTimeRangeFilter,
+            searchLens = activeSearchLens,
+            rankingWeights = rankingWeights
+        )
+    }
+
+    val synthesizedTopSummary = remember(
+        response.correctedOrNormalizedQuery,
+        rankedPivaDocuments
+    ) {
+        com.example.data.remote.PivaSearchBotEngine.synthesizeTopSummaryCard(
+            query = response.correctedOrNormalizedQuery.ifBlank { response.query },
+            rankedResults = rankedPivaDocuments
+        )
+    }
 
     val displayedWebsites = remember(
         response.websites,
@@ -2629,7 +2849,50 @@ private fun WebsitesResultsList(
             }
         }
 
-        // 2B. Top Quick Answer & Multi-Perspective Topic Summary Card (Directly Above Ranked Results)
+        // 2A. Top Synthesized Summary Card (with source citations and Read more / Expand toggle)
+        item(key = "piva_synthesized_top_summary_card") {
+            PivaSynthesizedSummaryTopCard(
+                summary = synthesizedTopSummary,
+                totalRankedCount = rankedPivaDocuments.size,
+                onOpenSourceInReader = { title, url, domain ->
+                    onOpenReader(title, url, domain)
+                },
+                onSelectFollowUpQuery = { followUp ->
+                    onRelatedQueryClick(followUp)
+                }
+            )
+        }
+
+        // 2B. Live Preview Multi-Source Result Cards (Ranked via rankSearchResults from Cloud Firestore search_documents)
+        itemsIndexed(
+            rankedPivaDocuments,
+            key = { idx, item -> "piva_firestore_doc_${idx}_${item.document.canonicalUrl}" }
+        ) { idx, rankedItem ->
+            val isPinned = rankedItem.document.canonicalUrl.lowercase() in pinnedUrlsSet ||
+                rankedItem.document.url.lowercase() in pinnedUrlsSet
+            PivaLivePreviewResultCard(
+                rankedDoc = rankedItem,
+                rankPosition = idx,
+                isBookmarked = isPinned,
+                highlightQuery = response.correctedOrNormalizedQuery.ifBlank { response.query },
+                onFilterByDomain = onFilterByDomain,
+                onOpenInReader = { title, url, sourceNode ->
+                    onOpenReader(title, url, sourceNode)
+                },
+                onToggleBookmark = { doc ->
+                    onTogglePinItem(
+                        doc.canonicalUrl.ifBlank { doc.url },
+                        doc.title,
+                        doc.domain,
+                        doc.snippet,
+                        "WEBSITE",
+                        doc.platform
+                    )
+                }
+            )
+        }
+
+        // 2C. Top Quick Answer & Multi-Perspective Topic Summary Card (Directly Above Ranked Results)
         item(key = "top_topic_quick_summary_card") {
             TopTopicQuickSummaryCard(
                 summary = topicQuickSummary,
@@ -5094,6 +5357,7 @@ fun SearchScreen(
     val searchNodes by viewModel.searchNodes.collectAsState()
     val pinnedVaultItems by viewModel.pinnedVaultItems.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
+    val cloudSearchDocuments by viewModel.cloudSearchDocuments.collectAsState()
 
     ZeroTraceSearchScreen(
         uiState = uiState,
@@ -5103,10 +5367,13 @@ fun SearchScreen(
         searchNodes = searchNodes,
         pinnedVaultItems = pinnedVaultItems,
         searchHistory = searchHistory,
+        cloudSearchDocuments = cloudSearchDocuments,
         onQueryChange = viewModel::onQueryChange,
         onClearAutocomplete = viewModel::clearAutocomplete,
         onExecuteSearch = viewModel::executeSearch,
         onExecuteFeelingCurious = viewModel::executeFeelingCurious,
+        onSetPivaCategoryPill = viewModel::setPivaCategoryPill,
+        onSeedTopicDataset = viewModel::seedBuiltInTopicDataset,
         onDeleteSearchHistoryItem = viewModel::deleteSearchHistoryItem,
         onClearSearchHistory = viewModel::clearAllSearchHistory,
         onSetPrimaryResultFilter = viewModel::setPrimaryResultFilter,

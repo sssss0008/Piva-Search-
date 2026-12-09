@@ -1,159 +1,161 @@
 {
   "entities": {
-    "CrawledPage": {
-      "title": "CrawledPage",
-      "description": "Web page indexed by PivaBot and synced to the authenticated user's cloud search index.",
+    "SearchDocument": {
+      "title": "SearchDocument",
+      "description": "A multi-source document indexed by PivaSearchBot/1.0 into Cloud Firestore with BM25 and multi-signal ranking scores.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "UID of the owning authenticated user."
+        "userId": { "type": "string", "description": "Owner UID who indexed the document" },
+        "url": { "type": "string", "description": "Original crawled URL" },
+        "canonicalUrl": { "type": "string", "description": "Normalized canonical URL stripped of tracking parameters" },
+        "title": { "type": "string", "description": "Extracted document title" },
+        "snippet": { "type": "string", "description": "Clean text snippet" },
+        "summaryPoints": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Key bullet points extracted from the source"
         },
-        "url": {
-          "type": "string",
-          "description": "Canonical sanitized URL of the crawled page."
+        "keywords": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Tokenized full-text search keywords"
         },
-        "title": {
+        "sourceType": {
           "type": "string",
-          "description": "Page title extracted by PivaBot."
+          "enum": ["web", "encyclopedia", "social", "map"],
+          "description": "High-level source category"
         },
-        "domain": {
+        "platform": {
           "type": "string",
-          "description": "Host domain of the page."
+          "enum": ["website", "wikipedia", "britannica", "youtube", "facebook", "x", "linkedin", "maps"],
+          "description": "Specific platform adapter"
         },
-        "snippet": {
-          "type": "string",
-          "description": "Sanitized article summary or body snippet."
+        "domain": { "type": "string", "description": "Normalized domain hostname" },
+        "authorOrHandle": { "type": "string", "description": "Publisher, author, or verified social handle" },
+        "publishedAt": { "type": "string", "description": "ISO-8601 publication timestamp" },
+        "fetchedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when crawled" },
+        "contentHash": { "type": "string", "description": "SHA-256 content hash for deduplication" },
+        "placeMeta": {
+          "type": "object",
+          "description": "Optional place and geographic metadata for maps results"
         },
-        "category": {
-          "type": "string",
-          "description": "Portal category (e.g., Global Government, News, Social, Reference, Tech)."
+        "previewMeta": {
+          "type": "object",
+          "description": "Optional live preview metadata (siteName, faviconUrl, imageUrl, liveExcerpt)"
         },
-        "crawlerAgent": {
-          "type": "string",
-          "description": "Crawler identifier (PivaBot/3.0)."
-        },
-        "authorityScore": {
-          "type": "number",
-          "description": "Authority and trust score between 0 and 100."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when indexed."
+        "scores": {
+          "type": "object",
+          "description": "Multi-signal ranking scores (relevance, authority, freshness, trustScore, finalRankScore)"
         }
       },
       "required": [
-        "userId",
-        "url",
-        "title",
-        "domain",
-        "snippet",
-        "category",
-        "crawlerAgent",
-        "authorityScore",
-        "createdAt"
+        "userId", "url", "canonicalUrl", "title", "snippet", "summaryPoints", "keywords",
+        "sourceType", "platform", "domain", "authorOrHandle", "publishedAt", "fetchedAt",
+        "contentHash", "scores"
       ]
+    },
+    "CrawlQueueItem": {
+      "title": "CrawlQueueItem",
+      "description": "A queued URL or topic scheduled for PivaSearchBot/1.0 crawling.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "url": { "type": "string" },
+        "domain": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["web", "encyclopedia", "social", "map"] },
+        "status": { "type": "string", "enum": ["pending", "crawled", "blocked", "error"] },
+        "priority": { "type": "number" },
+        "nextCrawlAt": { "type": "string" },
+        "retryCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "url", "domain", "sourceType", "status", "priority", "nextCrawlAt", "retryCount", "updatedAt"]
+    },
+    "UserHistoryItem": {
+      "title": "UserHistoryItem",
+      "description": "An authenticated user's recent search query or saved result.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "query": { "type": "string" },
+        "sourceFilter": { "type": "string" },
+        "savedUrl": { "type": "string" },
+        "savedTitle": { "type": "string" },
+        "resultCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "query", "sourceFilter", "savedUrl", "savedTitle", "resultCount", "createdAt"]
+    },
+    "CrawledPage": {
+      "title": "CrawledPage",
+      "description": "A public web page crawled and indexed by PivaBot/3.0 for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "url": { "type": "string" },
+        "title": { "type": "string" },
+        "domain": { "type": "string" },
+        "snippet": { "type": "string" },
+        "category": { "type": "string" },
+        "crawlerAgent": { "type": "string" },
+        "authorityScore": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "url", "title", "domain", "snippet", "category", "crawlerAgent", "authorityScore", "createdAt"]
     },
     "SearchHistory": {
       "title": "SearchHistory",
-      "description": "Authenticated user's cloud-synced search query entry.",
+      "description": "A user search query saved in Cloud Firestore.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "UID of the owning authenticated user."
-        },
-        "query": {
-          "type": "string",
-          "description": "Search query text."
-        },
-        "portalFilter": {
-          "type": "string",
-          "description": "Active portal filter when searched."
-        },
-        "resultCount": {
-          "type": "number",
-          "description": "Number of indexed results returned."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the search."
-        }
+        "userId": { "type": "string" },
+        "query": { "type": "string" },
+        "portalFilter": { "type": "string" },
+        "resultCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "userId",
-        "query",
-        "portalFilter",
-        "resultCount",
-        "createdAt"
-      ]
+      "required": ["userId", "query", "portalFilter", "resultCount", "createdAt"]
     },
-    "CloudBookmark": {
-      "title": "CloudBookmark",
-      "description": "Authenticated user's saved web article bookmark in Piva Search.",
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "A saved article or original post bookmarked in Piva Search.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "UID of the owning authenticated user."
-        },
-        "url": {
-          "type": "string",
-          "description": "Canonical article URL."
-        },
-        "title": {
-          "type": "string",
-          "description": "Saved article title."
-        },
-        "domain": {
-          "type": "string",
-          "description": "Source domain."
-        },
-        "snippet": {
-          "type": "string",
-          "description": "Brief summary of the bookmarked post."
-        },
-        "imageUrl": {
-          "type": "string",
-          "description": "Optional preview image URL."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when bookmarked."
-        }
+        "userId": { "type": "string" },
+        "url": { "type": "string" },
+        "title": { "type": "string" },
+        "domain": { "type": "string" },
+        "snippet": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "userId",
-        "url",
-        "title",
-        "domain",
-        "snippet",
-        "imageUrl",
-        "createdAt"
-      ]
+      "required": ["userId", "url", "title", "domain", "snippet", "imageUrl", "createdAt"]
     }
   },
   "firestore": {
+    "/search_documents/{docId}": {
+      "schema": { "$ref": "#/entities/SearchDocument" },
+      "description": "Indexed multi-source search documents populated by PivaSearchBot/1.0"
+    },
+    "/crawl_queue/{queueId}": {
+      "schema": { "$ref": "#/entities/CrawlQueueItem" },
+      "description": "URLs and topics queued for PivaSearchBot/1.0 crawling"
+    },
+    "/users/{userId}/user_history/{historyId}": {
+      "schema": { "$ref": "#/entities/UserHistoryItem" },
+      "description": "Authenticated user's search history and saved results"
+    },
     "/users/{userId}/crawled_pages/{pageId}": {
-      "schema": {
-        "$ref": "#/entities/CrawledPage"
-      },
-      "description": "User-scoped pages crawled by PivaBot."
+      "schema": { "$ref": "#/entities/CrawledPage" },
+      "description": "Per-user PivaBot crawled web pages"
     },
     "/users/{userId}/search_history/{historyId}": {
-      "schema": {
-        "$ref": "#/entities/SearchHistory"
-      },
-      "description": "User-scoped cloud search history log."
+      "schema": { "$ref": "#/entities/SearchHistory" },
+      "description": "Per-user synced search history"
     },
     "/users/{userId}/bookmarks/{bookmarkId}": {
-      "schema": {
-        "$ref": "#/entities/CloudBookmark"
-      },
-      "description": "User-scoped cloud saved bookmarks."
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Per-user synced bookmarks"
     }
   }
 }

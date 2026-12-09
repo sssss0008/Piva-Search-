@@ -1,0 +1,21 @@
+{
+  "name": "Piva Search — Multi-Source Web, Encyclopedia, Social & Maps Browser",
+  "short_name": "Piva Search",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B1120",
+  "theme_color": "#2563EB",
+  "description": "PivaSearchBot/1.0 multi-source search browser and crawler studio integrated with Cloud Firestore and BM25 multi-signal ranking.",
+  "icons": [
+    {
+      "src": "/icons/piva-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/piva-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

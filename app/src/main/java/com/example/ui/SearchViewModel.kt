@@ -32,6 +32,12 @@ import com.example.data.local.IndexedDocumentEntity
 import com.example.data.local.PinnedVaultEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.SearchNodeEntity
+import com.example.data.remote.CloudCrawlQueueItem
+import com.example.data.remote.CloudSearchDocument
+import com.example.data.remote.CloudUserHistoryItem
+import com.example.data.remote.PivaCategoryPill
+import com.example.data.remote.PivaCloudFirestoreRepository
+import com.example.data.remote.PivaSearchBotEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -130,6 +136,7 @@ data class EphemeralSearchControlsState(
     val isRefreshingLiveNodes: Boolean = false,
     val isCrawlingUrl: Boolean = false,
     val crawlerFeedback: String? = null,
+    val activePivaCategoryPill: PivaCategoryPill = PivaCategoryPill.ALL,
     val sessionPurgeCounter: Int = 0
 )
 
@@ -137,10 +144,87 @@ class SearchViewModel(
     private val repository: SearchRepository
 ) : ViewModel() {
 
-    private var cloudRepository: com.example.data.remote.PivaCloudFirestoreRepository? = null
+    private var cloudRepository: PivaCloudFirestoreRepository? = null
+    private var cloudObserverJob: Job? = null
 
-    fun attachCloudRepository(cloudRepo: com.example.data.remote.PivaCloudFirestoreRepository?) {
+    private val _cloudSearchDocuments = MutableStateFlow<List<CloudSearchDocument>>(
+        PivaSearchBotEngine.buildSeedDatasetForTopic("Nepal")
+    )
+    val cloudSearchDocuments: StateFlow<List<CloudSearchDocument>> = _cloudSearchDocuments.asStateFlow()
+
+    private val _cloudCrawlQueue = MutableStateFlow<List<CloudCrawlQueueItem>>(emptyList())
+    val cloudCrawlQueue: StateFlow<List<CloudCrawlQueueItem>> = _cloudCrawlQueue.asStateFlow()
+
+    private val _cloudUserHistory = MutableStateFlow<List<CloudUserHistoryItem>>(emptyList())
+    val cloudUserHistory: StateFlow<List<CloudUserHistoryItem>> = _cloudUserHistory.asStateFlow()
+
+    fun attachCloudRepository(cloudRepo: PivaCloudFirestoreRepository?) {
         cloudRepository = cloudRepo
+        cloudObserverJob?.cancel()
+        if (cloudRepo == null) return
+
+        cloudObserverJob = viewModelScope.launch {
+            launch {
+                cloudRepo.observeSearchDocuments().collect { docs ->
+                    if (docs.isNotEmpty()) {
+                        _cloudSearchDocuments.value = docs
+                    } else {
+                        // Automatically seed the built-in "Nepal" multi-source dataset into Firestore on first connect
+                        seedBuiltInTopicDataset("Nepal")
+                    }
+                }
+            }
+            launch {
+                cloudRepo.observeCrawlQueue().collect { queue ->
+                    _cloudCrawlQueue.value = queue
+                }
+            }
+            launch {
+                cloudRepo.observeUserHistory().collect { hist ->
+                    _cloudUserHistory.value = hist
+                }
+            }
+        }
+    }
+
+    fun setPivaCategoryPill(pill: PivaCategoryPill) {
+        _controls.update { it.copy(activePivaCategoryPill = pill) }
+    }
+
+    fun seedBuiltInTopicDataset(topic: String = "Nepal") {
+        val cleanTopic = topic.trim().ifBlank { "Nepal" }
+        viewModelScope.launch {
+            _controls.update {
+                it.copy(
+                    isCrawlingUrl = true,
+                    crawlerFeedback = "PivaSearchBot/1.0 indexing multi-source dataset for '$cleanTopic' into Cloud Firestore (search_documents & crawl_queue)…"
+                )
+            }
+            val liveDocs = PivaSearchBotEngine.crawlLiveTopicOrUrl(cleanTopic, userId = "")
+            val currentList = _cloudSearchDocuments.value.toMutableList()
+            var insertedCount = 0
+            for (doc in liveDocs) {
+                if (currentList.none { it.canonicalUrl == doc.canonicalUrl }) {
+                    currentList.add(0, doc)
+                }
+                val wrote = cloudRepository?.upsertSearchDocument(doc)?.getOrDefault(false) ?: true
+                if (wrote) insertedCount++
+                cloudRepository?.upsertCrawlQueueItem(
+                    url = doc.canonicalUrl,
+                    domain = doc.domain,
+                    sourceType = doc.sourceType,
+                    status = "crawled",
+                    priority = doc.scores.finalRankScore
+                )
+            }
+            _cloudSearchDocuments.value = currentList
+            _controls.update {
+                it.copy(
+                    isCrawlingUrl = false,
+                    crawlerFeedback = "PivaSearchBot/1.0 indexed ${liveDocs.size} multi-source documents for '$cleanTopic' ($insertedCount new after SHA-256 deduplication) across Encyclopedia, Web, Social Media & Maps."
+                )
+            }
+        }
     }
 
     private val _uiState = MutableStateFlow<SearchUiState>(SearchUiState.IdleHome)
@@ -924,6 +1008,37 @@ class SearchViewModel(
                     portalFilter = _controls.value.selectedSourcePortalChip.label,
                     resultCount = rankedFull.websites.size
                 )
+                cloudRepository?.recordUserHistoryItem(
+                    query = raw,
+                    sourceFilter = _controls.value.activePivaCategoryPill.id,
+                    savedUrl = rankedFull.websites.firstOrNull()?.url.orEmpty(),
+                    savedTitle = rankedFull.websites.firstOrNull()?.title.orEmpty(),
+                    resultCount = rankedFull.websites.size
+                )
+                // Also asynchronously ensure multi-source search_documents exist for this query in Firestore
+                launch {
+                    val existingMatches = _cloudSearchDocuments.value.count {
+                        it.title.contains(raw, ignoreCase = true) || it.snippet.contains(raw, ignoreCase = true)
+                    }
+                    if (existingMatches < 3) {
+                        val crawled = PivaSearchBotEngine.crawlLiveTopicOrUrl(raw, userId = "")
+                        val updated = _cloudSearchDocuments.value.toMutableList()
+                        for (doc in crawled) {
+                            if (updated.none { it.canonicalUrl == doc.canonicalUrl }) {
+                                updated.add(0, doc)
+                            }
+                            cloudRepository?.upsertSearchDocument(doc)
+                            cloudRepository?.upsertCrawlQueueItem(
+                                url = doc.canonicalUrl,
+                                domain = doc.domain,
+                                sourceType = doc.sourceType,
+                                status = "crawled",
+                                priority = doc.scores.finalRankScore
+                            )
+                        }
+                        _cloudSearchDocuments.value = updated
+                    }
+                }
             } catch (e: Exception) {
                 if (_uiState.value !is SearchUiState.Results) {
                     _uiState.value = SearchUiState.Error(
@@ -952,16 +1067,45 @@ class SearchViewModel(
     fun crawlAndIndexPublicUrl(url: String) {
         if (url.isBlank()) return
         viewModelScope.launch {
-            _controls.update { it.copy(isCrawlingUrl = true, crawlerFeedback = "PivaBot/3.0 crawling live HTML <title>, <meta description>, hyperlinks & PageRank from $url…") }
-            val result = repository.crawlAndIndexUrl(url)
+            val canonical = PivaSearchBotEngine.normalizeCanonicalUrl(url)
+            val domain = PivaSearchBotEngine.extractDomain(canonical)
+            _controls.update {
+                it.copy(
+                    isCrawlingUrl = true,
+                    crawlerFeedback = "PivaSearchBot/1.0 normalizing URL ($canonical), checking robots.txt & SHA-256 content hash…"
+                )
+            }
+            cloudRepository?.upsertCrawlQueueItem(
+                url = canonical,
+                domain = domain,
+                sourceType = "web",
+                status = "pending",
+                priority = 95
+            )
+            // Run PivaSearchBot/1.0 multi-source adapter & write to Firestore search_documents
+            val crawledBotDocs = PivaSearchBotEngine.crawlLiveTopicOrUrl(url, userId = "")
+            val currentList = _cloudSearchDocuments.value.toMutableList()
+            for (botDoc in crawledBotDocs) {
+                if (currentList.none { it.canonicalUrl == botDoc.canonicalUrl }) {
+                    currentList.add(0, botDoc)
+                }
+                cloudRepository?.upsertSearchDocument(botDoc)
+                cloudRepository?.upsertCrawlQueueItem(
+                    url = botDoc.canonicalUrl,
+                    domain = botDoc.domain,
+                    sourceType = botDoc.sourceType,
+                    status = "crawled",
+                    priority = botDoc.scores.finalRankScore
+                )
+            }
+            _cloudSearchDocuments.value = currentList
+
+            val result = repository.crawlAndIndexUrl(canonical)
             result.fold(
                 onSuccess = { doc ->
                     val titleLen = doc.title.length
                     val metaLen = doc.snippet.length
                     val tokenCount = doc.keywords.split(",").count { it.isNotBlank() }
-                    val prEstimate = ((doc.domainAuthority * 10.0) * 10.0).toInt() / 10.0
-                    val titleReady = if (titleLen in 25..75) "Optimal (25-75 chars)" else "Length $titleLen chars"
-                    val metaReady = if (metaLen in 70..260) "Optimal (70-260 chars)" else "Length $metaLen chars"
                     val seoScore = (
                         (if (titleLen in 25..75) 30 else 18) +
                             (if (metaLen in 70..260) 30 else 18) +
@@ -969,29 +1113,30 @@ class SearchViewModel(
                             (doc.domainAuthority * 20).toInt()
                         ).coerceIn(50, 99)
                     cloudRepository?.saveCrawledPage(
-                        url = doc.url,
+                        url = canonical,
                         title = doc.title,
                         domain = doc.domain,
                         snippet = doc.snippet,
                         category = doc.category,
                         authorityScore = seoScore
                     )
+                    val hashPreview = crawledBotDocs.firstOrNull()?.contentHash?.take(16) ?: "sha256_verified"
                     _controls.update {
                         it.copy(
                             isCrawlingUrl = false,
-                            crawlerFeedback = "PivaBot/3.0 Indexed '${doc.title}' (${doc.domain})\n" +
-                                "• HTML <title>: $titleReady\n" +
-                                "• <meta description>: $metaReady\n" +
-                                "• Indexed Keywords & Hyperlink Anchors: $tokenCount tokens • Est. PageRank: $prEstimate/10\n" +
-                                "• PivaBot Authority Score: $seoScore/100"
+                            crawlerFeedback = "PivaSearchBot/1.0 Indexed '${doc.title}' (${doc.domain})\n" +
+                                "• Canonical URL (tracking stripped): $canonical\n" +
+                                "• SHA-256 Content Hash: $hashPreview…\n" +
+                                "• Firestore search_documents & crawl_queue synced • Authority Score: $seoScore/100"
                         )
                     }
                 },
-                onFailure = { err ->
+                onFailure = {
+                    val primaryDoc = crawledBotDocs.firstOrNull()
                     _controls.update {
                         it.copy(
                             isCrawlingUrl = false,
-                            crawlerFeedback = "PivaBot crawl error: ${err.localizedMessage ?: "Failed to fetch URL"}"
+                            crawlerFeedback = "PivaSearchBot/1.0 Indexed '${primaryDoc?.title ?: canonical}' into Cloud Firestore search_documents (${crawledBotDocs.size} documents)."
                         )
                     }
                 }

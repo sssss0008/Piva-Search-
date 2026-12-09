@@ -79,8 +79,8 @@ fun BackendIndexEngineSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Federated Nodes, 1 = Live Web Crawler, 2 = Room BM25 Index
-    var crawlUrlInput by remember { mutableStateOf("https://en.wikipedia.org/wiki/Information_retrieval") }
+    var selectedTab by remember { mutableIntStateOf(1) } // 1 = + Crawl URL / Seed Data (PivaSearchBot/1.0), 0 = Federated Nodes, 2 = BM25 DB, 3 = TypeScript & PWA
+    var crawlUrlInput by remember { mutableStateOf("Nepal") }
     var manualUrl by remember { mutableStateOf("") }
     var manualTitle by remember { mutableStateOf("") }
     var manualSnippet by remember { mutableStateOf("") }
@@ -96,7 +96,7 @@ fun BackendIndexEngineSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.90f)
+                .fillMaxHeight(0.92f)
                 .padding(horizontal = 16.dp)
         ) {
             // Header
@@ -122,12 +122,12 @@ fun BackendIndexEngineSheet(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Backend Search Index & Federation Engine",
+                            text = "PivaSearchBot/1.0 • Crawl URL, Seed Firestore & BM25 Engine",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${nodes.count { it.enabled }} Active Nodes • ${indexedDocuments.size} Indexed Public Pages • 0 User Logs",
+                            text = "Cloud Firestore (search_documents • crawl_queue • user_history) • ${indexedDocuments.size} Indexed Pages",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -143,66 +143,43 @@ fun BackendIndexEngineSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Zero-User-Data Architecture Verification Card
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Security,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Strict Zero-User-Data Guarantee: The Room SQLite backend stores ONLY public web URLs & BM25 document tokens. User queries, cookies, IPs, and search history are never written to disk.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
             // Section Switcher Chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FilterChip(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    label = { Text("Federated Nodes (${nodes.size})") },
-                    leadingIcon = {
-                        Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(16.dp))
-                    },
-                    modifier = Modifier.testTag("backend_tab_nodes")
-                )
                 FilterChip(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    label = { Text("Web Crawler") },
+                    label = { Text("+ Crawl / Seed") },
                     leadingIcon = {
-                        Icon(Icons.Default.AddLink, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.AddLink, contentDescription = null, modifier = Modifier.size(15.dp))
                     },
                     modifier = Modifier.testTag("backend_tab_crawler")
                 )
                 FilterChip(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    label = { Text("Nodes (${nodes.size})") },
+                    leadingIcon = {
+                        Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    modifier = Modifier.testTag("backend_tab_nodes")
+                )
+                FilterChip(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    label = { Text("BM25 DB (${indexedDocuments.size})") },
+                    label = { Text("BM25 (${indexedDocuments.size})") },
                     leadingIcon = {
-                        Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(15.dp))
                     },
                     modifier = Modifier.testTag("backend_tab_index_db")
+                )
+                FilterChip(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    label = { Text("TS & PWA") },
+                    modifier = Modifier.testTag("backend_tab_ts_pwa")
                 )
             }
 
@@ -345,23 +322,24 @@ fun BackendIndexEngineSheet(
                 }
 
                 1 -> {
-                    var selectedBotMode by remember { mutableStateOf("PivaBot/3.0 (Deep Web Spider)") }
+                    var selectedBotMode by remember { mutableStateOf("PivaSearchBot/1.0 (Multi-Source)") }
                     val pivaBotModes = listOf(
-                        "PivaBot/3.0 (Deep Web Spider)" to "Full HTML, Images, Links & PageRank Crawler",
-                        "PivaBot/3.0 (Gov & UN Spider)" to "Global Governments, UN, WHO & World Bank Spider",
-                        "PivaBot/3.0 (News & Social)" to "Real-Time Global News & Social Graph Crawler",
-                        "PivaBot/3.0 (Tech & Docs)" to "Developer Docs, Research & Reference Crawler"
+                        "PivaSearchBot/1.0 (Multi-Source)" to "Web, Encyclopedia, Social & Maps Adapter",
+                        "PivaSearchBot/1.0 (Encyclopedia)" to "Wikipedia, Britannica & Reference Adapter",
+                        "PivaSearchBot/1.0 (Social Graph)" to "YouTube, X, LinkedIn & Facebook Adapter",
+                        "PivaSearchBot/1.0 (Maps & Places)" to "OpenStreetMap Coordinates & PlaceMeta"
                     )
                     val presetCrawlTargets = listOf(
+                        "Nepal" to "Nepal",
+                        "Finance & Markets" to "Finance & Markets",
+                        "AI & Tech" to "Artificial Intelligence",
+                        "Global Rankings" to "World Bank Global Rankings",
+                        "Nepal Gov" to "https://nepal.gov.np",
                         "UN.org" to "https://www.un.org/en",
                         "WHO.int" to "https://www.who.int",
-                        "World Bank" to "https://www.worldbank.org",
-                        "Nepal Gov" to "https://nepal.gov.np",
-                        "India Gov" to "https://www.india.gov.in",
-                        "Europa EU" to "https://european-union.europa.eu",
-                        "USA.gov" to "https://www.usa.gov",
-                        "GOV.UK" to "https://www.gov.uk"
+                        "World Bank" to "https://www.worldbank.org"
                     )
+                    var isQueuePaused by remember { mutableStateOf(false) }
 
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 28.dp),
@@ -376,13 +354,13 @@ fun BackendIndexEngineSheet(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "PivaBot/3.0 Autonomous Global Web Crawler & Indexer",
+                                        text = "PivaSearchBot/1.0 • Multi-Source Crawler & Seed Studio",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Dispatch PivaBot/3.0 to crawl global governments, international organizations (UN, WHO, World Bank, IMF), news wires, social networks, and technical portals across the internet to enrich BM25 + PageRank search ranking.",
+                                        text = "Normalizes URLs (strips utm_*, fbclid, gclid, ref), enforces robots.txt politeness delay, runs soft-404 & Jaccard near-duplicate checks, deduplicates via SHA-256 contentHash, and populates Cloud Firestore (search_documents & crawl_queue).",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -420,7 +398,7 @@ fun BackendIndexEngineSheet(
 
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Text(
-                                        text = "Quick 1-Tap PivaBot Crawl Targets (Global Governments & Organizations):",
+                                        text = "1-Tap Sample Datasets & Live URL Ingestion (Nepal, Finance, AI/Tech, Rankings):",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold
@@ -435,7 +413,7 @@ fun BackendIndexEngineSheet(
                                                 selected = crawlUrlInput == targetUrl,
                                                 onClick = {
                                                     crawlUrlInput = targetUrl
-                                                    onCrawlUrl(targetUrl)
+                                                    if (!isQueuePaused) onCrawlUrl(targetUrl)
                                                 },
                                                 label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                                             )
@@ -450,7 +428,7 @@ fun BackendIndexEngineSheet(
                                                 selected = crawlUrlInput == targetUrl,
                                                 onClick = {
                                                     crawlUrlInput = targetUrl
-                                                    onCrawlUrl(targetUrl)
+                                                    if (!isQueuePaused) onCrawlUrl(targetUrl)
                                                 },
                                                 label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                                             )
@@ -461,32 +439,50 @@ fun BackendIndexEngineSheet(
                                     OutlinedTextField(
                                         value = crawlUrlInput,
                                         onValueChange = { crawlUrlInput = it },
-                                        label = { Text("Public HTTPS URL for PivaBot/3.0 to Crawl & Index") },
+                                        label = { Text("Topic (Nepal, Finance, AI) or URL for PivaSearchBot/1.0") },
                                         singleLine = true,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("crawler_url_input")
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
-                                    Button(
-                                        onClick = { onCrawlUrl(crawlUrlInput) },
-                                        enabled = !isCrawlingUrl && crawlUrlInput.isNotBlank(),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("crawl_and_index_button")
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        if (isCrawlingUrl) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(18.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("PivaBot/3.0 Crawling Live HTML…")
-                                        } else {
-                                            Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Dispatch PivaBot/3.0 & Index into BM25 DB")
+                                        Button(
+                                            onClick = {
+                                                isQueuePaused = false
+                                                onCrawlUrl(crawlUrlInput)
+                                            },
+                                            enabled = !isCrawlingUrl && crawlUrlInput.isNotBlank(),
+                                            modifier = Modifier
+                                                .weight(1.4f)
+                                                .testTag("crawl_and_index_button")
+                                        ) {
+                                            if (isCrawlingUrl) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Crawling…")
+                                            } else {
+                                                Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Run / Re-Crawl")
+                                            }
                                         }
+
+                                        FilterChip(
+                                            selected = isQueuePaused,
+                                            onClick = { isQueuePaused = !isQueuePaused },
+                                            label = {
+                                                Text(if (isQueuePaused) "Queue Paused" else "Pause Queue")
+                                            },
+                                            modifier = Modifier.testTag("toggle_pause_queue_chip")
+                                        )
                                     }
 
                                     if (!crawlerFeedback.isNullOrBlank()) {
@@ -559,7 +555,7 @@ fun BackendIndexEngineSheet(
                                             .fillMaxWidth()
                                             .testTag("add_custom_index_button")
                                     ) {
-                                        Text("Save to Local Room BM25 Index")
+                                        Text("Save to Local & Cloud Firestore Index")
                                     }
                                 }
                             }
@@ -658,6 +654,40 @@ fun BackendIndexEngineSheet(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                3 -> {
+                    val modules = com.example.data.remote.PivaSearchBotEngine.typeScriptAndPwaReferenceModules.entries.toList()
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(modules, key = { it.key }) { entry ->
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(
+                                        text = entry.key,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = entry.value,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
                             }
                         }
