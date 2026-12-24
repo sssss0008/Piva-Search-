@@ -2,13 +2,13 @@ package com.example.data
 
 enum class SearchSection(val label: String) {
     WEBSITES("All"),
+    CODE("Technical"),
+    NEWS("News"),
+    SCHOLAR("Academic"),
     IMAGES("Images"),
     VIDEOS("Videos"),
     MAPS("Maps"),
-    SCHOLAR("Scholar"),
-    CODE("Open Source"),
-    NEWS("News & Feed"),
-    OTHER("Lexicon & Q&A")
+    OTHER("Open Data")
 }
 
 enum class PrimaryResultFilter(val label: String) {
@@ -151,7 +151,16 @@ data class ScoreBreakdown(
     val enginePositionsSummary: String = "#1 Wikipedia • #1 BM25F",
     val matchedEngines: List<String> = listOf("Wikipedia", "Local BM25F"),
     val totalScore: Double,
-    val matchedTerms: List<String>
+    val matchedTerms: List<String>,
+    val verificationStatus: String = VerificationStatus.CORROBORATED.wireName,
+    val queryIntentTag: String = QueryIntent.GENERAL_WEB.wireName,
+    val contentTypeTag: String = ContentType.WEB.wireName,
+    val rrfScore: Double = 0.0,
+    val freshnessScore: Double = 0.0,
+    val trustCompositeScore: Double = 0.0,
+    val modalityScore: Double = 0.0,
+    val intentBoostMultiplier: Double = 1.0,
+    val penaltyScore: Double = 0.0
 )
 
 data class SiteLinkItem(
@@ -258,7 +267,9 @@ data class NewsSearchResult(
     val publishedDate: String,
     val engagementLabel: String,
     val sourceNode: String,
-    val score: Double
+    val score: Double,
+    val imageUrl: String? = null,
+    val clusteredSourcesCount: Int = 1
 )
 
 data class OpenDataSearchResult(
@@ -331,7 +342,15 @@ data class FederatedSearchResponse(
     val newsItems: List<NewsSearchResult>,
     val openData: List<OpenDataSearchResult>,
     val nodeTelemetries: List<NodeTelemetry>,
-    val totalResultsCount: Int
+    val totalResultsCount: Int,
+    val socialPosts: List<com.example.data.remote.PivaSocialPost> = emptyList(),
+    val socialTrends: List<com.example.data.remote.SocialTrendSignal> = emptyList(),
+    val pinnedEntity: com.example.data.remote.WikidataPinnedEntity? = null,
+    val mapPins: List<com.example.data.remote.ProgressiveMapPin> = emptyList(),
+    val localRadiusUsedKm: Int = 0,
+    val crawledPagesCount: Int = 0,
+    val classifiedIntent: QueryIntent = QueryIntent.GENERAL_WEB,
+    val multimodalRankedFeed: List<RankedResult> = emptyList()
 )
 
 enum class BrowserContainerProfile(
@@ -388,7 +407,8 @@ data class BrowserTabSession(
     val readerTargetTitle: String? = null,
     val isPinnedTab: Boolean = false,
     val isPrivateZeroTrace: Boolean = true,
-    val blockedTrackersInTab: Int = 14
+    val blockedTrackersInTab: Int = 14,
+    val isIncognito: Boolean = false
 )
 
 enum class EtpProtectionLevel(val label: String, val summary: String) {

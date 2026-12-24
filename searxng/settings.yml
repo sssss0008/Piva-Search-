@@ -1,0 +1,96 @@
+# Piva Search — Self-Hosted SearXNG Meta-Search Configuration
+# Repository: https://github.com/searxng/searxng
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "Piva Live Meta-Search"
+  privacypolicy_url: false
+  donation_url: false
+  contact_url: false
+  enable_metrics: false
+
+search:
+  safe_search: 1
+  autocomplete: "duckduckgo"
+  autocomplete_min: 2
+  default_lang: "en"
+  ban_time_on_fail: 5
+  max_ban_time_on_fail: 120
+  formats:
+    - html
+    - json
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  secret_key: "piva-searxng-secret-key-change-in-prod-928374"
+  limiter: false
+  public_instance: false
+  image_proxy: true
+  method: "GET"
+  default_http_headers:
+    X-Content-Type-Options: nosniff
+    X-Download-Options: noopen
+    X-Robots-Tag: noindex, nofollow
+    Referrer-Policy: no-referrer
+
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 12.0
+  pool_connections: 100
+  pool_maxsize: 20
+  enable_http2: true
+
+engines:
+  - name: wikipedia
+    engine: wikipedia
+    shortcut: wp
+    disabled: false
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    disabled: false
+  - name: bing
+    engine: bing
+    shortcut: bi
+    disabled: false
+  - name: brave
+    engine: brave
+    shortcut: br
+    disabled: false
+  - name: google news
+    engine: google_news
+    shortcut: gn
+    categories: news
+    disabled: false
+  - name: bing news
+    engine: bing_news
+    shortcut: bn
+    categories: news
+    disabled: false
+  - name: wikimedia commons
+    engine: wikimedia_commons
+    shortcut: wc
+    categories: images
+    disabled: false
+  - name: bing images
+    engine: bing_images
+    shortcut: bii
+    categories: images
+    disabled: false
+  - name: github
+    engine: github
+    shortcut: gh
+    categories: it
+    disabled: false
+  - name: stackoverflow
+    engine: stackexchange
+    shortcut: so
+    categories: it
+    disabled: false
+  - name: arxiv
+    engine: arxiv
+    shortcut: arx
+    categories: science
+    disabled: false

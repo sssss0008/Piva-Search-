@@ -1,0 +1,3302 @@
+# Piva Search — Universal Website Discovery, Topic Search and Vertical Intelligence Specification
+
+## 1. Project Objective
+
+Piva Search should operate as a universal search engine that helps users find information, products, services, documents, research, discussions and other resources across the internet.
+
+The platform should not depend on a single search index or a single crawling strategy.
+
+It should have:
+
+1. A universal web search engine.
+2. Specialist topic-based search engines.
+3. A website and source discovery system.
+4. A topic classification engine.
+5. A specialized indexing system for each content type.
+6. A query understanding and routing engine.
+7. A universal hybrid retrieval engine.
+8. A topic-specific ranking engine.
+9. A unified result presentation system.
+10. A continuous source discovery and quality monitoring system.
+
+A user should be able to search for:
+
+- A disease, medical treatment or clinical study.
+- A product, price, brand or online store.
+- A university, course or educational resource.
+- A programming language, code example or API.
+- A company, stock, cryptocurrency or financial report.
+- A job, employer or salary range.
+- A hotel, destination, flight or travel service.
+- A scientific paper, dataset or research project.
+- A government service, law or public document.
+- A discussion, social media post or video.
+- Almost any other publicly discoverable subject.
+
+The search engine should understand the type of information being requested and choose the appropriate indexes and sources.
+
+---
+
+# PART A — TOPIC AND WEBSITE COVERAGE
+
+## 2. Health and Medical Search
+
+**Vertical ID:** `health`
+
+### Search categories
+
+- Diseases and medical conditions.
+- Symptoms and signs.
+- Medical treatments.
+- Medicines and drug information.
+- Medical devices.
+- Clinical trials.
+- Medical research.
+- Hospitals and healthcare providers.
+- Doctors and medical specialists.
+- Public health.
+- Nutrition and diet.
+- Mental wellness information.
+- Medical guidelines.
+- Medical news.
+- Healthcare technology.
+
+### Example source websites
+
+| Website | Main information |
+|---|---|
+| PubMed | Biomedical literature and research |
+| MedlinePlus | Patient-oriented health information |
+| WHO | International public health information |
+| CDC | Public health guidance and disease information |
+| NHS | Health information and medical services |
+| FDA | Medicine, device and food safety information |
+| ClinicalTrials.gov | Clinical study records |
+| Mayo Clinic | Medical conditions and patient information |
+| Cleveland Clinic | Medical information and healthcare resources |
+| NIH | Medical research and health resources |
+
+### Data to extract
+
+```typescript
+interface HealthDocument {
+  id: string;
+  title: string;
+  url: string;
+
+  documentType:
+    | "clinical_study"
+    | "medical_guideline"
+    | "patient_information"
+    | "drug_information"
+    | "research_article"
+    | "health_news";
+
+  conditionNames: string[];
+  symptoms: string[];
+  treatments: string[];
+  medicineNames: string[];
+
+  author?: string;
+  institution?: string;
+  publishedAt?: number;
+  updatedAt?: number;
+
+  studyType?: string;
+  sampleSize?: number;
+  evidenceLevel?: string;
+
+  language: string;
+  sourceDomain: string;
+}
+```
+
+### Health search filters
+
+- Medical condition.
+- Treatment.
+- Medicine.
+- Study type.
+- Publication date.
+- Institution.
+- Research population.
+- Age group.
+- Language.
+- Clinical trial status.
+
+### Health ranking algorithm
+
+Health search must prioritize evidence quality, source credibility and relevance rather than popularity.
+
+Example:
+
+\[
+H=0.30R+0.25E+0.15A+0.10F+0.10C+0.10M
+\]
+
+Where:
+
+- \(R\) = query relevance.
+- \(E\) = evidence quality.
+- \(A\) = institutional and author authority.
+- \(F\) = freshness.
+- \(C\) = clinical or contextual match.
+- \(M\) = metadata completeness.
+
+The evidence component must be based on the study design and the question being asked. A clinical guideline, randomized trial, observational study and patient information page should not be treated as equivalent evidence.
+
+### Special health requirements
+
+- Clearly distinguish medical research from general health articles.
+- Preserve publication and revision dates.
+- Identify whether a source is a regulator, healthcare institution, journal or general publisher.
+- Display study type when known.
+- Do not turn search rankings into diagnoses or treatment recommendations.
+- Flag outdated guidelines and conflicting evidence.
+- Never invent drug approvals, clinical trial results or medical credentials.
+
+---
+
+## 3. E-commerce and Product Search
+
+**Vertical ID:** `ecommerce`
+
+### Search categories
+
+- Electronics.
+- Computers and laptops.
+- Mobile phones.
+- Clothing and fashion.
+- Shoes.
+- Home appliances.
+- Furniture.
+- Beauty products.
+- Personal care.
+- Sports equipment.
+- Books.
+- Toys.
+- Automotive parts.
+- Office supplies.
+- Grocery products.
+- Software subscriptions.
+- Industrial equipment.
+
+### Example source websites
+
+| Website | Main information |
+|---|---|
+| Amazon | General product marketplace |
+| eBay | New and used products |
+| Walmart | Retail products |
+| Target | Retail and household products |
+| Best Buy | Consumer electronics |
+| Newegg | Computers and electronics |
+| Etsy | Handmade and specialty products |
+| AliExpress | International marketplace |
+| Shopify-powered stores | Independent online shops |
+| IKEA | Furniture and home products |
+| Nike | Sportswear and footwear |
+| Apple | Official electronics and product information |
+
+These are candidate sources, not permission to crawl every page. Prefer authorized product APIs, merchant feeds, affiliate feeds, sitemaps and permitted public pages. Respect each site's terms and access restrictions.
+
+### Product data structure
+
+```typescript
+interface ProductDocument {
+  id: string;
+  title: string;
+  description: string;
+
+  brand?: string;
+  category: string;
+  subcategory?: string;
+
+  price?: number;
+  currency?: string;
+  originalPrice?: number;
+
+  availability:
+    | "in_stock"
+    | "out_of_stock"
+    | "preorder"
+    | "unknown";
+
+  merchant: string;
+  productUrl: string;
+  imageUrls: string[];
+
+  rating?: number;
+  reviewCount?: number;
+
+  condition?: "new" | "used" | "refurbished";
+
+  attributes: Record<string, string | number | boolean>;
+
+  country?: string;
+  updatedAt: number;
+  fetchedAt: number;
+}
+```
+
+### Product search filters
+
+- Minimum and maximum price.
+- Brand.
+- Merchant.
+- Category.
+- Rating.
+- Review count.
+- Availability.
+- New, used or refurbished.
+- Color.
+- Size.
+- Technical specifications.
+- Country.
+- Shipping options, when verified.
+
+### Product ranking algorithm
+
+\[
+P=0.28R+0.18S+0.15V+0.12Q+0.10A+0.10M+0.07F
+\]
+
+Where:
+
+- \(R\) = text relevance.
+- \(S\) = specification match.
+- \(V\) = verified review quality.
+- \(Q\) = product quality signals.
+- \(A\) = availability.
+- \(M\) = merchant reliability.
+- \(F\) = offer freshness.
+
+Product prices must be stored with their currency, merchant, variant, source URL and retrieval timestamp. Never compare different currencies without conversion, or different product variants as though they were identical.
+
+### Advanced product capabilities
+
+- Compare products side by side.
+- Find the same model across different merchants.
+- Compare product specifications.
+- Detect price changes.
+- Identify price history.
+- Find alternatives within a budget.
+- Find refurbished or used alternatives.
+- Detect duplicate product listings.
+- Identify suspicious or incomplete listings.
+- Separate sponsored placements from organic relevance.
+
+---
+
+## 4. Education and Learning Search
+
+**Vertical ID:** `education`
+
+### Search categories
+
+- Online courses.
+- Universities.
+- Colleges.
+- Schools.
+- Scholarships.
+- Research programs.
+- Study materials.
+- Textbooks.
+- Lecture notes.
+- Tutorials.
+- Professional certifications.
+- Exams and test preparation.
+- Programming courses.
+- Language learning.
+- Free educational resources.
+- Distance learning.
+- Educational videos.
+
+### Example source websites
+
+| Website | Main information |
+|---|---|
+| Khan Academy | Free educational lessons |
+| Coursera | Online courses and certificates |
+| edX | University-level online courses |
+| MIT OpenCourseWare | Open university course materials |
+| OpenStax | Open educational textbooks |
+| Harvard Online | Online educational programs |
+| Stanford Online | University courses and learning |
+| FutureLearn | Online learning |
+| Udemy | Online courses |
+| Academic Earth | Educational lectures and courses |
+| UNESCO | Education reports and resources |
+| Google Scholar | Scholarly literature discovery |
+
+### Education data model
+
+```typescript
+interface EducationDocument {
+  id: string;
+  title: string;
+  description: string;
+
+  resourceType:
+    | "course"
+    | "lesson"
+    | "textbook"
+    | "lecture"
+    | "university"
+    | "scholarship"
+    | "certification"
+    | "tutorial";
+
+  subject: string[];
+  topics: string[];
+
+  educationLevel?:
+    | "beginner"
+    | "intermediate"
+    | "advanced"
+    | "school"
+    | "undergraduate"
+    | "graduate";
+
+  provider?: string;
+  instructor?: string;
+  durationMinutes?: number;
+
+  price?: number;
+  currency?: string;
+  isFree?: boolean;
+
+  language: string;
+  certificateAvailable?: boolean;
+
+  resourceUrl: string;
+  updatedAt?: number;
+}
+```
+
+### Education search filters
+
+- Subject.
+- Course level.
+- Institution.
+- Instructor.
+- Price.
+- Free or paid.
+- Duration.
+- Language.
+- Certificate availability.
+- Course format.
+- Publication date.
+
+### Education ranking
+
+\[
+E=0.27R+0.20T+0.15Q+0.12A+0.10F+0.08L+0.08M
+\]
+
+Where:
+
+- \(R\) = query relevance.
+- \(T\) = topic and curriculum match.
+- \(Q\) = educational quality.
+- \(A\) = institution or instructor authority.
+- \(F\) = freshness.
+- \(L\) = learning-level match.
+- \(M\) = metadata completeness.
+
+The system should distinguish a full university course from a short tutorial, an introductory lesson from an advanced course, and an accredited qualification from a completion certificate.
+
+---
+
+## 5. Programming, Coding and Developer Search
+
+**Vertical ID:** `coding`
+
+### Search categories
+
+- Programming languages.
+- Code examples.
+- Software development.
+- APIs.
+- SDKs.
+- Frameworks.
+- Libraries.
+- Open-source projects.
+- Git repositories.
+- Technical documentation.
+- Database systems.
+- Cloud computing.
+- DevOps.
+- Mobile development.
+- Android and Kotlin.
+- iOS and Swift.
+- Web development.
+- Artificial intelligence.
+- Machine learning.
+- Cybersecurity.
+- Code troubleshooting.
+- Error messages.
+- Software architecture.
+
+### Example source websites
+
+| Website | Main information |
+|---|---|
+| GitHub | Repositories, code and discussions |
+| GitLab | Source code and development projects |
+| Stack Overflow | Programming questions and answers |
+| MDN Web Docs | Web development documentation |
+| W3Schools | Programming tutorials |
+| freeCodeCamp | Coding education |
+| Kotlin Documentation | Kotlin language documentation |
+| Android Developers | Android development |
+| Python Documentation | Python documentation |
+| Rust Documentation | Rust documentation |
+| Go Documentation | Go language documentation |
+| npm | JavaScript packages |
+| PyPI | Python packages |
+| Maven Central | Java and JVM packages |
+| Docker Hub | Container images |
+| Hugging Face | AI models and datasets |
+| OWASP | Application security resources |
+
+### Developer document structure
+
+```typescript
+interface CodeDocument {
+  id: string;
+  title: string;
+  url: string;
+
+  contentType:
+    | "documentation"
+    | "repository"
+    | "code_example"
+    | "question"
+    | "answer"
+    | "package"
+    | "tutorial"
+    | "release_note";
+
+  languages: string[];
+  frameworks: string[];
+  libraries: string[];
+
+  version?: string;
+  apiName?: string;
+  packageName?: string;
+
+  repositoryStars?: number;
+  repositoryForks?: number;
+  lastCommitAt?: number;
+
+  codeSnippets: Array<{
+    language: string;
+    code: string;
+  }>;
+
+  errorCodes?: string[];
+  dependencies?: string[];
+
+  updatedAt?: number;
+  sourceDomain: string;
+}
+```
+
+### Coding search filters
+
+- Programming language.
+- Framework.
+- Library.
+- Runtime version.
+- API version.
+- Repository.
+- License.
+- Last update.
+- Documentation or code example.
+- Error code.
+- Platform.
+- Operating system.
+
+### Coding ranking algorithm
+
+\[
+C=0.27R+0.20V+0.15D+0.12Q+0.10A+0.08F+0.08X
+\]
+
+Where:
+
+- \(R\) = query relevance.
+- \(V\) = version compatibility.
+- \(D\) = documentation quality.
+- \(Q\) = code quality.
+- \(A\) = repository or maintainer authority.
+- \(F\) = freshness.
+- \(X\) = exact error, API or symbol match.
+
+### Special coding search features
+
+1. Exact error-message search.
+2. Search by function or class name.
+3. Search by code snippet.
+4. Search by programming language.
+5. Search by framework and version.
+6. Search GitHub repositories.
+7. Compare package versions.
+8. Find API documentation.
+9. Find code examples.
+10. Find related Stack Overflow discussions.
+11. Identify deprecated APIs.
+12. Detect vulnerable or abandoned dependencies using trusted security feeds.
+
+For example, a search for `Kotlin RecyclerView adapter click listener` should prioritize Kotlin and Android documentation and relevant code examples rather than unrelated general articles.
+
+---
+
+## 6. Finance and Investment Search
+
+**Vertical ID:** `finance`
+
+### Search categories
+
+- Stocks.
+- ETFs.
+- Mutual funds.
+- Bonds.
+- Forex.
+- Cryptocurrency.
+- Commodities.
+- Banking.
+- Personal finance.
+- Financial education.
+- Dividends.
+- Company financial statements.
+- IPOs.
+- Market news.
+- Economic indicators.
+- Interest rates.
+- Insurance.
+- Taxes.
+- Financial regulations.
+- Investment research.
+
+### Example source websites
+
+| Website | Main information |
+|---|---|
+| SEC EDGAR | Company filings |
+| Federal Reserve | Monetary and economic data |
+| World Bank | Economic development data |
+| IMF | Global economic information |
+| FRED | Economic time series |
+| Nasdaq | Market information |
+| NYSE | Exchange information |
+| CompaniesMarketCap | Company market capitalization data |
+| CoinGecko | Cryptocurrency market data |
+| CoinMarketCap | Cryptocurrency information |
+| TradingView | Charts and market analysis |
+| Morningstar | Investment research |
+| Investopedia | Financial education |
+
+### Finance data model
+
+```typescript
+interface FinanceDocument {
+  id: string;
+  title: string;
+  contentType:
+    | "market_data"
+    | "financial_report"
+    | "company_filing"
+    | "news"
+    | "analysis"
+    | "educational_article"
+    | "economic_indicator";
+
+  company?: string;
+  ticker?: string;
+  exchange?: string;
+
+  instrumentType?: string;
+  currency?: string;
+
+  publicationDate?: number;
+  reportingPeriod?: string;
+
+  metricNames: string[];
+  sourceDomain: string;
+  url: string;
+}
+```
+
+### Finance search capabilities
+
+- Company lookup.
+- Ticker lookup.
+- Financial statement search.
+- Annual and quarterly reports.
+- Dividend history.
+- Stock market news.
+- Company comparisons.
+- Economic data.
+- Interest rate searches.
+- Crypto market information.
+- Financial ratio explanations.
+- Investment education.
+
+### Ranking requirements
+
+For market data, freshness and data timestamp matter heavily.
+
+For company filings, primary-source status and filing date matter.
+
+For financial education, clarity and accuracy matter more than stock popularity.
+
+Always separate historical data, live data, estimates, forecasts and opinion. Display the source and the relevant timestamp for market information.
+
+---
+
+## 7. Business and Company Search
+
+**Vertical ID:** `business`
+
+### Search categories
+
+- Companies.
+- Startups.
+- Business models.
+- Company profiles.
+- Business news.
+- Industry research.
+- Business plans.
+- Marketing strategies.
+- Entrepreneurship.
+- Franchises.
+- Business software.
+- Suppliers.
+- Manufacturers.
+- Wholesale distributors.
+- Business directories.
+- Company financial reports.
+
+### Example sources
+
+- Crunchbase.
+- Companies House.
+- SEC EDGAR.
+- OpenCorporates.
+- LinkedIn company pages.
+- Official company websites.
+- Business.gov resources.
+- World Bank business resources.
+- Industry associations.
+- Public company registries.
+
+### Search fields
+
+```typescript
+interface BusinessDocument {
+  id: string;
+  companyName: string;
+  website?: string;
+
+  industry?: string;
+  headquarters?: string;
+  country?: string;
+
+  foundedYear?: number;
+  companyType?: string;
+  employeeRange?: string;
+
+  description: string;
+  products: string[];
+  services: string[];
+
+  sourceType:
+    | "official_website"
+    | "company_registry"
+    | "financial_report"
+    | "business_directory"
+    | "news";
+
+  updatedAt?: number;
+}
+```
+
+Search should support company name, industry, country, business model, product, service, company size and official registration information.
+
+---
+
+## 8. News and Current Events Search
+
+**Vertical ID:** `news`
+
+### Search categories
+
+- Global news.
+- Business news.
+- Financial news.
+- Technology news.
+- Science news.
+- Health news.
+- Political and government announcements.
+- Local news.
+- Education news.
+- Sports news.
+- Environmental news.
+- Industry announcements.
+- Company announcements.
+
+### Example sources
+
+- Reuters.
+- Associated Press.
+- BBC News.
+- NPR.
+- The Guardian.
+- Financial Times.
+- CNBC.
+- Bloomberg.
+- Al Jazeera.
+- Official government press releases.
+- Central bank announcements.
+- Company investor relations pages.
+
+### News document structure
+
+```typescript
+interface NewsDocument {
+  id: string;
+  headline: string;
+  summary?: string;
+  articleUrl: string;
+
+  publisher: string;
+  author?: string;
+
+  publishedAt?: number;
+  updatedAt?: number;
+
+  topics: string[];
+  entities: string[];
+
+  countries: string[];
+  eventId?: string;
+
+  originalReporting?: boolean;
+  syndicated?: boolean;
+
+  language: string;
+}
+```
+
+### News search algorithms
+
+- Publication freshness.
+- Event clustering.
+- Original reporting detection.
+- Source diversity.
+- Entity matching.
+- Topic relevance.
+- Article quality.
+- Duplicate and syndication detection.
+
+A breaking-news query should emphasize freshness. A historical-news query should not automatically favor the newest article.
+
+---
+
+## 9. Social Media and Community Search
+
+**Vertical ID:** `social`
+
+### Platforms
+
+- Reddit.
+- YouTube.
+- X.
+- Threads.
+- Bluesky.
+- Mastodon.
+- LinkedIn.
+- Pinterest.
+- Tumblr.
+- Public Facebook content where access is permitted.
+- Public Instagram content where access is permitted.
+- TikTok content through permitted integrations.
+- Hacker News.
+- Product Hunt.
+- Public developer forums.
+
+### Search categories
+
+- Public posts.
+- Discussions.
+- Comments.
+- Questions.
+- Answers.
+- Trends.
+- Tutorials.
+- Public videos.
+- Product discussions.
+- Community feedback.
+- Technical conversations.
+
+### Social search requirements
+
+- Preserve platform identity.
+- Preserve original author attribution.
+- Keep the original post URL.
+- Store publication time and retrieval time separately.
+- Record engagement only when actually supplied.
+- Reconstruct threads when supported.
+- Distinguish original posts from reposts.
+- Detect spam and coordinated duplication.
+- Respect deleted content and applicable retention rules.
+
+### Social ranking
+
+\[
+S=0.25R+0.20Q+0.15F+0.15D+0.10E+0.10A+0.05T
+\]
+
+Where:
+
+- \(R\) = relevance.
+- \(Q\) = discussion quality.
+- \(F\) = freshness.
+- \(D\) = source diversity.
+- \(E\) = engagement quality.
+- \(A\) = author or source credibility.
+- \(T\) = thread context.
+
+Engagement should not be treated as proof that a claim is true.
+
+---
+
+## 10. Science and Academic Research Search
+
+**Vertical ID:** `research`
+
+### Search categories
+
+- Scientific papers.
+- Academic journals.
+- Research projects.
+- Scientific discoveries.
+- Literature reviews.
+- Meta-analyses.
+- Research datasets.
+- Conference papers.
+- Preprints.
+- Theses and dissertations.
+- University research.
+- Scientific patents.
+
+### Example sources
+
+| Website | Main information |
+|---|---|
+| Google Scholar | Scholarly literature discovery |
+| Crossref | Scholarly metadata |
+| OpenAlex | Open scholarly information |
+| Semantic Scholar | Research discovery |
+| arXiv | Scientific preprints |
+| PubMed | Biomedical literature |
+| Europe PMC | Life-sciences literature |
+| DOAJ | Open-access journals |
+| CORE | Open-access research |
+| Zenodo | Research outputs and datasets |
+| SSRN | Social science research |
+| IEEE Xplore | Engineering and computing research |
+
+### Research ranking
+
+Prioritize:
+
+- Query relevance.
+- Research type.
+- Citation context.
+- Author and institution information.
+- Publication venue.
+- Publication and revision dates.
+- Full-text availability.
+- Methodological information.
+- Retraction and correction status.
+
+Citation count should be normalized by publication age and discipline where possible. It should not be used as a substitute for methodological quality.
+
+---
+
+## 11. Government, Law and Public Services Search
+
+**Vertical ID:** `government_legal`
+
+### Search categories
+
+- Laws and regulations.
+- Government departments.
+- Public services.
+- Tax regulations.
+- Court judgments.
+- Legal documents.
+- Public notices.
+- Immigration information.
+- Business registration.
+- Public procurement.
+- Elections and public records.
+- Government statistics.
+- Public policies.
+- Regulatory announcements.
+
+### Example sources
+
+- Official government portals.
+- National legislation databases.
+- Court websites.
+- Government gazettes.
+- OECD.
+- United Nations.
+- World Bank.
+- European Union legal resources.
+- Official tax authorities.
+- National statistics offices.
+
+### Search fields
+
+- Jurisdiction.
+- Country.
+- Region.
+- Document type.
+- Effective date.
+- Amendment date.
+- Issuing authority.
+- Legal status.
+- Case number.
+- Publication date.
+
+Legal search must distinguish current law from repealed law, proposed legislation, commentary and court interpretation. Display jurisdiction and effective dates prominently.
+
+---
+
+## 12. Jobs and Career Search
+
+**Vertical ID:** `jobs`
+
+### Search categories
+
+- Full-time jobs.
+- Part-time jobs.
+- Remote jobs.
+- Freelance work.
+- Internships.
+- Government jobs.
+- Technology jobs.
+- Finance jobs.
+- Healthcare jobs.
+- Education jobs.
+- Executive positions.
+- Career advice.
+- Salary information.
+- Professional certifications.
+
+### Example sources
+
+- LinkedIn Jobs.
+- Indeed.
+- Glassdoor.
+- Wellfound.
+- Remote OK.
+- We Work Remotely.
+- USAJOBS.
+- Public Service Commission portals.
+- Official company career pages.
+
+### Job record
+
+```typescript
+interface JobDocument {
+  id: string;
+  title: string;
+  company: string;
+
+  description: string;
+  location?: string;
+  country?: string;
+
+  employmentType?: string;
+  workMode?: "remote" | "hybrid" | "onsite";
+
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryCurrency?: string;
+
+  experienceLevel?: string;
+  skills: string[];
+
+  postedAt?: number;
+  closingAt?: number;
+
+  applicationUrl: string;
+}
+```
+
+### Job search filters
+
+- Job title.
+- Skills.
+- Salary.
+- Country.
+- City.
+- Remote or onsite.
+- Experience level.
+- Employment type.
+- Employer.
+- Posting date.
+- Application deadline.
+
+Remove expired jobs from active search while retaining historical records when appropriate.
+
+---
+
+## 13. Real Estate and Property Search
+
+**Vertical ID:** `real_estate`
+
+Search:
+
+- Houses.
+- Apartments.
+- Commercial property.
+- Land.
+- Rentals.
+- Property sales.
+- Property developers.
+- Real estate agents.
+- Mortgage information.
+- Property valuation.
+- Construction projects.
+
+Example sources:
+
+- Zillow.
+- Realtor.com.
+- Redfin.
+- Rightmove.
+- Zoopla.
+- Property portals in each target country.
+- Official land and property registries where public.
+
+Data fields:
+
+- Listing type.
+- Property type.
+- Price.
+- Currency.
+- Location.
+- Bedrooms.
+- Bathrooms.
+- Area.
+- Land size.
+- Listing status.
+- Agent.
+- Listing date.
+- Last verified date.
+
+Real estate search should support geographic distance, map boundaries, property features and price ranges. Distinguish advertised prices from verified transaction prices.
+
+---
+
+## 14. Travel, Hotels and Transportation Search
+
+**Vertical ID:** `travel`
+
+### Search categories
+
+- Flights.
+- Hotels.
+- Hostels.
+- Resorts.
+- Holiday rentals.
+- Tourist destinations.
+- Attractions.
+- Restaurants.
+- Car rentals.
+- Public transport.
+- Travel insurance.
+- Travel guides.
+- Visa information.
+- Travel restrictions.
+- Tour packages.
+
+### Example sources
+
+- Booking.com.
+- Expedia.
+- Agoda.
+- Airbnb.
+- Tripadvisor.
+- Skyscanner.
+- Google Maps.
+- Official airline websites.
+- Official tourism boards.
+- Government travel advisory websites.
+
+### Travel data model
+
+```typescript
+interface TravelDocument {
+  id: string;
+  title: string;
+
+  category:
+    | "hotel"
+    | "flight"
+    | "destination"
+    | "attraction"
+    | "transport"
+    | "rental";
+
+  location?: string;
+  country?: string;
+
+  latitude?: number;
+  longitude?: number;
+
+  price?: number;
+  currency?: string;
+
+  rating?: number;
+  reviewCount?: number;
+
+  checkIn?: string;
+  checkOut?: string;
+
+  provider: string;
+  url: string;
+  fetchedAt: number;
+}
+```
+
+Travel search must understand date ranges, origin and destination, occupancy, location, currency and availability. Real-time booking availability must come from a current authorized provider, not an old indexed webpage.
+
+---
+
+## 15. Local Business and Services Search
+
+**Vertical ID:** `local`
+
+Search:
+
+- Restaurants.
+- Hospitals.
+- Clinics.
+- Schools.
+- Universities.
+- Hotels.
+- Banks.
+- Shopping centers.
+- Repair services.
+- Electricians.
+- Plumbers.
+- Lawyers.
+- Accountants.
+- Gyms.
+- Salons.
+- Transport services.
+- Local government offices.
+
+Data fields:
+
+- Business name.
+- Category.
+- Address.
+- Coordinates.
+- Phone number.
+- Website.
+- Opening hours.
+- Service area.
+- Rating.
+- Review count.
+- Last verification date.
+
+Search should support nearby results, distance, category, opening hours, location and service availability.
+
+Only display current opening hours or availability when supported by recent reliable data.
+
+---
+
+## 16. Automotive and Vehicle Search
+
+**Vertical ID:** `automotive`
+
+Search:
+
+- Cars.
+- Motorcycles.
+- Electric vehicles.
+- Commercial vehicles.
+- Vehicle parts.
+- Tires.
+- Vehicle reviews.
+- Vehicle specifications.
+- Repair services.
+- Maintenance guides.
+- Used vehicles.
+- Vehicle recalls.
+- Automotive news.
+
+Example sources:
+
+- Manufacturer websites.
+- Edmunds.
+- Kelley Blue Book.
+- Car and Driver.
+- AutoTrader.
+- Cars.com.
+- NHTSA.
+- Government vehicle safety databases.
+
+Important filters:
+
+- Make.
+- Model.
+- Year.
+- Engine.
+- Fuel type.
+- Transmission.
+- Mileage.
+- Price.
+- Vehicle condition.
+- Body type.
+- Safety rating.
+
+Use exact model and variant matching. Do not combine specifications from different model years.
+
+---
+
+## 17. Food, Cooking and Nutrition Search
+
+**Vertical ID:** `food`
+
+Search:
+
+- Recipes.
+- Ingredients.
+- Cooking methods.
+- Restaurants.
+- Food products.
+- Nutrition information.
+- Meal planning.
+- Food safety.
+- Food allergies.
+- Dietary preferences.
+- Agricultural food information.
+
+Example sources:
+
+- USDA FoodData Central.
+- Food Standards Agency.
+- NHS nutrition resources.
+- Official food safety agencies.
+- Recipe publisher websites.
+- Public cooking communities.
+
+Useful fields:
+
+- Recipe title.
+- Ingredients.
+- Quantities.
+- Preparation time.
+- Cooking time.
+- Servings.
+- Cuisine.
+- Dietary tags.
+- Nutrition per serving.
+- Allergens.
+- Source and author.
+
+Do not infer allergen safety from incomplete ingredient information.
+
+---
+
+## 18. Entertainment, Movies, Music and Television
+
+**Vertical ID:** `entertainment`
+
+Search:
+
+- Movies.
+- Television series.
+- Actors.
+- Directors.
+- Music albums.
+- Artists.
+- Podcasts.
+- Streaming services.
+- Reviews.
+- Release dates.
+- Entertainment news.
+- Awards.
+- Public interviews.
+
+Example sources:
+
+- IMDb.
+- TMDB.
+- MusicBrainz.
+- Spotify metadata through authorized APIs.
+- Apple Music metadata through authorized services.
+- Official artist websites.
+- Film studio websites.
+- Podcast directories.
+
+Useful filters:
+
+- Genre.
+- Release year.
+- Artist.
+- Director.
+- Language.
+- Duration.
+- Platform.
+- Rating.
+- Country.
+
+Separate factual metadata, reviews, commentary and user-generated opinions.
+
+---
+
+## 19. Books, Literature and Publishing Search
+
+**Vertical ID:** `books`
+
+Search:
+
+- Books.
+- E-books.
+- Audiobooks.
+- Authors.
+- Publishers.
+- Academic textbooks.
+- Open-access books.
+- Book reviews.
+- Literary analysis.
+- Reading lists.
+- Public-domain works.
+
+Example sources:
+
+- Open Library.
+- Google Books.
+- Project Gutenberg.
+- Internet Archive, subject to its access conditions.
+- WorldCat.
+- Publisher websites.
+- Library catalogs.
+
+Fields:
+
+- Title.
+- Author.
+- ISBN.
+- Publisher.
+- Edition.
+- Publication date.
+- Language.
+- Format.
+- Availability.
+- Public-domain status.
+- Book category.
+
+Deduplicate different editions carefully. A paperback, revised edition and audiobook are related but not identical records.
+
+---
+
+## 20. Sports Search
+
+**Vertical ID:** `sports`
+
+Search:
+
+- Football.
+- Cricket.
+- Basketball.
+- Tennis.
+- Baseball.
+- Rugby.
+- Athletics.
+- Motorsports.
+- Tournaments.
+- Teams.
+- Players.
+- Fixtures.
+- Results.
+- Standings.
+- Statistics.
+- Sports news.
+
+Example sources:
+
+- Official league websites.
+- Official team websites.
+- ESPN.
+- FIFA.
+- ICC.
+- NBA.
+- ATP.
+- WTA.
+- Olympic resources.
+
+Sports data must use structured records for teams, players, matches, competitions and seasons. Live scores require a live data provider.
+
+---
+
+## 21. Gaming and Esports Search
+
+**Vertical ID:** `gaming`
+
+Search:
+
+- Video games.
+- PC games.
+- Console games.
+- Mobile games.
+- Game reviews.
+- Game updates.
+- Game guides.
+- Esports.
+- Gaming hardware.
+- Game development.
+- Modifications.
+- Game communities.
+
+Example sources:
+
+- Steam.
+- Epic Games Store.
+- PlayStation.
+- Xbox.
+- Nintendo.
+- IGDB.
+- PCGamingWiki.
+- Official game websites.
+- Esports league websites.
+
+Fields:
+
+- Game title.
+- Developer.
+- Publisher.
+- Platform.
+- Release date.
+- Genre.
+- System requirements.
+- Update version.
+- Multiplayer support.
+- Price.
+- Age rating.
+
+---
+
+## 22. Design, Graphics and Creative Resources
+
+**Vertical ID:** `design`
+
+Search:
+
+- Graphic design.
+- UI and UX.
+- Fonts.
+- Icons.
+- Templates.
+- Illustrations.
+- Photography.
+- 3D assets.
+- Video templates.
+- Presentation templates.
+- Design systems.
+- Creative tutorials.
+
+Example sources:
+
+- Figma Community.
+- Dribbble.
+- Behance.
+- Google Fonts.
+- Adobe resources.
+- Unsplash.
+- Pexels.
+- Wikimedia Commons.
+- Official design-system documentation.
+
+Store licensing, attribution requirements, file type, dimensions and creator information. Do not imply that an image is free for commercial use without checking its actual license.
+
+---
+
+## 23. Artificial Intelligence and Machine Learning Search
+
+**Vertical ID:** `ai_ml`
+
+Search:
+
+- AI models.
+- LLMs.
+- Machine learning.
+- AI APIs.
+- AI agents.
+- AI applications.
+- Model benchmarks.
+- Research papers.
+- Training datasets.
+- Inference tools.
+- Computer vision.
+- Natural language processing.
+- Speech recognition.
+- AI hardware.
+
+Example sources:
+
+- Hugging Face.
+- Papers with Code.
+- arXiv.
+- Google AI.
+- OpenAI documentation.
+- Microsoft Research.
+- Meta AI.
+- NVIDIA Developer.
+- PyTorch.
+- TensorFlow.
+
+Model records should include model name, publisher, architecture, task, license, supported languages, benchmark, context length when available, model version and update date.
+
+Do not confuse a model's benchmark score with a guarantee of real-world performance.
+
+---
+
+## 24. Cybersecurity and Privacy Search
+
+**Vertical ID:** `cybersecurity`
+
+Search:
+
+- Security advisories.
+- Vulnerabilities.
+- CVEs.
+- Patches.
+- Security tools.
+- Privacy regulations.
+- Security research.
+- Malware analysis.
+- Secure coding.
+- Incident reports.
+- Security documentation.
+
+Example sources:
+
+- NIST National Vulnerability Database.
+- CISA.
+- CERT/CC.
+- OWASP.
+- MITRE.
+- Vendor security advisories.
+- Official operating system security bulletins.
+
+Important fields:
+
+- CVE identifier.
+- CVSS score.
+- Affected product.
+- Affected versions.
+- Fixed versions.
+- Publication date.
+- Patch availability.
+- Advisory source.
+
+Prioritize authoritative advisories and clearly distinguish confirmed vulnerabilities from unverified claims.
+
+---
+
+## 25. Environment, Climate and Agriculture Search
+
+**Vertical ID:** `environment`
+
+Search:
+
+- Climate change.
+- Weather research.
+- Air quality.
+- Water quality.
+- Renewable energy.
+- Agriculture.
+- Crop information.
+- Soil science.
+- Biodiversity.
+- Environmental regulations.
+- Natural disasters.
+- Sustainability.
+- Carbon emissions.
+
+Example sources:
+
+- NASA.
+- NOAA.
+- UNEP.
+- IPCC.
+- FAO.
+- World Meteorological Organization.
+- National environment agencies.
+- Government agricultural departments.
+
+Search by geography, time period, measurement, crop, species, dataset and scientific topic. Environmental observations should preserve units, measurement location and collection time.
+
+---
+
+## 26. Technology, Electronics and Hardware Search
+
+**Vertical ID:** `technology`
+
+Search:
+
+- Computers.
+- CPUs.
+- GPUs.
+- Smartphones.
+- Servers.
+- Networking.
+- Semiconductors.
+- Storage.
+- Operating systems.
+- Cloud platforms.
+- IoT.
+- Electronics components.
+- Hardware specifications.
+- Product reviews.
+
+Example sources:
+
+- Manufacturer technical documentation.
+- Intel.
+- AMD.
+- NVIDIA.
+- Qualcomm.
+- ARM.
+- Apple.
+- Samsung.
+- Raspberry Pi.
+- Tom's Hardware.
+- AnandTech archives.
+
+Use exact model identifiers, generation, specifications and release dates. Do not mix benchmark results from different testing configurations.
+
+---
+
+## 27. Marketing, Advertising and Digital Growth Search
+
+**Vertical ID:** `marketing`
+
+Search:
+
+- SEO.
+- Content marketing.
+- Social media marketing.
+- Paid advertising.
+- Google Ads.
+- Meta Ads.
+- Affiliate marketing.
+- Email marketing.
+- Influencer marketing.
+- Conversion optimization.
+- Analytics.
+- YouTube growth.
+- E-commerce marketing.
+- Branding.
+
+Example sources:
+
+- Google Search Central.
+- Google Ads documentation.
+- Meta Business.
+- YouTube Creator Academy.
+- HubSpot.
+- Semrush.
+- Ahrefs.
+- Moz.
+- Official platform help centers.
+
+Rank official documentation highly for platform policies and feature instructions. Separate tutorials, case studies, opinions and current platform announcements.
+
+---
+
+## 28. Productivity, Software and SaaS Search
+
+**Vertical ID:** `software`
+
+Search:
+
+- Project management software.
+- Accounting software.
+- CRM.
+- ERP.
+- Note-taking applications.
+- Cloud storage.
+- Collaboration tools.
+- Automation platforms.
+- Developer tools.
+- Business software.
+- Subscription software.
+- Open-source alternatives.
+
+Example sources:
+
+- Official product websites.
+- G2.
+- Capterra.
+- Product Hunt.
+- GitHub.
+- Official app stores.
+- Vendor documentation.
+
+Useful fields:
+
+- Product name.
+- Vendor.
+- Category.
+- Pricing model.
+- Free plan.
+- Platform support.
+- Integrations.
+- Features.
+- Security information.
+- Latest release.
+- Documentation URL.
+
+Keep vendor claims separate from independent reviews.
+
+---
+
+## 29. Statistics, Public Data and Open Datasets
+
+**Vertical ID:** `datasets`
+
+Search:
+
+- Population.
+- Employment.
+- GDP.
+- Inflation.
+- Education statistics.
+- Health statistics.
+- Trade.
+- Government expenditure.
+- Company statistics.
+- Demographics.
+- Scientific datasets.
+- Geospatial data.
+- Public APIs.
+
+Example sources:
+
+- World Bank Data.
+- IMF Data.
+- OECD Data.
+- UN Data.
+- Our World in Data.
+- Eurostat.
+- FRED.
+- National statistics offices.
+- Data.gov.
+- Kaggle datasets.
+
+Dataset metadata should include:
+
+- Dataset title.
+- Publisher.
+- Description.
+- Geographic coverage.
+- Time coverage.
+- Variables.
+- Units.
+- Update frequency.
+- License.
+- Download format.
+- API endpoint.
+- Last updated date.
+
+Never merge two datasets with different definitions or units without explicitly transforming and documenting them.
+
+---
+
+## 30. Additional Topic Categories
+
+The same architecture should also support these categories:
+
+| Vertical ID | Topic | Search examples |
+|---|---|---|
+| `parenting` | Parenting and family | Child development, family resources, childcare |
+| `pets` | Animals and pets | Pet care, breeds, veterinary resources |
+| `fashion` | Fashion and clothing | Trends, apparel, brands, style guides |
+| `beauty` | Beauty and skincare | Ingredients, products, tutorials |
+| `construction` | Construction and engineering | Materials, standards, projects |
+| `architecture` | Architecture | Buildings, architects, design |
+| `manufacturing` | Manufacturing | Suppliers, machinery, processes |
+| `logistics` | Logistics and shipping | Freight, warehouses, supply chains |
+| `energy` | Energy | Solar, wind, oil, gas, electricity |
+| `insurance` | Insurance | Policy types, providers, regulations |
+| `immigration` | Immigration | Visa rules, official procedures |
+| `nonprofit` | Nonprofit organizations | Charities, grants, impact reports |
+| `history` | History and culture | Historical records, museums, archives |
+| `language` | Language learning | Dictionaries, grammar, translation |
+| `events` | Events and conferences | Dates, venues, registration |
+| `aviation` | Aviation | Aircraft, airlines, safety, airports |
+| `marine` | Marine and ocean | Ocean science, shipping, marine life |
+| `religion_culture` | Religion and culture | Public texts, history, cultural resources |
+| `legal_services` | Legal services | Lawyers, firms, public legal information |
+| `home_diy` | Home improvement | Repairs, tools, renovation |
+| `telecommunications` | Telecommunications | Networks, mobile operators, connectivity |
+| `government_procurement` | Public procurement | Tenders, contracts, awards |
+
+The platform should allow new verticals to be added through configuration and registered data models rather than requiring a complete rewrite of the search engine.
+
+---
+
+# PART B — UNIVERSAL TOPIC SEARCH ENGINE
+
+## 31. Vertical Registry
+
+Create a central registry that describes each topic and the indexes, filters and ranking configuration it uses.
+
+```typescript
+export type VerticalId =
+  | "health"
+  | "ecommerce"
+  | "education"
+  | "coding"
+  | "finance"
+  | "business"
+  | "news"
+  | "social"
+  | "research"
+  | "government_legal"
+  | "jobs"
+  | "real_estate"
+  | "travel"
+  | "local"
+  | "automotive"
+  | "food"
+  | "entertainment"
+  | "books"
+  | "sports"
+  | "gaming"
+  | "design"
+  | "ai_ml"
+  | "cybersecurity"
+  | "environment"
+  | "technology"
+  | "marketing"
+  | "software"
+  | "datasets"
+  | "parenting"
+  | "pets"
+  | "fashion"
+  | "beauty"
+  | "construction"
+  | "architecture"
+  | "manufacturing"
+  | "logistics"
+  | "energy"
+  | "insurance"
+  | "immigration"
+  | "nonprofit"
+  | "history"
+  | "language"
+  | "events"
+  | "aviation"
+  | "marine"
+  | "religion_culture"
+  | "legal_services"
+  | "home_diy"
+  | "telecommunications"
+  | "government_procurement";
+
+export interface VerticalConfig {
+  id: VerticalId;
+  name: string;
+
+  collections: string[];
+  contentTypes: string[];
+
+  searchableFields: string[];
+  filterableFields: string[];
+
+  rankingProfile: string;
+  freshnessProfile: string;
+
+  enabled: boolean;
+}
+```
+
+Example configuration:
+
+```typescript
+export const verticalRegistry: Record<
+  VerticalId,
+  VerticalConfig
+> = {
+  health: {
+    id: "health",
+    name: "Health and Medical",
+    collections: [
+      "health_documents",
+      "clinical_studies",
+      "medical_guidelines"
+    ],
+    contentTypes: [
+      "research_article",
+      "clinical_study",
+      "medical_guideline",
+      "patient_information"
+    ],
+    searchableFields: [
+      "title",
+      "content",
+      "conditions",
+      "symptoms",
+      "treatments",
+      "medicineNames"
+    ],
+    filterableFields: [
+      "studyType",
+      "institution",
+      "publishedAt",
+      "language"
+    ],
+    rankingProfile: "health_v1",
+    freshnessProfile: "medical_guideline",
+    enabled: true
+  },
+
+  ecommerce: {
+    id: "ecommerce",
+    name: "E-commerce",
+    collections: [
+      "products",
+      "merchants",
+      "product_offers"
+    ],
+    contentTypes: [
+      "product",
+      "product_review",
+      "merchant"
+    ],
+    searchableFields: [
+      "title",
+      "description",
+      "brand",
+      "category",
+      "model"
+    ],
+    filterableFields: [
+      "price",
+      "currency",
+      "brand",
+      "availability",
+      "merchant"
+    ],
+    rankingProfile: "ecommerce_v1",
+    freshnessProfile: "product_offer",
+    enabled: true
+  },
+
+  education: {
+    id: "education",
+    name: "Education",
+    collections: [
+      "courses",
+      "lessons",
+      "textbooks",
+      "institutions"
+    ],
+    contentTypes: [
+      "course",
+      "lesson",
+      "textbook",
+      "lecture",
+      "scholarship"
+    ],
+    searchableFields: [
+      "title",
+      "description",
+      "subject",
+      "topics",
+      "instructor"
+    ],
+    filterableFields: [
+      "educationLevel",
+      "provider",
+      "language",
+      "isFree"
+    ],
+    rankingProfile: "education_v1",
+    freshnessProfile: "education",
+    enabled: true
+  },
+
+  coding: {
+    id: "coding",
+    name: "Programming and Development",
+    collections: [
+      "code_documents",
+      "repositories",
+      "packages",
+      "api_documentation"
+    ],
+    contentTypes: [
+      "documentation",
+      "repository",
+      "code_example",
+      "question",
+      "package"
+    ],
+    searchableFields: [
+      "title",
+      "content",
+      "code",
+      "language",
+      "framework",
+      "apiName"
+    ],
+    filterableFields: [
+      "language",
+      "framework",
+      "version",
+      "license",
+      "contentType"
+    ],
+    rankingProfile: "coding_v1",
+    freshnessProfile: "technical_documentation",
+    enabled: true
+  },
+
+  // Register the remaining verticals using the same structure.
+  // Keep the registry configuration in a database or versioned config
+  // file so that changes do not require changing search logic.
+};
+```
+
+The registry should be the single source of configuration for the vertical search system.
+
+---
+
+## 32. Intelligent Topic Detection
+
+The search engine should predict which topic or combination of topics is relevant to the query.
+
+Examples:
+
+| User query | Primary vertical | Secondary vertical |
+|---|---|---|
+| Best laptop under $1,000 | ecommerce | technology |
+| Symptoms of vitamin deficiency | health | research |
+| Learn Python for beginners | education | coding |
+| Kotlin API documentation | coding | education |
+| Tesla quarterly revenue | finance | business |
+| Latest AI research papers | research | ai_ml |
+| Remote software developer jobs | jobs | coding |
+| Hotels in Kathmandu | travel | local |
+| Bitcoin market news | finance | news |
+| Best CRM software | software | business |
+| Latest cybersecurity vulnerabilities | cybersecurity | technology |
+| Climate change research | environment | research |
+
+### Topic classification implementation
+
+```typescript
+interface TopicPrediction {
+  vertical: VerticalId;
+  confidence: number;
+}
+
+const topicKeywords: Record<VerticalId, string[]> = {
+  health: [
+    "disease", "symptom", "medicine", "doctor",
+    "hospital", "treatment", "clinical"
+  ],
+
+  ecommerce: [
+    "buy", "price", "product", "shop", "laptop",
+    "phone", "discount", "compare"
+  ],
+
+  education: [
+    "course", "learn", "lesson", "university",
+    "scholarship", "tutorial", "study"
+  ],
+
+  coding: [
+    "code", "programming", "api", "function",
+    "kotlin", "python", "javascript", "debug"
+  ],
+
+  finance: [
+    "stock", "dividend", "investment", "crypto",
+    "market", "revenue", "financial"
+  ],
+
+  business: [
+    "company", "startup", "business model",
+    "industry", "entrepreneurship"
+  ],
+
+  news: [
+    "latest", "breaking", "headline",
+    "announcement", "news"
+  ],
+
+  research: [
+    "paper", "journal", "study", "research",
+    "citation", "academic"
+  ],
+
+  jobs: [
+    "job", "career", "salary", "vacancy",
+    "remote job", "internship"
+  ],
+
+  travel: [
+    "hotel", "flight", "destination",
+    "tourism", "holiday", "travel"
+  ],
+
+  social: [
+    "reddit", "social post", "discussion",
+    "thread", "community"
+  ],
+
+  // Add the remaining verticals and their terms.
+} as Record<VerticalId, string[]>;
+
+export function detectTopics(
+  query: string
+): TopicPrediction[] {
+  const normalized = query
+    .normalize("NFKC")
+    .toLowerCase()
+    .trim();
+
+  const predictions: TopicPrediction[] = [];
+
+  for (const [vertical, keywords] of Object.entries(
+    topicKeywords
+  ) as Array<[VerticalId, string[]]>) {
+    let score = 0;
+
+    for (const keyword of keywords) {
+      const escaped = keyword.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+
+      const pattern = new RegExp(
+        `(^|\\W)${escaped}(?=\\W|$)`,
+        "i"
+      );
+
+      if (pattern.test(normalized)) {
+        score += keyword.includes(" ")
+          ? 2
+          : 1;
+      }
+    }
+
+    if (score > 0) {
+      predictions.push({
+        vertical,
+        confidence: score
+      });
+    }
+  }
+
+  const total = predictions.reduce(
+    (sum, item) => sum + item.confidence,
+    0
+  );
+
+  return predictions
+    .map(item => ({
+      ...item,
+      confidence: item.confidence / total
+    }))
+    .sort(
+      (a, b) => b.confidence - a.confidence
+    );
+}
+```
+
+This is a baseline classifier. It must be improved with a trained multi-label classifier or an LLM-assisted query understanding service. It should also support multilingual synonyms, misspellings, entity recognition and phrases that have multiple meanings.
+
+Do not force every query into one category. For example, "best AI coding course" can legitimately use ecommerce only if the user wants to buy a course, education for course discovery, and coding plus AI for subject relevance.
+
+---
+
+## 33. Multi-Vertical Query Routing
+
+The query router decides which vertical indexes should participate in a search.
+
+```typescript
+export interface RoutedQuery {
+  query: string;
+  primaryVertical: VerticalId | "general";
+  secondaryVerticals: VerticalId[];
+  confidence: number;
+}
+
+export function routeQuery(
+  query: string
+): RoutedQuery {
+  const predictions = detectTopics(query);
+
+  if (predictions.length === 0) {
+    return {
+      query,
+      primaryVertical: "general",
+      secondaryVerticals: [],
+      confidence: 0
+    };
+  }
+
+  const primary = predictions[0]!;
+
+  const secondary = predictions
+    .slice(1, 4)
+    .filter(item => item.confidence >= 0.15)
+    .map(item => item.vertical);
+
+  return {
+    query,
+    primaryVertical: primary.vertical,
+    secondaryVerticals: secondary,
+    confidence: primary.confidence
+  };
+}
+```
+
+Production requirements:
+
+- Always retain a general web retrieval path.
+- Use the primary vertical for specialist retrieval.
+- Search relevant secondary verticals when confidence supports them.
+- Do not search all verticals for every query.
+- Allow users to select a vertical manually.
+- Support an `all topics` search mode.
+- Permit multiple verticals for cross-topic questions.
+- Use confidence thresholds that are calibrated on real search data.
+
+---
+
+## 34. Vertical-Specific Search Interfaces
+
+The user should be able to select a search category without changing the main search engine.
+
+Suggested navigation:
+
+```text
+PIVA SEARCH
+│
+├── All
+├── Health
+├── Shopping
+├── Education
+├── Coding
+├── Finance
+├── Business
+├── News
+├── Social
+├── Research
+├── Jobs
+├── Travel
+├── Local
+├── Real Estate
+├── Technology
+├── AI
+├── Science
+├── Legal
+├── Government
+├── Automotive
+├── Food
+├── Entertainment
+├── Sports
+├── Gaming
+├── Books
+├── Design
+├── Marketing
+├── Software
+├── Cybersecurity
+├── Environment
+└── More Topics
+```
+
+A user can choose a vertical first and then enter a query. The search engine should also infer the topic automatically when the user searches from the universal search bar.
+
+---
+
+# PART C — SEARCH INDEXES AND DATA STRUCTURES
+
+## 35. Separate Search Collections
+
+Do not place every type of data into one giant unstructured collection.
+
+Use specialized collections or indexes.
+
+```text
+piva_search_database/
+│
+├── web_pages/
+├── health_documents/
+├── clinical_studies/
+├── products/
+├── product_offers/
+├── merchants/
+├── education_courses/
+├── education_resources/
+├── code_documents/
+├── code_repositories/
+├── software_packages/
+├── api_documentation/
+├── finance_documents/
+├── financial_instruments/
+├── company_profiles/
+├── news_articles/
+├── social_posts/
+├── social_threads/
+├── research_papers/
+├── research_datasets/
+├── legal_documents/
+├── government_records/
+├── job_listings/
+├── property_listings/
+├── travel_records/
+├── local_businesses/
+├── vehicle_records/
+├── food_recipes/
+├── books/
+├── entertainment_records/
+├── sports_records/
+├── gaming_records/
+├── ai_models/
+├── security_advisories/
+├── environmental_datasets/
+├── software_products/
+└── source_registry/
+```
+
+Each index should contain fields appropriate to its content type.
+
+Use shared infrastructure for:
+
+- URL discovery.
+- Canonicalization.
+- Text extraction.
+- Language detection.
+- Embedding generation.
+- Deduplication.
+- Security checks.
+- Observability.
+
+Use vertical-specific processing for:
+
+- Structured extraction.
+- Validation.
+- Search facets.
+- Ranking.
+- Freshness rules.
+- Result rendering.
+
+## 36. Universal Document Record
+
+Every vertical-specific record should retain a shared base document.
+
+```typescript
+interface BaseSearchDocument {
+  id: string;
+  vertical: VerticalId;
+
+  title: string;
+  description?: string;
+  content?: string;
+
+  canonicalUrl: string;
+  sourceDomain: string;
+
+  contentType: string;
+
+  language: string;
+  country?: string;
+
+  author?: string;
+  publisher?: string;
+
+  publishedAt?: number;
+  updatedAt?: number;
+  fetchedAt: number;
+
+  contentHash: string;
+  duplicateGroupId?: string;
+
+  sourceType:
+    | "official"
+    | "publisher"
+    | "academic"
+    | "community"
+    | "marketplace"
+    | "government"
+    | "other";
+
+  sourceTrustScore?: number;
+  contentQualityScore?: number;
+  spamRiskScore?: number;
+
+  embeddingModel?: string;
+  embedding?: number[];
+
+  metadata: Record<string, unknown>;
+}
+```
+
+Use specific schemas for the vertical-specific fields. Avoid storing every important property inside an unvalidated `metadata` object.
+
+---
+
+# PART D — UNIVERSAL SEARCH ALGORITHM
+
+## 37. Complete Search Processing Pipeline
+
+```text
+                    USER QUERY
+                         |
+                         v
+                  INPUT VALIDATION
+                         |
+                         v
+                  QUERY NORMALIZATION
+                         |
+                         v
+                  LANGUAGE DETECTION
+                         |
+                         v
+                 ENTITY RECOGNITION
+                         |
+                         v
+                SEARCH INTENT DETECTION
+                         |
+                         v
+                TOPIC CLASSIFICATION
+                         |
+                         v
+                  QUERY ROUTER
+                         |
+             +-----------+-----------+
+             |           |           |
+             v           v           v
+          GENERAL     PRIMARY     SECONDARY
+           INDEX      VERTICAL     VERTICALS
+             |           |           |
+             +-----------+-----------+
+                         |
+                         v
+                PARALLEL RETRIEVAL
+                         |
+                         v
+                CANDIDATE MERGING
+                         |
+                         v
+                 DEDUPLICATION
+                         |
+                         v
+              RECIPROCAL RANK FUSION
+                         |
+                         v
+              CROSS-ENCODER RERANKING
+                         |
+                         v
+               VERTICAL RANKING RULES
+                         |
+                         v
+                 TRUST AND QUALITY
+                         |
+                         v
+                 FRESHNESS SCORING
+                         |
+                         v
+                 RESULT DIVERSITY
+                         |
+                         v
+                FILTER AND VALIDATE
+                         |
+                         v
+                 RESULT PRESENTATION
+```
+
+## 38. Universal Retrieval Interface
+
+```typescript
+export interface VerticalSearchProvider {
+  vertical: VerticalId;
+
+  search(input: {
+    query: string;
+    limit: number;
+    filters: Record<string, unknown>;
+    language?: string;
+  }): Promise<SearchCandidate[]>;
+}
+
+export interface SearchCandidate {
+  id: string;
+  vertical: VerticalId;
+
+  title: string;
+  url: string;
+
+  relevanceScore: number;
+  semanticScore?: number;
+
+  publishedAt?: number;
+  sourceTrustScore?: number;
+
+  metadata: Record<string, unknown>;
+}
+```
+
+The retrieval layer should support different search engines behind this interface.
+
+For example:
+
+- Typesense for text retrieval.
+- A vector database for semantic retrieval.
+- Firestore for durable structured records.
+- Authorized external APIs for live or specialized information.
+- Dedicated indexes for products, jobs, travel and other structured records.
+
+## 39. Multi-Vertical Retrieval Implementation
+
+```typescript
+export async function searchAcrossVerticals(
+  query: string,
+  providers: VerticalSearchProvider[],
+  limit = 100
+): Promise<SearchCandidate[]> {
+  const route = routeQuery(query);
+
+  const allowed = new Set<VerticalId>([
+    ...route.secondaryVerticals
+  ]);
+
+  if (route.primaryVertical !== "general") {
+    allowed.add(route.primaryVertical);
+  }
+
+  const selectedProviders = providers.filter(
+    provider =>
+      route.primaryVertical === "general" ||
+      allowed.has(provider.vertical)
+  );
+
+  const tasks = selectedProviders.map(
+    provider =>
+      provider.search({
+        query,
+        limit,
+        filters: {}
+      })
+  );
+
+  const responses = await Promise.allSettled(tasks);
+
+  const merged: SearchCandidate[] = [];
+
+  for (const response of responses) {
+    if (response.status === "fulfilled") {
+      merged.push(...response.value);
+    }
+  }
+
+  return merged;
+}
+```
+
+This is a simplified routing example. A production implementation must include general-web retrieval, provider-specific timeouts, cancellation, per-vertical result limits, filters, permissions and error telemetry.
+
+## 40. Ranking Configuration by Topic
+
+Create versioned ranking profiles instead of hardcoding one formula for every topic.
+
+Example:
+
+```typescript
+interface RankingProfile {
+  id: string;
+  version: number;
+
+  weights: Record<string, number>;
+
+  freshnessHalfLifeHours: number;
+
+  maxResultsPerDomain: number;
+}
+
+export const rankingProfiles: Record<
+  string,
+  RankingProfile
+> = {
+  general_v1: {
+    id: "general",
+    version: 1,
+    weights: {
+      relevance: 0.28,
+      semantic: 0.16,
+      quality: 0.14,
+      authority: 0.12,
+      freshness: 0.10,
+      entityMatch: 0.08,
+      originality: 0.07,
+      diversity: 0.05
+    },
+    freshnessHalfLifeHours: 720,
+    maxResultsPerDomain: 2
+  },
+
+  health_v1: {
+    id: "health",
+    version: 1,
+    weights: {
+      relevance: 0.25,
+      evidenceQuality: 0.25,
+      sourceAuthority: 0.18,
+      clinicalMatch: 0.12,
+      freshness: 0.10,
+      completeness: 0.10
+    },
+    freshnessHalfLifeHours: 8760,
+    maxResultsPerDomain: 2
+  },
+
+  ecommerce_v1: {
+    id: "ecommerce",
+    version: 1,
+    weights: {
+      relevance: 0.25,
+      specificationMatch: 0.20,
+      merchantTrust: 0.14,
+      offerFreshness: 0.14,
+      availability: 0.10,
+      reviewQuality: 0.10,
+      completeness: 0.07
+    },
+    freshnessHalfLifeHours: 24,
+    maxResultsPerDomain: 3
+  },
+
+  education_v1: {
+    id: "education",
+    version: 1,
+    weights: {
+      relevance: 0.25,
+      curriculumMatch: 0.20,
+      educationalQuality: 0.17,
+      providerAuthority: 0.13,
+      levelMatch: 0.10,
+      freshness: 0.08,
+      completeness: 0.07
+    },
+    freshnessHalfLifeHours: 8760,
+    maxResultsPerDomain: 3
+  },
+
+  coding_v1: {
+    id: "coding",
+    version: 1,
+    weights: {
+      relevance: 0.25,
+      exactSymbolMatch: 0.18,
+      versionCompatibility: 0.16,
+      documentationQuality: 0.15,
+      technicalAuthority: 0.10,
+      freshness: 0.10,
+      completeness: 0.06
+    },
+    freshnessHalfLifeHours: 2160,
+    maxResultsPerDomain: 3
+  }
+};
+```
+
+The numbers are initial experimental settings. They must be calibrated separately using real queries and human-rated relevance datasets. The remaining verticals should receive their own profiles before production launch.
+
+## 41. Universal Ranking Function
+
+```typescript
+export function weightedRank(
+  features: Record<string, number>,
+  weights: Record<string, number>
+): number {
+  let score = 0;
+  let totalWeight = 0;
+
+  for (const [feature, weight] of Object.entries(weights)) {
+    const value = features[feature];
+
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value)
+    ) {
+      continue;
+    }
+
+    const normalized = Math.max(
+      0,
+      Math.min(1, value)
+    );
+
+    score += normalized * weight;
+    totalWeight += weight;
+  }
+
+  return totalWeight > 0
+    ? score / totalWeight
+    : 0;
+}
+```
+
+Missing features must be handled consistently. The function above renormalizes the available feature weights. For sensitive verticals, use explicit missing-data policies rather than silently treating missing evidence as a good score.
+
+---
+
+# PART E — WEBSITE DISCOVERY AND CRAWLER MANAGEMENT
+
+## 42. Source Registry
+
+Piva should maintain a database of websites and APIs that can provide information for each vertical.
+
+```typescript
+interface SourceRegistryEntry {
+  id: string;
+
+  domain: string;
+  name: string;
+
+  verticals: VerticalId[];
+
+  accessMethod:
+    | "official_api"
+    | "rss"
+    | "sitemap"
+    | "public_webpage"
+    | "licensed_feed"
+    | "manual_import";
+
+  permissionStatus:
+    | "approved"
+    | "restricted"
+    | "review_required"
+    | "disabled";
+
+  reliabilityScore: number;
+
+  supportedLanguages: string[];
+
+  crawlFrequencyMinutes?: number;
+
+  rateLimitPerMinute?: number;
+
+  lastSuccessfulFetch?: number;
+  lastFailure?: number;
+
+  enabled: boolean;
+}
+```
+
+Example:
+
+```json
+{
+  "id": "pubmed",
+  "domain": "pubmed.ncbi.nlm.nih.gov",
+  "name": "PubMed",
+  "verticals": ["health", "research"],
+  "accessMethod": "official_api",
+  "permissionStatus": "approved",
+  "reliabilityScore": 0.98,
+  "supportedLanguages": ["en"],
+  "crawlFrequencyMinutes": 60,
+  "enabled": true
+}
+```
+
+The reliability score should be based on observed data quality, source ownership, error rates and verification. It should not be an arbitrary permanent ranking for a domain.
+
+## 43. Automatic Website Discovery
+
+Piva should find new candidate sources through:
+
+1. Existing indexed pages.
+2. Relevant outgoing links.
+3. Public sitemaps.
+4. RSS and Atom feeds.
+5. Official API directories.
+6. Academic and government directories.
+7. Public organization directories.
+8. User-submitted website suggestions.
+9. Search provider results.
+10. Topic-specific source discovery.
+
+A discovered domain should not immediately enter unrestricted crawling.
+
+Use the following process:
+
+```text
+DISCOVER DOMAIN
+      |
+      v
+NORMALIZE DOMAIN
+      |
+      v
+CHECK DNS AND SECURITY
+      |
+      v
+IDENTIFY SITE TYPE
+      |
+      v
+CLASSIFY TOPICS
+      |
+      v
+CHECK ACCESS RULES
+      |
+      v
+CHECK ROBOTS POLICY
+      |
+      v
+VALIDATE SOURCE QUALITY
+      |
+      v
+REGISTER SOURCE
+      |
+      v
+SCHEDULE CONTROLLED CRAWLING
+      |
+      v
+MONITOR QUALITY AND FAILURES
+```
+
+## 44. Focused Crawling by Topic
+
+A health crawler should prioritize medical and public-health content. A coding crawler should prioritize documentation, repositories, package records and developer discussions.
+
+Use a topic relevance score to prioritize URLs:
+
+\[
+Priority(u)=
+0.35T+
+0.20A+
+0.15F+
+0.15Q+
+0.15N
+\]
+
+Where:
+
+- \(T\) = topic relevance.
+- \(A\) = source authority.
+- \(F\) = expected freshness.
+- \(Q\) = content quality.
+- \(N\) = novelty.
+
+This is a scheduling heuristic, not the final search ranking formula.
+
+Example:
+
+```typescript
+interface URLDiscoveryCandidate {
+  url: string;
+  vertical: VerticalId;
+
+  topicRelevance: number;
+  sourceAuthority: number;
+  expectedFreshness: number;
+  expectedQuality: number;
+  novelty: number;
+}
+
+export function calculateURLPriority(
+  item: URLDiscoveryCandidate
+): number {
+  return (
+    0.35 * item.topicRelevance +
+    0.20 * item.sourceAuthority +
+    0.15 * item.expectedFreshness +
+    0.15 * item.expectedQuality +
+    0.15 * item.novelty
+  );
+}
+```
+
+Do not use the final ranking score as a substitute for crawl permission or safety checks.
+
+---
+
+# PART F — RESULT PRESENTATION
+
+## 45. Universal Results Interface
+
+Every search result should provide:
+
+- Title.
+- Short description.
+- Website or publisher.
+- Original URL.
+- Content type.
+- Publication date, when available.
+- Last updated date, when available.
+- Topic category.
+- Relevant structured metadata.
+- Source attribution.
+
+## 46. Different Result Cards for Different Verticals
+
+### Health result
+
+Show:
+
+- Study or article title.
+- Medical institution or publisher.
+- Study type.
+- Publication date.
+- Relevant condition or treatment.
+- Evidence and source information.
+
+### Product result
+
+Show:
+
+- Product image.
+- Product name.
+- Brand.
+- Merchant.
+- Price and currency.
+- Product variant.
+- Availability.
+- Rating and review count, when available.
+- Product page.
+
+### Education result
+
+Show:
+
+- Course or lesson title.
+- Provider.
+- Instructor.
+- Level.
+- Duration.
+- Free or paid status.
+- Certificate information.
+
+### Coding result
+
+Show:
+
+- Documentation title.
+- Programming language.
+- Framework.
+- Version.
+- Code example.
+- Repository or official documentation.
+- Last updated date.
+
+### Finance result
+
+Show:
+
+- Company or instrument.
+- Ticker.
+- Exchange.
+- Data or publication timestamp.
+- Source.
+- Financial metric or document type.
+
+### News result
+
+Show:
+
+- Headline.
+- Publisher.
+- Publication date.
+- Event grouping.
+- Original reporting or syndicated status when known.
+
+### Jobs result
+
+Show:
+
+- Job title.
+- Company.
+- Location.
+- Work mode.
+- Salary and currency, when supplied.
+- Posting date.
+- Application URL.
+
+### Travel result
+
+Show:
+
+- Hotel or destination.
+- Location.
+- Dates.
+- Price and currency, if current.
+- Provider.
+- Availability timestamp.
+
+---
+
+# PART G — USER SEARCH EXPERIENCE
+
+## 47. Search Modes
+
+Piva should offer the following modes:
+
+| Mode | Purpose |
+|---|---|
+| All | General web and relevant specialist results |
+| Topic | Search one selected vertical |
+| Websites | Find websites and official resources |
+| Products | Compare products and merchants |
+| Research | Find papers, studies and datasets |
+| Discussions | Find public community discussions |
+| News | Find current and historical news |
+| Documents | Find PDFs, reports and publications |
+| Videos | Find videos and transcripts |
+| Code | Find code, APIs and documentation |
+| Local | Find nearby services and businesses |
+
+## 48. Advanced Search Filters
+
+Universal filters:
+
+- Date range.
+- Language.
+- Country.
+- Domain.
+- Content type.
+- Source type.
+- Exact phrase.
+- Excluded terms.
+- File format.
+- Publication date.
+- Updated date.
+
+Vertical-specific filters:
+
+- Health: study type, institution, condition.
+- E-commerce: price, brand, merchant, availability.
+- Education: level, provider, duration, certificate.
+- Coding: language, framework, version, repository.
+- Finance: ticker, exchange, period, instrument.
+- Jobs: salary, location, work mode, experience.
+- Travel: destination, dates, occupancy, price.
+- Legal: jurisdiction, document type, effective date.
+
+## 49. Search Operators
+
+Support operators such as:
+
+```text
+"exact phrase"
+site:example.com
+-filetype:pdf
+filetype:pdf
+before:2026-01-01
+after:2025-01-01
+language:en
+country:NP
+type:research
+topic:health
+```
+
+Vertical-specific examples:
+
+```text
+topic:health "diabetes treatment"
+topic:coding language:kotlin
+topic:education level:beginner
+topic:ecommerce brand:apple
+topic:finance ticker:AAPL
+topic:jobs remote:true
+topic:research author:"John Smith"
+```
+
+Parse operators into structured filters. Do not treat them as ordinary keywords.
+
+---
+
+# PART H — QUALITY, EVALUATION AND PERFORMANCE
+
+## 50. Search Quality Measurement
+
+Build a test dataset with representative queries for every vertical.
+
+Examples:
+
+| Vertical | Example evaluation query |
+|---|---|
+| Health | Official guidance about seasonal influenza |
+| E-commerce | Compare two laptop models |
+| Education | Free beginner Python course |
+| Coding | Kotlin coroutine exception handling |
+| Finance | Latest annual report for a public company |
+| Business | Company profile for a manufacturer |
+| News | Latest central bank announcement |
+| Social | Public discussions about electric vehicles |
+| Research | Recent papers about large language models |
+| Jobs | Remote Android developer positions |
+| Travel | Hotels in Kathmandu |
+| Legal | Current business registration requirements |
+
+Measure:
+
+- NDCG@10.
+- Precision@10.
+- Recall@100.
+- Mean Reciprocal Rank.
+- Duplicate rate.
+- Freshness accuracy.
+- Source diversity.
+- Filter accuracy.
+- Query routing accuracy.
+- Zero-result rate.
+- Search latency.
+
+## 51. Topic-Specific Quality Rules
+
+| Topic | Main quality checks |
+|---|---|
+| Health | Evidence, institution, medical accuracy |
+| E-commerce | Correct product, variant, price and merchant |
+| Education | Curriculum, provider, level and resource quality |
+| Coding | Version compatibility, correctness and documentation |
+| Finance | Data timestamp, source and reporting period |
+| News | Freshness, original reporting and corroboration |
+| Research | Publication details, methods and corrections |
+| Jobs | Expiration, employer and application link |
+| Travel | Dates, availability and location |
+| Legal | Jurisdiction, effective date and document status |
+| Security | Advisory source, affected version and patch status |
+| Datasets | Units, definitions, time coverage and license |
+
+## 52. Search Safety and Source Governance
+
+Piva must:
+
+- Respect website terms and access permissions.
+- Follow applicable robots.txt and crawling policies.
+- Use official APIs and licensed feeds where appropriate.
+- Avoid bypassing logins, CAPTCHAs, paywalls or access controls.
+- Avoid collecting private or restricted personal information.
+- Honor deletion and correction requests where applicable.
+- Preserve source attribution.
+- Validate downloaded documents.
+- Protect against SSRF and malicious redirects.
+- Treat external content as untrusted input.
+- Keep health, financial and legal information clearly attributed.
+- Distinguish advertisements and sponsored placements from organic search results.
+
+## 53. Implementation Phases
+
+### Phase 1 — Universal Foundation
+
+- Universal crawler.
+- Source registry.
+- URL normalization.
+- Content extraction.
+- Common document schema.
+- General keyword search.
+- Basic semantic search.
+- Topic classification.
+- Search API.
+
+### Phase 2 — First Four Specialist Verticals
+
+Implement:
+
+1. Health.
+2. E-commerce.
+3. Education.
+4. Coding.
+
+For each vertical, build:
+
+- Data schema.
+- Source connectors.
+- Extraction rules.
+- Search index.
+- Filters.
+- Ranking profile.
+- Result cards.
+- Test dataset.
+
+### Phase 3 — High-Value Expansion
+
+Add:
+
+- Finance.
+- Business.
+- News.
+- Social.
+- Research.
+- Jobs.
+- Technology.
+- AI and machine learning.
+
+### Phase 4 — Wider Topic Coverage
+
+Add:
+
+- Travel.
+- Local.
+- Real estate.
+- Automotive.
+- Food.
+- Entertainment.
+- Sports.
+- Gaming.
+- Books.
+- Design.
+- Cybersecurity.
+- Environment.
+- Government and legal.
+- Datasets.
+- Additional industry-specific verticals.
+
+### Phase 5 — Advanced Intelligence
+
+- Learning-to-rank.
+- Cross-encoder reranking.
+- Multilingual search.
+- Image search.
+- Video transcript search.
+- Code search.
+- Trend discovery.
+- Source quality monitoring.
+- Search personalization with privacy controls.
+- Automatic source discovery.
+- Search result explanations.
+
+## 54. Final System Objective
+
+Piva Search should not be a search engine that merely places a category label on ordinary webpages.
+
+It should understand the underlying object being searched.
+
+A medical study should be indexed as a medical study. A product should be indexed as a product. A course should be indexed as a course. A programming repository should be indexed as a repository. A job should be indexed as a job listing.
+
+The universal engine should connect these specialist indexes and select the correct ones for each query.
+
+**The long-term objective is one search platform, many specialist search engines, one shared discovery infrastructure, and a unified search experience across the internet.**

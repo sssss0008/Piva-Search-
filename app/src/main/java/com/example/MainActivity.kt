@@ -20,12 +20,25 @@ import com.example.ui.PivaGoogleAuthScreen
 import com.example.ui.SearchViewModel
 import com.example.ui.ZeroTraceSearchScreen
 import com.example.ui.theme.MyApplicationTheme
+import coil.Coil
+import com.example.ui.PivaSafeImageLoader
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 
 class MainActivity : ComponentActivity() {
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            PivaSafeImageLoader.clearMemoryCache(applicationContext)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            Coil.setImageLoader { PivaSafeImageLoader.create(applicationContext) }
+        }
+        runCatching { configureAppCheck(this, intent) }
         enableEdgeToEdge()
 
         val database = SearchIndexDatabase.getInstance(applicationContext)
@@ -41,39 +54,54 @@ class MainActivity : ComponentActivity() {
             val nodes by searchViewModel.searchNodes.collectAsStateWithLifecycle()
             val pinnedVault by searchViewModel.pinnedVaultItems.collectAsStateWithLifecycle()
             val searchHistory by searchViewModel.searchHistory.collectAsStateWithLifecycle()
+            val cloudSearchDocs by searchViewModel.cloudSearchDocuments.collectAsStateWithLifecycle()
+            val cloudCrawlQueue by searchViewModel.cloudCrawlQueue.collectAsStateWithLifecycle()
+            val frontierTelemetry by searchViewModel.frontierTelemetry.collectAsStateWithLifecycle()
+            val selfTrainingState by searchViewModel.selfTrainingState.collectAsStateWithLifecycle()
 
-            val auth = remember { FirebaseAuth.getInstance() }
-            var currentUser by remember { mutableStateOf<FirebaseUser?>(auth.currentUser) }
+            LaunchedEffect(Unit) {
+                runCatching { searchViewModel.initialize24x7AutonomousSystem(applicationContext) }
+            }
+
+            val auth = remember { runCatching { FirebaseAuth.getInstance() }.getOrNull() }
+            var currentUser by remember { mutableStateOf<FirebaseUser?>(auth?.currentUser) }
             var showGoogleSignInModal by remember { mutableStateOf(false) }
 
             DisposableEffect(auth) {
-                val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-                    currentUser = firebaseAuth.currentUser
-                    if (firebaseAuth.currentUser != null) {
-                        showGoogleSignInModal = false
+                val firebaseAuth = auth
+                if (firebaseAuth == null) {
+                    onDispose { }
+                } else {
+                    val listener = FirebaseAuth.AuthStateListener { fa ->
+                        currentUser = fa.currentUser
+                        if (fa.currentUser != null) {
+                            showGoogleSignInModal = false
+                        }
                     }
+                    firebaseAuth.addAuthStateListener(listener)
+                    onDispose { runCatching { firebaseAuth.removeAuthStateListener(listener) } }
                 }
-                auth.addAuthStateListener(listener)
-                onDispose { auth.removeAuthStateListener(listener) }
             }
 
             val uid = currentUser?.uid
             if (uid != null) {
                 key(uid) {
                     val cloudRepository = remember(uid) {
-                        PivaCloudFirestoreRepository.create(applicationContext, uid)
+                        runCatching { PivaCloudFirestoreRepository.create(applicationContext, uid) }.getOrNull()
                     }
-                    val cloudCrawledPages by cloudRepository.observeCrawledPages()
-                        .collectAsStateWithLifecycle(initialValue = emptyList())
-                    val cloudBookmarks by cloudRepository.observeBookmarks()
-                        .collectAsStateWithLifecycle(initialValue = emptyList())
+                    if (cloudRepository != null) {
+                        val cloudCrawledPages by cloudRepository.observeCrawledPages()
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
+                        val cloudBookmarks by cloudRepository.observeBookmarks()
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
 
-                    LaunchedEffect(cloudRepository) {
-                        searchViewModel.attachCloudRepository(cloudRepository)
-                    }
+                        LaunchedEffect(cloudRepository) {
+                            searchViewModel.attachCloudRepository(cloudRepository)
+                        }
 
-                    LaunchedEffect(cloudCrawledPages.size, cloudBookmarks.size) {
-                        // Cloud Firestore real-time snapshot listener active for signed-in user
+                        LaunchedEffect(cloudCrawledPages.size, cloudBookmarks.size) {
+                            // Cloud Firestore real-time snapshot listener active for signed-in user
+                        }
                     }
                 }
             } else {
@@ -83,7 +111,7 @@ class MainActivity : ComponentActivity() {
             }
 
             MyApplicationTheme(darkTheme = controls.isDarkTheme) {
-                if (showGoogleSignInModal && currentUser == null) {
+                if (showGoogleSignInModal && currentUser == null && auth != null) {
                     PivaGoogleAuthScreen(
                         auth = auth,
                         onContinueSearchEngine = { showGoogleSignInModal = false }
@@ -97,10 +125,14 @@ class MainActivity : ComponentActivity() {
                         searchNodes = nodes,
                         pinnedVaultItems = pinnedVault,
                         searchHistory = searchHistory,
+                        cloudSearchDocuments = cloudSearchDocs,
+                        cloudCrawlQueue = cloudCrawlQueue,
                         onQueryChange = searchViewModel::updateQueryInput,
                         onClearAutocomplete = searchViewModel::clearAutocomplete,
                         onExecuteSearch = searchViewModel::executeSearch,
                         onExecuteFeelingCurious = searchViewModel::executeFeelingCurious,
+                        onSetPivaCategoryPill = searchViewModel::setPivaCategoryPill,
+                        onSeedTopicDataset = searchViewModel::seedBuiltInTopicDataset,
                         onDeleteSearchHistoryItem = searchViewModel::deleteSearchHistoryItem,
                         onClearSearchHistory = searchViewModel::clearAllSearchHistory,
                         onSetPrimaryResultFilter = searchViewModel::setPrimaryResultFilter,
@@ -120,7 +152,8 @@ class MainActivity : ComponentActivity() {
                         onOpenUserProfileHistorySheet = searchViewModel::setShowUserProfileHistorySheet,
                         onPurgeSession = searchViewModel::purgeEphemeralSession,
                         onReturnHome = searchViewModel::returnToPlainHome,
-                        onOpenReader = searchViewModel::openInPrivacyReader,
+                        onOpenReader = { t, u, s -> searchViewModel.openInPrivacyReader(t, u, s, startInFullBrowser = true) },
+                        onOpenFullBrowser = { t, u, s -> searchViewModel.openInPrivacyReader(t, u, s, startInFullBrowser = true) },
                         onCloseReader = searchViewModel::closePrivacyReader,
                         onOpenImageLightbox = searchViewModel::openImageLightbox,
                         onCloseImageLightbox = searchViewModel::closeImageLightbox,
@@ -148,7 +181,91 @@ class MainActivity : ComponentActivity() {
                         onSelectGogglePreset = searchViewModel::setActiveGogglePreset,
                         onUpdateCustomGoggleDsl = searchViewModel::updateCustomGoggleDsl,
                         onOpenGogglesDialog = searchViewModel::setShowGogglesDialog,
-                        onSanitizeUrl = searchViewModel::sanitizeCustomUrlInput
+                        onSanitizeUrl = searchViewModel::sanitizeCustomUrlInput,
+                        onSelectWorkspaceMode = searchViewModel::setWorkspaceMode,
+                        onToggleWebGrounding = searchViewModel::setWebGroundingEnabled,
+                        onUpdateAttachedUrl = searchViewModel::setAttachedContextUrl,
+                        onSelectPromptTemplate = searchViewModel::selectAiPromptTemplate,
+                        onSendAiChatMessage = searchViewModel::sendAiChatMessage,
+                        onClearAiChat = searchViewModel::clearAiChatHistory,
+                        onRunDeepResearch = searchViewModel::runDeepResearchAgent,
+                        onOpenSandboxPreview = searchViewModel::openDualModeSandboxPreview,
+                        onCloseSandboxPreview = searchViewModel::closeDualModeSandboxPreview,
+                        onSummarizeSandboxPageWithAi = searchViewModel::summarizeActiveSandboxPageWithAi,
+                        onSetShowCrawlerAdmin = searchViewModel::setShowCrawlerAdminDrawer,
+                        onSetShowMicroTools = searchViewModel::setShowMicroToolsDialog,
+                        onRefreshLiveWeather = searchViewModel::refreshLiveWeatherForecast,
+                        onIngestSitemapOrRss = searchViewModel::ingestSitemapOrRssFeed,
+                        onRecalculatePageRank = searchViewModel::runIterativePageRankRecalculation,
+                        onDeleteFirestoreDocument = searchViewModel::deleteFirestoreDocument,
+                        onTriggerBurnWithAnimation = searchViewModel::triggerOneTapBurnWithAnimation,
+                        frontierTelemetry = frontierTelemetry,
+                        selfTrainingState = selfTrainingState,
+                        onToggle24x7Crawler = { enabled ->
+                            searchViewModel.toggle24x7AutonomousCrawler(applicationContext, enabled)
+                        },
+                        onRunMultiThreadedSectorCrawl = searchViewModel::runMultiThreadedSectorCrawl,
+                        onRunSelfTrainingEpoch = searchViewModel::runSelfTrainingRankingEpoch,
+                        signedInUserEmail = currentUser?.email,
+                        onRequestGoogleSignIn = { showGoogleSignInModal = true },
+                        onSignOutGoogle = {
+                            runCatching { auth?.signOut() }
+                            searchViewModel.attachCloudRepository(null)
+                        },
+                        onSelectSearchEngine = searchViewModel::selectSearchEngine,
+                        onToggleDirectEngineWebViewMode = searchViewModel::toggleDirectEngineWebViewMode,
+                        onSetShowSiteScanner = searchViewModel::setShowSiteScannerDialog,
+                        onScanAndIndexWebsite = searchViewModel::scanAndIndexUserWebsite,
+                        onGenerateAiEnhancedSummary = searchViewModel::generateAiEnhancedSummaryForQuery,
+                        onSetShowPowerSuite = searchViewModel::setShowPowerSuite120Dialog,
+                        onLaunchPowerSuiteAiWorkflow = searchViewModel::launchPowerSuiteAiWorkflow,
+                        onSetShowSuperHub = searchViewModel::setShowSuperHubDialog,
+                        onSetShowCommandPalette = searchViewModel::setShowCommandPalette,
+                        onUpdateSearchFilters = searchViewModel::updateSearchFilters,
+                        onUpsertDomainRule = searchViewModel::upsertDomainRule,
+                        onRemoveDomainRule = searchViewModel::removeDomainRule,
+                        onCreateResearchSpace = searchViewModel::createResearchSpace,
+                        onDeleteResearchSpace = searchViewModel::deleteResearchSpace,
+                        onAddItemToResearchSpace = searchViewModel::addItemToResearchSpace,
+                        onRemoveItemFromSpace = searchViewModel::removeItemFromResearchSpace,
+                        onSaveUrlOffline = searchViewModel::saveUrlToOfflineReadingList,
+                        onToggleOfflineRead = searchViewModel::toggleOfflineArticleRead,
+                        onDeleteOfflineArticle = searchViewModel::deleteOfflineArticle,
+                        onAddSpeedDialTile = searchViewModel::addSpeedDialTile,
+                        onRemoveSpeedDialTile = searchViewModel::removeSpeedDialTile,
+                        onAddCustomRssFeed = searchViewModel::addCustomRssFeed,
+                        onSetShowPrivacyDashboard = searchViewModel::setShowPrivacyDashboardDialog,
+                        onSetShowPdfReader = searchViewModel::setShowPdfReaderDialog,
+                        onSetShowCyberShield = searchViewModel::setShowCyberShieldDialog,
+                        onSetShowZkSyncAndMcp = searchViewModel::setShowZkSyncAndMcpDialog,
+                        onCloudPushZkBookmarks = searchViewModel::syncZeroKnowledgeBookmarksPush,
+                        onCloudPullZkBookmarks = searchViewModel::syncZeroKnowledgeBookmarksPull,
+                        onLaunchStarterPack = searchViewModel::launchCrawlerStarterPack,
+                        onImportIndexJson = searchViewModel::importLocalIndexJson,
+                        onQuickSaveToCollectionAndOffline = { title, url, snippet ->
+                            val dom = com.example.data.remote.PivaSearchBotEngine.extractDomain(url)
+                            searchViewModel.quickSaveResultToCollectionAndOffline(
+                                title = title,
+                                url = url,
+                                domain = dom,
+                                snippet = snippet
+                            )
+                            searchViewModel.saveItemToResearchCollection(
+                                title = title,
+                                url = url,
+                                domain = dom,
+                                summaryNote = snippet
+                            )
+                        },
+                        onSelectVerticalTopic = searchViewModel::selectVerticalTopic,
+                        onSetVerticalQuickFilter = searchViewModel::setVerticalQuickFilter,
+                        onApplyOperatorChip = searchViewModel::applyOperatorChip,
+                        onSelectRegionPriority = searchViewModel::setRegionPriority,
+                        onCrawlGlobalBatchNow = { searchViewModel.crawlGlobalSiteBatchNow() },
+                        onCrawlMasterDirectoryCategory = searchViewModel::crawlMasterDirectoryCategory,
+                        onOpenNewPrivateTab = searchViewModel::openNewPrivateTab,
+                        onBurnAllPrivateTabs = searchViewModel::burnAllPrivateTabs,
+                        onSaveToResearchCollection = searchViewModel::saveItemToResearchCollection
                     )
                 }
             }

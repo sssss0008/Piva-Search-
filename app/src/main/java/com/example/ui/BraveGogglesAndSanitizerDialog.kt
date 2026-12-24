@@ -228,12 +228,12 @@ fun BraveGogglesAndSanitizerDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "Brave, Firefox & Google 39-Repo Core Studio",
+                                text = "Piva Search Lenses & Browser Core Studio",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "PageGraph • WDP • Adblock-Rust • PDF.js • Firefox CRB/Twigs • Coding-with-Chrome • JSON-LD",
+                                text = "Ranking Lenses • Tracker Filter • PageGraph • Vault • Structured Schema • Developer Tools",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )
@@ -244,14 +244,14 @@ fun BraveGogglesAndSanitizerDialog(
                     }
                 }
 
-                // 6 Comprehensive Tabs covering all 39 Brave, Firefox & Google Repos
+                // 6 Comprehensive Tabs covering Piva's core search & privacy architecture
                 val tabLabels = listOf(
-                    "Goggles & Evals",
-                    "Adblock-Rust & De-AMP",
-                    "PageGraph, WDP & Vault",
-                    "Firefox CRB & Twigs",
-                    "PDF.js & Google Schema",
-                    "Coding-with-Chrome & CLI"
+                    "Search Lenses & Evals",
+                    "Adblock & De-AMP",
+                    "PageGraph & Vault",
+                    "Engine & Perf Suite",
+                    "PDF & Schema Parser",
+                    "Developer Sandbox & CLI"
                 )
                 ScrollableTabRow(
                     selectedTabIndex = selectedTab,

@@ -14,5 +14,5 @@
     <string name="cd_burn_session">Purge ephemeral session memory</string>
     <string name="cd_backend_engine">Open backend search index and ranking engine</string>
     <string name="cd_close_reader">Close privacy reader</string>
-    <string name="cd_open_external">Open in external browser</string>
+    <string name="cd_open_external">Open in in-app browser</string>
 </resources>

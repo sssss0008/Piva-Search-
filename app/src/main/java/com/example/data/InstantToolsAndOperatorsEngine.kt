@@ -375,6 +375,45 @@ object InstantToolsAndOperatorsEngine {
             }
         }
 
+        // Extended Piva Power Suite 160+ zero-network instant commands right from the search bar
+        val extendedMatch: Pair<String, String>? = when {
+            lower == "world clock" || lower == "world time" -> "conv_world_clock" to "all"
+            lower == "passphrase" || lower == "diceware" -> "priv_passphrase" to "5"
+            lower == "coin" || lower == "flip coin" -> "prod_dice_coin" to "coin"
+            lower == "dice" || lower == "roll dice" -> "prod_dice_coin" to "dice"
+            lower.startsWith("roman ") -> "math_roman" to trimmed.substring(6)
+            lower.startsWith("morse ") -> "txt_morse_enc" to trimmed.substring(6)
+            lower.startsWith("nato ") -> "txt_nato" to trimmed.substring(5)
+            lower.startsWith("bmi ") -> "conv_bmi" to trimmed.substring(4)
+            lower.startsWith("emi ") -> "fin_loan_emi" to trimmed.substring(4)
+            lower.startsWith("prime ") -> "math_prime_factor" to trimmed.substring(6)
+            lower.startsWith("color #") || lower.matches(Regex("^#[0-9a-f]{6}$")) -> "txt_color_conv" to trimmed.removePrefix("color ").trim()
+            lower.startsWith("totp ") -> "priv_totp_code" to trimmed.substring(5)
+            lower.startsWith("sha512 ") -> "dev_sha512" to trimmed.substring(7)
+            lower.contains("ropani") || lower.contains("bigha") -> "conv_area" to trimmed
+            lower.startsWith("element ") -> "sci_periodic" to trimmed.substring(8)
+            lower.startsWith("periodic ") -> "sci_periodic" to trimmed.substring(9)
+            lower.startsWith("jwt ") -> "dev_jwt_inspector" to trimmed.substring(4)
+            lower.startsWith("fire ") -> "fin_fire_calc" to trimmed.substring(5)
+            lower.startsWith("mortgage ") -> "fin_mortgage_amort" to trimmed.substring(9)
+            lower.startsWith("age ") -> "sci_age_days" to trimmed.substring(4)
+            lower.startsWith("mime ") -> "dev_mime_lookup" to trimmed.substring(5)
+            lower.startsWith("git ") -> "dev_git_recipe" to trimmed.substring(4)
+            lower.startsWith("ppi ") -> "sci_screen_ppi" to trimmed.substring(4)
+            lower.startsWith("regex ") -> "dev_regex_live" to trimmed.substring(6)
+            else -> null
+        }
+        if (extendedMatch != null) {
+            val res = PivaPowerSuite120Engine.executeFeature(extendedMatch.first, extendedMatch.second)
+            return InstantToolResult(
+                toolType = "POWER_SUITE",
+                title = res.title,
+                primaryOutput = res.primaryOutput,
+                secondaryOutput = res.details.ifBlank { "Computed locally in Piva Power Suite (160+ tools)" },
+                explanation = "Zero-network local evaluation via PivaPowerSuite120Engine."
+            )
+        }
+
         return null
     }
 

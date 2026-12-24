@@ -10,13 +10,24 @@ import androidx.room.RoomDatabase
         IndexedDocumentEntity::class,
         SearchNodeEntity::class,
         PinnedVaultEntity::class,
-        SearchHistoryEntity::class
+        SearchHistoryEntity::class,
+        CrawlQueueEntity::class,
+        DomainEntity::class,
+        CrawledPageEntity::class,
+        LinkGraphEntity::class,
+        WorkspaceEntity::class,
+        BrowserTabEntity::class,
+        LocalBookmarkEntity::class,
+        DomainPreferenceEntity::class,
+        ShieldStatsEntity::class,
+        DownloadItemEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SearchIndexDatabase : RoomDatabase() {
     abstract fun searchIndexDao(): SearchIndexDao
+    abstract fun ecosystemDao(): PivaEcosystemDao
 
     companion object {
         @Volatile

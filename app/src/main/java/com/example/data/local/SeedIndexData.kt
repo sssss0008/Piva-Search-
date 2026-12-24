@@ -4,6 +4,15 @@ object SeedIndexData {
 
     fun defaultSearchNodes(): List<SearchNodeEntity> = listOf(
         SearchNodeEntity(
+            nodeId = "live_general_web_crawl",
+            displayName = "Live Open-Web Search & Page Crawler",
+            endpointHost = "html.duckduckgo.com",
+            categoryScope = "ALL",
+            enabled = true,
+            weightMultiplier = 1.30,
+            description = "Discovers real open-web pages for any query and live-crawls top websites to extract full query-focused answers, headings, and thumbnails."
+        ),
+        SearchNodeEntity(
             nodeId = "mediawiki_live",
             displayName = "Wikipedia & External Links API",
             endpointHost = "en.wikipedia.org",
@@ -11,6 +20,24 @@ object SeedIndexData {
             enabled = true,
             weightMultiplier = 1.20,
             description = "Fetches live Wikipedia articles, Knowledge Graph panels, sitelinks, and 25+ verified external web citations."
+        ),
+        SearchNodeEntity(
+            nodeId = "stackoverflow_technical",
+            displayName = "StackOverflow Technical Q&A API",
+            endpointHost = "api.stackexchange.com",
+            categoryScope = "WEBSITES",
+            enabled = true,
+            weightMultiplier = 1.18,
+            description = "Fetches live peer-voted StackOverflow questions, accepted answers, and verified developer solutions."
+        ),
+        SearchNodeEntity(
+            nodeId = "arxiv_academic_preprints",
+            displayName = "arXiv Open Academic Preprints API",
+            endpointHost = "export.arxiv.org",
+            categoryScope = "SCHOLAR",
+            enabled = true,
+            weightMultiplier = 1.18,
+            description = "Fetches live arXiv scientific preprints, abstracts, authors, and open PDF links across CS, Physics, Math, and AI."
         ),
         SearchNodeEntity(
             nodeId = "wikimedia_britannica_hub",

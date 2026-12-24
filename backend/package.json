@@ -1,0 +1,33 @@
+{
+  "name": "piva-search-backend",
+  "version": "1.0.0",
+  "description": "Piva Search Hybrid Real-Time Search Engine API & 24/7 Crawlee Web Crawler powered by Typesense, SearXNG, Crawlee, and Firebase Firestore",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start:api": "node dist/server.js",
+    "start:crawler": "node dist/crawler.js",
+    "dev:api": "tsx watch src/server.ts",
+    "dev:crawler": "tsx watch src/crawler.ts"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "cors": "^2.8.5",
+    "crawlee": "^4.0.1",
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.1",
+    "helmet": "^8.0.0",
+    "typesense": "^2.0.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

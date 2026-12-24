@@ -3,6 +3,9 @@ package com.example.ui
 import android.content.Intent
 import android.net.Uri
 import android.speech.tts.TextToSpeech
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.MediaController
 import android.widget.VideoView
 import kotlinx.coroutines.delay
@@ -11,7 +14,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -35,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -44,21 +50,31 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LibraryAddCheck
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -69,16 +85,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,7 +210,7 @@ data class ParsedPrivacyPage(
     val fetchLatencyMs: Long
 )
 
-private object NativeZeroTraceReaderClient {
+internal object NativeZeroTraceReaderClient {
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(9, TimeUnit.SECONDS)
@@ -227,8 +247,17 @@ private object NativeZeroTraceReaderClient {
 
     private fun getString(url: String): String? {
         return try {
+            val activeClient = if (com.example.data.PivaTorSocks5ProxyManager.config.value.enabled) {
+                com.example.data.PivaTorSocks5ProxyManager.buildTorAwareClient(
+                    connectTimeoutSec = 12,
+                    readTimeoutSec = 15,
+                    userAgent = "ZeroTraceSearch/3.0 (Android; Tor-Aware Privacy Reader)"
+                )
+            } else {
+                httpClient
+            }
             val req = Request.Builder().url(url).get().build()
-            httpClient.newCall(req).execute().use { resp ->
+            activeClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) resp.body?.string() else null
             }
         } catch (_: Exception) {
@@ -934,27 +963,297 @@ fun ZeroTracePrivacyWebReader(
     val activeTitle = currentEntry.first
     val activeUrl = currentEntry.second
 
+    var isLoading by remember { mutableStateOf(true) }
+    var reloadTrigger by remember { mutableIntStateOf(0) }
+    var readerStyle by remember { mutableStateOf(ReaderViewStyleConfig()) }
+    var parsedPage by remember { mutableStateOf<ParsedPrivacyPage?>(null) }
+    var loadedFromOfflineCache by remember(activeUrl) { mutableStateOf(false) }
+    var showLiveInteractiveWebView by remember(target.url) {
+        mutableStateOf(true)
+    }
+    var showOverflowToolsMenu by remember { mutableStateOf(false) }
+    var geckoController by remember(activeUrl) { mutableStateOf<PivaGeckoTabController?>(null) }
+    var liveBrowserUrl by remember(activeUrl) { mutableStateOf(activeUrl) }
+    var liveBrowserTitle by remember(activeUrl) { mutableStateOf(activeTitle) }
+    var liveBrowserProgress by remember(activeUrl) { mutableIntStateOf(0) }
+    var liveCanGoBack by remember(activeUrl) { mutableStateOf(false) }
+    var liveCanGoForward by remember(activeUrl) { mutableStateOf(false) }
+    var liveIsSecure by remember(activeUrl) { mutableStateOf(activeUrl.startsWith("https://", ignoreCase = true)) }
+
+    val coroutineScope = rememberCoroutineScope()
+    val personalizedState by com.example.data.PivaPersonalizedRankingEngine.state.collectAsState()
+    val browserEcosystemState by com.example.data.PivaBrowserEcosystemStore.state.collectAsState()
+
+    var showFindInPageBar by remember { mutableStateOf(false) }
+    var findQuery by remember(activeUrl) { mutableStateOf("") }
+    var findActiveMatchIdx by remember(activeUrl) { mutableIntStateOf(0) }
+    var findTotalMatches by remember(activeUrl) { mutableIntStateOf(0) }
+    var pageBlockedCount by remember(activeUrl) { mutableIntStateOf(0) }
+    var showSiteShieldPanel by remember { mutableStateOf(false) }
+    var showNotesPanel by remember { mutableStateOf(false) }
+    var showTabsPanel by remember { mutableStateOf(false) }
+    var draftHighlightQuote by remember(activeUrl) { mutableStateOf("") }
+    var draftNoteBody by remember(activeUrl) { mutableStateOf("") }
+    var actionStatusBanner by remember(activeUrl) { mutableStateOf<String?>(null) }
+
+    // Native Android TextToSpeech Article Read-Aloud Audio Player
+    var isReadingAloud by remember(activeUrl) { mutableStateOf(false) }
+    var ttsReady by remember { mutableStateOf(false) }
+    val ttsRef = remember { mutableStateOf<TextToSpeech?>(null) }
+    DisposableEffect(context) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                runCatching { engine?.language = Locale.US }
+                ttsReady = true
+            }
+        }
+        ttsRef.value = engine
+        onDispose {
+            runCatching {
+                engine?.stop()
+                engine?.shutdown()
+            }
+            ttsRef.value = null
+            isReadingAloud = false
+        }
+    }
+    LaunchedEffect(activeUrl) {
+        runCatching { ttsRef.value?.stop() }
+        isReadingAloud = false
+    }
+
+    val effectiveUrl = if (showLiveInteractiveWebView) {
+        liveBrowserUrl.ifBlank { activeUrl }
+    } else {
+        parsedPage?.finalUrl ?: activeUrl
+    }
+    val effectiveTitle = if (showLiveInteractiveWebView) {
+        liveBrowserTitle.ifBlank { parsedPage?.title ?: activeTitle }
+    } else {
+        parsedPage?.title ?: activeTitle
+    }
+    val effectiveDomain = remember(effectiveUrl, parsedPage) {
+        runCatching { URI(effectiveUrl).host.orEmpty().removePrefix("www.") }
+            .getOrDefault("")
+            .ifBlank { parsedPage?.domain ?: activeUrl }
+    }
+    val siteShieldOn = remember(personalizedState.perSiteShieldOverrides, effectiveUrl) {
+        com.example.data.PivaPersonalizedRankingEngine.isShieldEnabledForUrl(effectiveUrl)
+    }
+    val siteCookieAutoRejectOn = remember(personalizedState.perSiteShieldOverrides, effectiveUrl) {
+        com.example.data.PivaPersonalizedRankingEngine.isCookieAutoRejectForUrl(effectiveUrl)
+    }
+    val pageNotes = remember(personalizedState.highlightNotes, effectiveUrl) {
+        com.example.data.PivaPersonalizedRankingEngine.getNotesForUrl(effectiveUrl)
+    }
+    val readerFindMatchesCount = remember(parsedPage, findQuery) {
+        val q = findQuery.trim()
+        val page = parsedPage
+        if (q.length < 2 || page == null) 0
+        else {
+            val regex = Regex(Regex.escape(q), RegexOption.IGNORE_CASE)
+            page.blocks.sumOf { regex.findAll(it.rawText).count() }
+        }
+    }
+
+    val saveCurrentPageOfflineWithNotes: () -> Unit = {
+        coroutineScope.launch(Dispatchers.IO) {
+            runCatching {
+                val page = parsedPage
+                val notesSection = if (pageNotes.isNotEmpty()) {
+                    "\n\n--- Highlighted Notes (${pageNotes.size}) ---\n" +
+                        pageNotes.joinToString("\n\n") { n ->
+                            buildString {
+                                if (n.quoteExcerpt.isNotBlank()) append("\"${n.quoteExcerpt}\"\n")
+                                append("Note: ${n.noteText}")
+                            }
+                        }
+                } else ""
+                val bodyText = buildString {
+                    if (page != null && page.blocks.isNotEmpty()) {
+                        append(page.blocks.joinToString("\n\n") { it.rawText }.take(11_000))
+                    } else {
+                        append("Saved live web page: $effectiveTitle\nURL: $effectiveUrl")
+                    }
+                    append(notesSection)
+                }
+                val existing = com.example.data.PivaCompetitorFeaturesEngine.loadOfflineReadingList(context)
+                val snap = com.example.data.OfflineArticleSnapshot(
+                    title = effectiveTitle,
+                    url = effectiveUrl,
+                    domain = effectiveDomain,
+                    summary = (page?.metaDescription?.take(240)?.ifBlank { null }
+                        ?: "Offline snapshot (${pageNotes.size} notes)"),
+                    fullText = bodyText,
+                    wordCount = bodyText.split(Regex("\\s+")).size.coerceAtLeast(10)
+                )
+                val updated = (listOf(snap) + existing.filterNot {
+                    it.url.equals(snap.url, ignoreCase = true)
+                }).take(60)
+                com.example.data.PivaCompetitorFeaturesEngine.saveOfflineReadingList(context, updated)
+                loadedFromOfflineCache = true
+                actionStatusBanner = "Saved offline with ${pageNotes.size} highlighted note(s)."
+            }.onFailure {
+                actionStatusBanner = "Could not save offline copy right now."
+            }
+        }
+    }
+
+    val exportCurrentPageToPdf: () -> Unit = {
+        val controller = geckoController
+        if (showLiveInteractiveWebView && controller != null) {
+            actionStatusBanner = "Preparing PDF..."
+            controller.exportToPdf(context, effectiveTitle) { ok ->
+                actionStatusBanner = if (ok) {
+                    "Opening Save-as-PDF dialog..."
+                } else {
+                    "PDF print service unavailable on this device."
+                }
+            }
+        } else {
+            val paragraphs = parsedPage?.blocks?.map { it.rawText }?.take(60).orEmpty()
+                .ifEmpty { listOf("Live Page Reference: $effectiveTitle", "Source URL: $effectiveUrl") }
+            val html = com.example.data.PivaPersonalizedRankingEngine.buildAnnotatedArticleHtmlForPdf(
+                title = effectiveTitle,
+                url = effectiveUrl,
+                domain = effectiveDomain,
+                bodyParagraphs = paragraphs,
+                notes = pageNotes
+            )
+            val ok = SafeWebViewSupport.printHtmlArticleToPdf(context, effectiveTitle, html)
+            actionStatusBanner = if (ok) {
+                "Opening Save-as-PDF dialog..."
+            } else {
+                "PDF print service unavailable on this device."
+            }
+        }
+    }
+
     BackHandler {
-        if (readerHistoryStack.size > 1) {
+        if (showFindInPageBar) {
+            showFindInPageBar = false
+            findQuery = ""
+            geckoController?.clearFind()
+        } else if (showNotesPanel || showSiteShieldPanel || showTabsPanel) {
+            showNotesPanel = false
+            showSiteShieldPanel = false
+            showTabsPanel = false
+        } else if (showLiveInteractiveWebView && liveCanGoBack && geckoController != null) {
+            geckoController?.goBack()
+        } else if (readerHistoryStack.size > 1) {
             readerHistoryStack.removeAt(readerHistoryStack.lastIndex)
         } else {
             onClose()
         }
     }
 
-    var isLoading by remember { mutableStateOf(true) }
-    var reloadTrigger by remember { mutableIntStateOf(0) }
-    var readerStyle by remember { mutableStateOf(ReaderViewStyleConfig()) }
-    var parsedPage by remember { mutableStateOf<ParsedPrivacyPage?>(null) }
-
     val readerBgColor = Color(readerStyle.theme.bgHex)
+    val readerTextColor = Color(readerStyle.theme.textHex)
+    val readerAccentColor = Color(readerStyle.theme.accentHex)
+    val readerFontSp = readerStyle.fontSizeSp.sp
+    val readerLineHeightSp = (readerStyle.fontSizeSp * 1.55f).sp
 
-    LaunchedEffect(activeUrl, reloadTrigger) {
+    LaunchedEffect(activeUrl, reloadTrigger, showLiveInteractiveWebView) {
+        if (showLiveInteractiveWebView) {
+            isLoading = false
+            return@LaunchedEffect
+        }
         isLoading = true
-        parsedPage = NativeZeroTraceReaderClient.fetchAndSanitizeWebPage(
-            targetUrl = activeUrl,
-            fallbackTitle = activeTitle
-        )
+        loadedFromOfflineCache = false
+
+        // 1. Instant Offline Fast Reader cache lookup on Dispatchers.IO (never blocks Main thread)
+        val normalizedTargetUrl = activeUrl.trim().lowercase().trimEnd('/')
+        val cachedOffline = withContext(Dispatchers.IO) {
+            runCatching {
+                com.example.data.PivaCompetitorFeaturesEngine
+                    .loadOfflineReadingList(context)
+                    .firstOrNull {
+                        it.url.trim().lowercase().trimEnd('/') == normalizedTargetUrl &&
+                            it.fullText.length >= 90
+                    }
+            }.getOrNull()
+        }
+
+        if (cachedOffline != null) {
+            val cachedBlocks = buildList<ReaderContentBlock> {
+                add(ReaderContentBlock.Heading(cachedOffline.title, 1))
+                cachedOffline.fullText
+                    .split(Regex("\\n\\s*\\n"))
+                    .map { it.trim() }
+                    .filter { it.length >= 25 }
+                    .forEach { para -> add(ReaderContentBlock.Paragraph(para)) }
+            }
+            if (cachedBlocks.size >= 2) {
+                parsedPage = ParsedPrivacyPage(
+                    finalUrl = cachedOffline.url,
+                    domain = cachedOffline.domain,
+                    title = cachedOffline.title,
+                    metaDescription = cachedOffline.summary,
+                    metaKeywords = "",
+                    heroImageUrl = null,
+                    articleImages = emptyList(),
+                    blocks = cachedBlocks,
+                    outboundLinks = emptyList(),
+                    seoScoreBreakdown = Bm25RankingEngine.scoreDocument(
+                        rawQuery = activeTitle,
+                        title = cachedOffline.title,
+                        snippet = cachedOffline.summary,
+                        urlOrDomain = cachedOffline.url,
+                        keywords = "",
+                        baseDomainAuthority = 0.92
+                    ),
+                    wordCount = cachedOffline.wordCount.coerceAtLeast(100),
+                    estimatedReadMinutes = (cachedOffline.wordCount / 200).coerceAtLeast(1),
+                    rawExcerpt = cachedOffline.fullText.take(3500),
+                    strippedScriptsCount = 0,
+                    strippedTrackersCount = 0,
+                    fetchLatencyMs = 2L
+                )
+                loadedFromOfflineCache = true
+            }
+        }
+
+        // 2. Fetch live sanitized page in-app and auto-cache for future offline Fast Reader use
+        val liveParsed = runCatching {
+            NativeZeroTraceReaderClient.fetchAndSanitizeWebPage(
+                targetUrl = activeUrl,
+                fallbackTitle = activeTitle
+            )
+        }.getOrNull()
+
+        val liveHasRealContent = liveParsed != null &&
+            liveParsed.blocks.any { it is ReaderContentBlock.Paragraph && !it.rawText.startsWith("Comprehensive reference entry for") }
+
+        if (liveParsed != null && (liveHasRealContent || parsedPage == null)) {
+            parsedPage = liveParsed
+            loadedFromOfflineCache = false
+
+            if (liveHasRealContent && com.example.data.PivaCrawlerWatchlistStore.config.value.autoCacheOfflineReader) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val combinedText = liveParsed.blocks
+                            .joinToString("\n\n") { it.rawText }
+                            .take(12_000)
+                        if (combinedText.length >= 120) {
+                            val existing = com.example.data.PivaCompetitorFeaturesEngine.loadOfflineReadingList(context)
+                            val freshSnap = com.example.data.OfflineArticleSnapshot(
+                                title = liveParsed.title,
+                                url = liveParsed.finalUrl,
+                                domain = liveParsed.domain,
+                                summary = liveParsed.metaDescription.take(260),
+                                fullText = combinedText,
+                                wordCount = liveParsed.wordCount
+                            )
+                            val updated = (listOf(freshSnap) + existing.filterNot {
+                                it.url.equals(freshSnap.url, ignoreCase = true)
+                            }).take(60)
+                            com.example.data.PivaCompetitorFeaturesEngine.saveOfflineReadingList(context, updated)
+                        }
+                    }
+                }
+            }
+        }
         isLoading = false
     }
 
@@ -969,21 +1268,23 @@ fun ZeroTracePrivacyWebReader(
         color = readerBgColor
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clean Original Post Reader Header (Back button, Domain/Title, and Bookmark button only — no voice/find/external browser clutter)
+            // Minimal Clean Single-Row Browser Header: Back, Page Title & URL, Bookmark, Reload, Compact Overflow Menu
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp
+                tonalElevation = 2.dp
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
                             onClick = {
-                                if (readerHistoryStack.size > 1) {
+                                if (showLiveInteractiveWebView && liveCanGoBack && geckoController != null) {
+                                    geckoController?.goBack()
+                                } else if (readerHistoryStack.size > 1) {
                                     readerHistoryStack.removeAt(readerHistoryStack.lastIndex)
                                 } else {
                                     onClose()
@@ -1005,20 +1306,20 @@ fun ZeroTracePrivacyWebReader(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Default.Lock,
-                                    contentDescription = "Piva Search Original Post Reader",
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(14.dp)
+                                    contentDescription = if (liveIsSecure) "Secure connection" else "Connection info",
+                                    tint = if (liveIsSecure) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = parsedPage?.title ?: activeTitle,
+                                    text = effectiveTitle,
                                     style = MaterialTheme.typography.titleSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
-                                text = parsedPage?.finalUrl ?: activeUrl,
+                                text = effectiveUrl,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1028,12 +1329,11 @@ fun ZeroTracePrivacyWebReader(
 
                         IconButton(
                             onClick = {
-                                val page = parsedPage
                                 onTogglePinToVault(
-                                    page?.finalUrl ?: activeUrl,
-                                    page?.title ?: activeTitle,
-                                    page?.domain ?: activeUrl,
-                                    page?.metaDescription?.ifBlank { page.title } ?: activeTitle
+                                    effectiveUrl,
+                                    effectiveTitle,
+                                    effectiveDomain,
+                                    parsedPage?.metaDescription?.ifBlank { effectiveTitle } ?: effectiveTitle
                                 )
                             },
                             modifier = Modifier.testTag("reader_pin_vault_button")
@@ -1046,13 +1346,615 @@ fun ZeroTracePrivacyWebReader(
                         }
 
                         IconButton(
-                            onClick = { reloadTrigger += 1 },
+                            onClick = {
+                                onIndexIntoBm25Db(effectiveUrl)
+                                if (showLiveInteractiveWebView && geckoController != null) {
+                                    geckoController?.reload()
+                                } else {
+                                    reloadTrigger += 1
+                                }
+                            },
                             modifier = Modifier.testTag("reload_reader_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Reload article"
+                                contentDescription = "Reload page"
                             )
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowToolsMenu = true },
+                                modifier = Modifier.testTag("browser_more_options_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Page tools"
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowToolsMenu,
+                                onDismissRequest = { showOverflowToolsMenu = false }
+                            ) {
+                                if (showLiveInteractiveWebView && liveCanGoForward) {
+                                    DropdownMenuItem(
+                                        text = { Text("Forward") },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showOverflowToolsMenu = false
+                                            geckoController?.goForward()
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (showFindInPageBar) "Close Find" else "Find in page") },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        showFindInPageBar = !showFindInPageBar
+                                        if (!showFindInPageBar) {
+                                            findQuery = ""
+                                            geckoController?.clearFind()
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Tabs (${browserEcosystemState.tabs.size})") },
+                                    leadingIcon = { Icon(Icons.Default.Tab, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        showTabsPanel = !showTabsPanel
+                                        if (showTabsPanel) {
+                                            showSiteShieldPanel = false
+                                            showNotesPanel = false
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isReadingAloud) "Stop Listen" else "Listen") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        val tts = ttsRef.value
+                                        if (isReadingAloud) {
+                                            runCatching { tts?.stop() }
+                                            isReadingAloud = false
+                                            actionStatusBanner = "Stopped article Read-Aloud."
+                                        } else if (tts != null && ttsReady) {
+                                            coroutineScope.launch {
+                                                val page = parsedPage ?: withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        NativeZeroTraceReaderClient.fetchAndSanitizeWebPage(
+                                                            targetUrl = effectiveUrl,
+                                                            fallbackTitle = effectiveTitle
+                                                        )
+                                                    }.getOrNull()
+                                                }.also { if (it != null) parsedPage = it }
+                                                val spokenBlocks = buildList {
+                                                    val headline = page?.title?.takeIf { it.isNotBlank() } ?: effectiveTitle
+                                                    if (headline.isNotBlank()) add(headline)
+                                                    page?.blocks?.map { it.rawText.trim() }
+                                                        ?.filter { it.length >= 20 }
+                                                        ?.take(28)
+                                                        ?.forEach { add(it) }
+                                                }
+                                                if (spokenBlocks.isNotEmpty()) {
+                                                    runCatching {
+                                                        tts.stop()
+                                                        spokenBlocks.forEachIndexed { idx, chunk ->
+                                                            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                                                            tts.speak(chunk.take(3500), mode, null, "piva_tts_$idx")
+                                                        }
+                                                        isReadingAloud = true
+                                                        actionStatusBanner = "Reading aloud…"
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            actionStatusBanner = "Audio speech engine is initializing — tap Listen again."
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (pageBlockedCount > 0) "Shield ($pageBlockedCount blocked)"
+                                            else if (siteShieldOn) "Shield ON" else "Shield OFF"
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Shield,
+                                            contentDescription = null,
+                                            tint = if (siteShieldOn) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        showSiteShieldPanel = !showSiteShieldPanel
+                                        if (showSiteShieldPanel) {
+                                            showTabsPanel = false
+                                            showNotesPanel = false
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (pageNotes.isNotEmpty()) "Notes (${pageNotes.size})" else "Notes") },
+                                    leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        showNotesPanel = !showNotesPanel
+                                        if (showNotesPanel) {
+                                            showTabsPanel = false
+                                            showSiteShieldPanel = false
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (loadedFromOfflineCache) "Saved Offline" else "Save Offline") },
+                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        saveCurrentPageOfflineWithNotes()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export PDF") },
+                                    leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        exportCurrentPageToPdf()
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (showLiveInteractiveWebView) "Text Reader View" else "Live Website View") },
+                                    leadingIcon = { Icon(Icons.Default.Article, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        showLiveInteractiveWebView = !showLiveInteractiveWebView
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (!showLiveInteractiveWebView) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    readerStyle = readerStyle.copy(
+                                        fontSizeSp = (readerStyle.fontSizeSp - 2).coerceAtLeast(12)
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("reader_font_decrease_button")
+                            ) {
+                                Text("A-", fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = "${readerStyle.fontSizeSp}sp",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    readerStyle = readerStyle.copy(
+                                        fontSizeSp = (readerStyle.fontSizeSp + 2).coerceAtMost(26)
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("reader_font_increase_button")
+                            ) {
+                                Text("A+", fontWeight = FontWeight.Bold)
+                            }
+                            ReaderThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = readerStyle.theme == mode,
+                                    onClick = { readerStyle = readerStyle.copy(theme = mode) },
+                                    label = {
+                                        Text(
+                                            text = when (mode) {
+                                                ReaderThemeMode.CYBER_DARK -> "Dark"
+                                                ReaderThemeMode.SEPIA_PAPER -> "Sepia"
+                                                ReaderThemeMode.DAYLIGHT_CONTRAST -> "Light"
+                                                ReaderThemeMode.AMOLED_MIDNIGHT -> "AMOLED"
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("reader_theme_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+
+                    // Inline Find-in-Page Bar (works in both Full Browser WebView and Fast Reader)
+                    AnimatedVisibility(visible = showFindInPageBar) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("browser_find_in_page_bar")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = findQuery,
+                                    onValueChange = { next ->
+                                        findQuery = next
+                                        if (showLiveInteractiveWebView) {
+                                            geckoController?.findInPage(next) { cur, total ->
+                                                findActiveMatchIdx = (cur - 1).coerceAtLeast(0)
+                                                findTotalMatches = total
+                                            }
+                                        }
+                                    },
+                                    placeholder = { Text("Find in page...", style = MaterialTheme.typography.bodySmall) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("browser_find_in_page_input")
+                                )
+                                val matchLabel = if (showLiveInteractiveWebView) {
+                                    if (findTotalMatches > 0) "${findActiveMatchIdx + 1}/$findTotalMatches" else "0/0"
+                                } else {
+                                    "$readerFindMatchesCount hits"
+                                }
+                                Text(
+                                    text = matchLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (showLiveInteractiveWebView) {
+                                    IconButton(
+                                        onClick = {
+                                            geckoController?.findNext(backwards = true) { cur, total ->
+                                                findActiveMatchIdx = (cur - 1).coerceAtLeast(0)
+                                                findTotalMatches = total
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("browser_find_prev_button")
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous match")
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            geckoController?.findNext(backwards = false) { cur, total ->
+                                                findActiveMatchIdx = (cur - 1).coerceAtLeast(0)
+                                                findTotalMatches = total
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("browser_find_next_button")
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next match")
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showFindInPageBar = false
+                                        findQuery = ""
+                                        geckoController?.clearFind()
+                                    },
+                                    modifier = Modifier.testTag("browser_find_close_button")
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Close find in page")
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Per-Site Shield & Automatic Cookie Popup Blocker Controls
+                    AnimatedVisibility(visible = showSiteShieldPanel) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("browser_site_shield_panel")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Site Privacy Controls • $effectiveDomain",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "$pageBlockedCount blocked",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF10B981)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Block Ads & Trackers",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Drops third-party trackers & telemetry on $effectiveDomain",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = siteShieldOn,
+                                        onCheckedChange = { enabled ->
+                                            com.example.data.PivaPersonalizedRankingEngine.setSiteShieldEnabled(effectiveUrl, enabled)
+                                            actionStatusBanner = if (enabled) "Shield enabled for $effectiveDomain." else "Shield paused for $effectiveDomain."
+                                        },
+                                        modifier = Modifier.testTag("site_shield_trackers_switch")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Auto-Reject Cookie Popups",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Dismisses GDPR/consent banners & restores page scrolling",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = siteCookieAutoRejectOn,
+                                        onCheckedChange = { enabled ->
+                                            com.example.data.PivaPersonalizedRankingEngine.setSiteCookieAutoReject(effectiveUrl, enabled)
+                                            actionStatusBanner = if (enabled) "Cookie auto-reject enabled for $effectiveDomain." else "Cookie popups allowed on $effectiveDomain."
+                                        },
+                                        modifier = Modifier.testTag("site_shield_cookies_switch")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            showSiteShieldPanel = false
+                                            if (showLiveInteractiveWebView && geckoController != null) {
+                                                geckoController?.setTrackingProtection(siteShieldOn)
+                                                geckoController?.reload()
+                                            } else {
+                                                reloadTrigger += 1
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("site_shield_apply_reload_button")
+                                    ) {
+                                        Text("Apply & Reload", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible In-Browser Tabs Switcher Panel
+                    AnimatedVisibility(visible = showTabsPanel) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("browser_tabs_panel")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Open Browser Tabs (${browserEcosystemState.tabs.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    FilledTonalButton(
+                                        onClick = {
+                                            com.example.data.PivaBrowserEcosystemStore.openOrUpdateTab(
+                                                title = effectiveTitle,
+                                                url = effectiveUrl
+                                            )
+                                            actionStatusBanner = "Added current page to active browser tabs."
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("+ Keep Tab", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    browserEcosystemState.tabs.take(10).forEach { tab ->
+                                        val isCurrent = tab.url.equals(effectiveUrl, ignoreCase = true)
+                                        FilterChip(
+                                            selected = isCurrent,
+                                            onClick = {
+                                                showTabsPanel = false
+                                                readerHistoryStack.add(Pair(tab.title, tab.url))
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.title.take(26),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Highlighted Notes & Offline Annotation Drawer
+                    AnimatedVisibility(visible = showNotesPanel) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("browser_notes_panel")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Highlighted Notes (${pageNotes.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = saveCurrentPageOfflineWithNotes,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Save Offline", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = exportCurrentPageToPdf,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Export PDF", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = draftHighlightQuote,
+                                    onValueChange = { draftHighlightQuote = it },
+                                    placeholder = { Text("Highlighted quote (optional)", style = MaterialTheme.typography.bodySmall) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("browser_note_quote_input")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = draftNoteBody,
+                                        onValueChange = { draftNoteBody = it },
+                                        placeholder = { Text("Add your note for this page...", style = MaterialTheme.typography.bodySmall) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("browser_note_text_input")
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (draftNoteBody.isNotBlank() || draftHighlightQuote.isNotBlank()) {
+                                                com.example.data.PivaPersonalizedRankingEngine.addHighlightNote(
+                                                    url = effectiveUrl,
+                                                    title = effectiveTitle,
+                                                    domain = effectiveDomain,
+                                                    noteText = draftNoteBody.ifBlank { "Saved highlight" },
+                                                    quoteExcerpt = draftHighlightQuote
+                                                )
+                                                draftHighlightQuote = ""
+                                                draftNoteBody = ""
+                                                actionStatusBanner = "Highlight note saved locally."
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("browser_add_note_button")
+                                    ) {
+                                        Text("Save")
+                                    }
+                                }
+
+                                pageNotes.take(4).forEach { note ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                if (note.quoteExcerpt.isNotBlank()) {
+                                                    Text(
+                                                        text = "\"${note.quoteExcerpt}\"",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = note.noteText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    com.example.data.PivaPersonalizedRankingEngine.deleteHighlightNote(note.id)
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "Delete note",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1065,12 +1967,87 @@ fun ZeroTracePrivacyWebReader(
                 }
             }
 
-            val page = parsedPage
-            if (page != null) {
-                val galleryImages = page.articleImages
+            if (actionStatusBanner != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = actionStatusBanner.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { actionStatusBanner = null }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss status",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
-                // Rich In-App Original Post View with Hero Image, Multi-Image Visual Gallery & Inline Article Photos
-                LazyColumn(
+            if (showLiveInteractiveWebView) {
+                val targetWebUrl = activeUrl
+
+                if (liveBrowserProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { liveBrowserProgress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                PivaGeckoWebPane(
+                    url = targetWebUrl,
+                    isDarkTheme = browserEcosystemState.settings.forceDarkModeWebEnabled,
+                    useTrackingProtection = siteShieldOn,
+                    usePrivateMode = false,
+                    reloadSignal = reloadTrigger,
+                    onControllerReady = { controller ->
+                        geckoController = controller
+                    },
+                    onUrlChanged = { nextUrl ->
+                        liveBrowserUrl = nextUrl
+                    },
+                    onTitleChanged = { nextTitle ->
+                        liveBrowserTitle = nextTitle
+                    },
+                    onProgressChanged = { pct ->
+                        liveBrowserProgress = pct
+                    },
+                    onHistoryStateChanged = { canBack, canFwd ->
+                        liveCanGoBack = canBack
+                        liveCanGoForward = canFwd
+                    },
+                    onSecurityChanged = { secure ->
+                        liveIsSecure = secure
+                    },
+                    onContentBlockedDelta = { delta ->
+                        pageBlockedCount += delta
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f)
+                        .testTag("reader_interactive_webview")
+                )
+            } else {
+                val page = parsedPage
+                if (page != null) {
+                    val galleryImages = page.articleImages
+
+                    // Rich In-App Original Post View with Hero Image, Multi-Image Visual Gallery & Inline Article Photos
+                    LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
                         .weight(1f)
@@ -1081,24 +2058,48 @@ fun ZeroTracePrivacyWebReader(
                     item {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "https://${page.domain} • ${page.wordCount} words • ${page.estimatedReadMinutes} min read",
+                                text = "Fast Reader • https://${page.domain} • ${page.wordCount} words • ${page.estimatedReadMinutes} min read",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
+                                color = readerAccentColor,
+                                fontWeight = FontWeight.Bold
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FilledTonalButton(
+                                onClick = { showLiveInteractiveWebView = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("fast_reader_open_live_website_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Open Live Website (${page.domain}) in Full Browser",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = page.title,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontSize = (readerStyle.fontSizeSp + 7).sp,
+                                    lineHeight = ((readerStyle.fontSizeSp + 7) * 1.25f).sp
+                                ),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = readerTextColor
                             )
                             if (page.metaDescription.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = page.metaDescription,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = (readerStyle.fontSizeSp - 1).coerceAtLeast(13).sp,
+                                        lineHeight = ((readerStyle.fontSizeSp - 1).coerceAtLeast(13) * 1.45f).sp
+                                    ),
+                                    color = readerTextColor.copy(alpha = 0.78f)
                                 )
                             }
                             if (!page.heroImageUrl.isNullOrBlank()) {
@@ -1153,13 +2154,13 @@ fun ZeroTracePrivacyWebReader(
                                 Text(
                                     text = block.rawText,
                                     style = when (block.level) {
-                                        1 -> MaterialTheme.typography.titleLarge
-                                        2 -> MaterialTheme.typography.titleMedium
-                                        else -> MaterialTheme.typography.titleSmall
+                                        1 -> MaterialTheme.typography.titleLarge.copy(fontSize = (readerStyle.fontSizeSp + 5).sp)
+                                        2 -> MaterialTheme.typography.titleMedium.copy(fontSize = (readerStyle.fontSizeSp + 3).sp)
+                                        else -> MaterialTheme.typography.titleSmall.copy(fontSize = (readerStyle.fontSizeSp + 1).sp)
                                     },
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = readerAccentColor,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(top = 8.dp)
+                                    modifier = Modifier.padding(top = 10.dp)
                                 )
                             }
 
@@ -1167,9 +2168,11 @@ fun ZeroTracePrivacyWebReader(
                                 Column {
                                     Text(
                                         text = block.rawText,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        lineHeight = 24.sp
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontSize = readerFontSp,
+                                            lineHeight = readerLineHeightSp
+                                        ),
+                                        color = readerTextColor
                                     )
                                     if (index > 0 && index % 6 == 0) {
                                         val inlineImgIdx = (index / 6)
@@ -1200,14 +2203,17 @@ fun ZeroTracePrivacyWebReader(
                                 ) {
                                     Text(
                                         text = "•",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = readerFontSp),
+                                        color = readerAccentColor,
                                         modifier = Modifier.padding(end = 8.dp)
                                     )
                                     Text(
                                         text = block.rawText,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = readerFontSp,
+                                            lineHeight = readerLineHeightSp
+                                        ),
+                                        color = readerTextColor
                                     )
                                 }
                             }
@@ -1324,6 +2330,7 @@ fun ZeroTracePrivacyWebReader(
                             }
                         }
                     }
+                }
                 }
             }
         }

@@ -6,46 +6,14 @@ service cloud.firestore {
     // ===============================================================
     //
     // Collection: /search_documents/{docId}
-    // Fields:
-    //   - userId: string (required, matches request.auth.uid)
-    //   - url: string (required, 1..2048 chars)
-    //   - canonicalUrl: string (required, 1..2048 chars)
-    //   - title: string (required, 1..500 chars)
-    //   - snippet: string (required, 0..5000 chars)
-    //   - summaryPoints: list of strings (required, <= 20 items)
-    //   - keywords: list of strings (required, <= 80 items)
-    //   - sourceType: string in ['web', 'encyclopedia', 'social', 'map']
-    //   - platform: string in ['website', 'wikipedia', 'britannica', 'youtube', 'facebook', 'x', 'linkedin', 'maps']
-    //   - domain: string (required, 1..255 chars)
-    //   - authorOrHandle: string (required, 0..255 chars)
-    //   - publishedAt: string (required, 1..64 chars)
-    //   - fetchedAt: timestamp (required, <= request.time)
-    //   - contentHash: string (required, 1..128 chars)
-    //   - placeMeta: optional map (address, rating, category, hours, lat, lng)
-    //   - previewMeta: optional map (siteName, faviconUrl, imageUrl, liveExcerpt)
-    //   - scores: map (relevance, authority, freshness, trustScore, finalRankScore)
-    //
+    // Collection: /crawled_pages/{pageId}
+    // Collection: /domain_graph/{domainId}
+    // Collection: /knowledge_entities/{entityId}
     // Collection: /crawl_queue/{queueId}
-    // Fields:
-    //   - userId: string (required, matches request.auth.uid)
-    //   - url: string (required, 1..2048 chars)
-    //   - domain: string (required, 1..255 chars)
-    //   - sourceType: string in ['web', 'encyclopedia', 'social', 'map']
-    //   - status: string in ['pending', 'crawled', 'blocked', 'error']
-    //   - priority: number (required, 1..100)
-    //   - nextCrawlAt: string (required, 1..64 chars)
-    //   - retryCount: number (required, 0..50)
-    //   - updatedAt: timestamp (required, <= request.time)
-    //
     // Collection: /users/{userId}/user_history/{historyId}
-    // Fields:
-    //   - userId: string (required, matches path userId)
-    //   - query: string (required, 1..500 chars)
-    //   - sourceFilter: string (required, 1..64 chars)
-    //   - savedUrl: string (required, 0..2048 chars)
-    //   - savedTitle: string (required, 0..500 chars)
-    //   - resultCount: number (required, 0..100000)
-    //   - createdAt: timestamp (required, <= request.time)
+    // Collection: /users/{userId}/crawled_pages/{pageId}
+    // Collection: /users/{userId}/search_history/{historyId}
+    // Collection: /users/{userId}/bookmarks/{bookmarkId}
     // ===============================================================
 
     function isAuthenticated() {
@@ -66,6 +34,10 @@ service cloud.firestore {
 
     function isValidPlatform(p) {
       return p is string && p in ['website', 'wikipedia', 'britannica', 'youtube', 'facebook', 'x', 'linkedin', 'maps'];
+    }
+
+    function isValidContentType(ct) {
+      return ct is string && ct in ['web', 'news', 'academic', 'video', 'image', 'place', 'code'];
     }
 
     function isValidScoresMap(s) {
@@ -108,6 +80,88 @@ service cloud.firestore {
         && (!('placeMeta' in data) || data.placeMeta is map)
         && (!('previewMeta' in data) || data.previewMeta is map)
         && isValidScoresMap(data.scores);
+    }
+
+    function isValidIndexedCrawledPage(data) {
+      return data.keys().hasAll([
+          'userId', 'url', 'canonicalUrl', 'domain', 'title', 'description',
+          'h1', 'cleanText', 'readerHtml', 'tokens', 'outboundLinks',
+          'inboundAnchorText', 'pageRankScore', 'trustScore', 'wordCount',
+          'language', 'contentType', 'faviconUrl', 'thumbnailUrl',
+          'datePublished', 'lastCrawledAt', 'contentHash'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'url', 'canonicalUrl', 'domain', 'title', 'description',
+          'h1', 'cleanText', 'readerHtml', 'tokens', 'outboundLinks',
+          'inboundAnchorText', 'pageRankScore', 'trustScore', 'wordCount',
+          'language', 'contentType', 'faviconUrl', 'thumbnailUrl',
+          'datePublished', 'lastCrawledAt', 'contentHash'
+        ])
+        && data.userId is string && data.userId == request.auth.uid
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 2048
+        && data.canonicalUrl is string && data.canonicalUrl.size() >= 1 && data.canonicalUrl.size() <= 2048
+        && data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 255
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 500
+        && data.description is string && data.description.size() <= 3000
+        && data.h1 is string && data.h1.size() <= 500
+        && data.cleanText is string && data.cleanText.size() <= 15000
+        && data.readerHtml is string && data.readerHtml.size() <= 20000
+        && data.tokens is list && data.tokens.size() <= 120
+        && data.outboundLinks is list && data.outboundLinks.size() <= 80
+        && data.inboundAnchorText is list && data.inboundAnchorText.size() <= 60
+        && data.pageRankScore is number && data.pageRankScore >= 0 && data.pageRankScore <= 100
+        && data.trustScore is number && data.trustScore >= 0 && data.trustScore <= 100
+        && data.wordCount is number && data.wordCount >= 0 && data.wordCount <= 500000
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 16
+        && isValidContentType(data.contentType)
+        && data.faviconUrl is string && data.faviconUrl.size() <= 2048
+        && data.thumbnailUrl is string && data.thumbnailUrl.size() <= 2048
+        && data.datePublished is string && data.datePublished.size() >= 1 && data.datePublished.size() <= 64
+        && data.lastCrawledAt is timestamp && data.lastCrawledAt <= request.time
+        && data.contentHash is string && data.contentHash.size() >= 1 && data.contentHash.size() <= 128;
+    }
+
+    function isValidDomainGraphNode(data) {
+      return data.keys().hasAll([
+          'userId', 'domain', 'inboundLinkCount', 'outboundLinkCount',
+          'pageRankScore', 'robotsTxtRules', 'crawlDelayMs',
+          'lastRobotsFetchAt', 'isVerifiedHttps', 'trustTier'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'domain', 'inboundLinkCount', 'outboundLinkCount',
+          'pageRankScore', 'robotsTxtRules', 'crawlDelayMs',
+          'lastRobotsFetchAt', 'isVerifiedHttps', 'trustTier'
+        ])
+        && data.userId is string && data.userId == request.auth.uid
+        && data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 255
+        && data.inboundLinkCount is number && data.inboundLinkCount >= 0 && data.inboundLinkCount <= 10000000
+        && data.outboundLinkCount is number && data.outboundLinkCount >= 0 && data.outboundLinkCount <= 10000000
+        && data.pageRankScore is number && data.pageRankScore >= 0 && data.pageRankScore <= 100
+        && data.robotsTxtRules is string && data.robotsTxtRules.size() <= 4000
+        && data.crawlDelayMs is number && data.crawlDelayMs >= 0 && data.crawlDelayMs <= 120000
+        && data.lastRobotsFetchAt is timestamp && data.lastRobotsFetchAt <= request.time
+        && data.isVerifiedHttps is bool
+        && data.trustTier is string && data.trustTier.size() >= 1 && data.trustTier.size() <= 64;
+    }
+
+    function isValidKnowledgeEntityRecord(data) {
+      return data.keys().hasAll([
+          'userId', 'entityName', 'category', 'summary', 'thumbnailUrl',
+          'officialUrl', 'quickFacts', 'relatedQueries', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'entityName', 'category', 'summary', 'thumbnailUrl',
+          'officialUrl', 'quickFacts', 'relatedQueries', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 300
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.summary is string && data.summary.size() <= 5000
+        && data.thumbnailUrl is string && data.thumbnailUrl.size() <= 2048
+        && data.officialUrl is string && data.officialUrl.size() <= 2048
+        && data.quickFacts is list && data.quickFacts.size() <= 30
+        && data.relatedQueries is list && data.relatedQueries.size() <= 20
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidCrawlQueueItem(data) {
@@ -196,6 +250,30 @@ service cloud.firestore {
         && data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidZeroKnowledgeBookmarkVault(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'vaultVersion', 'kdfAlgorithm', 'kdfIterations',
+          'saltHex', 'ivHex', 'ciphertextHex', 'payloadSha256',
+          'deviceLabel', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'vaultVersion', 'kdfAlgorithm', 'kdfIterations',
+          'saltHex', 'ivHex', 'ciphertextHex', 'payloadSha256',
+          'deviceLabel', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.vaultVersion is number && data.vaultVersion >= 1 && data.vaultVersion <= 100
+        && data.kdfAlgorithm is string && data.kdfAlgorithm == 'PBKDF2WithHmacSHA256'
+        && data.kdfIterations is number && data.kdfIterations >= 10000 && data.kdfIterations <= 1000000
+        && data.saltHex is string && data.saltHex.size() >= 16 && data.saltHex.size() <= 128 && data.saltHex.matches('^[0-9a-fA-F]+$')
+        && data.ivHex is string && data.ivHex.size() >= 16 && data.ivHex.size() <= 64 && data.ivHex.matches('^[0-9a-fA-F]+$')
+        && data.ciphertextHex is string && data.ciphertextHex.size() >= 32 && data.ciphertextHex.size() <= 400000 && data.ciphertextHex.matches('^[0-9a-fA-F]+$')
+        && data.payloadSha256 is string && data.payloadSha256.size() == 64 && data.payloadSha256.matches('^[0-9a-fA-F]+$')
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 100
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /search_documents/{docId} {
       allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
       allow create: if isAuthenticated()
@@ -205,6 +283,45 @@ service cloud.firestore {
         && isValidId(docId)
         && resource.data.userId == request.auth.uid
         && isValidSearchDocument(request.resource.data)
+        && request.resource.data.userId == resource.data.userId;
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    match /crawled_pages/{pageId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidId(pageId)
+        && isValidIndexedCrawledPage(request.resource.data);
+      allow update: if isAuthenticated()
+        && isValidId(pageId)
+        && resource.data.userId == request.auth.uid
+        && isValidIndexedCrawledPage(request.resource.data)
+        && request.resource.data.userId == resource.data.userId;
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    match /domain_graph/{domainId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidId(domainId)
+        && isValidDomainGraphNode(request.resource.data);
+      allow update: if isAuthenticated()
+        && isValidId(domainId)
+        && resource.data.userId == request.auth.uid
+        && isValidDomainGraphNode(request.resource.data)
+        && request.resource.data.userId == resource.data.userId;
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    match /knowledge_entities/{entityId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidId(entityId)
+        && isValidKnowledgeEntityRecord(request.resource.data);
+      allow update: if isAuthenticated()
+        && isValidId(entityId)
+        && resource.data.userId == request.auth.uid
+        && isValidKnowledgeEntityRecord(request.resource.data)
         && request.resource.data.userId == resource.data.userId;
       allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
     }
@@ -270,6 +387,19 @@ service cloud.firestore {
         allow update: if isOwner(userId)
           && isValidId(bookmarkId)
           && isValidBookmark(request.resource.data, userId)
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId);
+      }
+
+      match /zk_bookmark_vaults/{vaultId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidId(vaultId)
+          && isValidZeroKnowledgeBookmarkVault(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && isValidId(vaultId)
+          && isValidZeroKnowledgeBookmarkVault(request.resource.data, userId)
           && request.resource.data.userId == resource.data.userId
           && request.resource.data.createdAt == resource.data.createdAt;
         allow delete: if isOwner(userId);

@@ -1,0 +1,99 @@
+services:
+  typesense:
+    image: typesense/typesense:29.1
+    container_name: piva-typesense
+    restart: unless-stopped
+    ports:
+      - "8108:8108"
+    volumes:
+      - ./typesense-data:/data
+    command:
+      - "--data-dir=/data"
+      - "--api-key=${TYPESENSE_API_KEY:-piva-local-dev-key-change-me}"
+      - "--enable-cors"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8108/health | grep -q '\"ok\":true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: piva-searxng
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8080/
+      - SEARXNG_SECRET=${SEARXNG_SECRET:-piva-searxng-secret-key-change-in-prod-928374}
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://localhost:8080/healthz' >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+
+  piva-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: piva-api
+    restart: unless-stopped
+    depends_on:
+      typesense:
+        condition: service_healthy
+      searxng:
+        condition: service_started
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - TYPESENSE_HOST=typesense
+      - TYPESENSE_PORT=8108
+      - TYPESENSE_PROTOCOL=http
+      - TYPESENSE_API_KEY=${TYPESENSE_API_KEY:-piva-local-dev-key-change-me}
+      - SEARXNG_URL=http://searxng:8080
+      - SEARCH_INDEX_ADAPTER=${SEARCH_INDEX_ADAPTER:-typesense}
+      - MEILISEARCH_URL=${MEILISEARCH_URL:-http://meilisearch:7700}
+      - MEILISEARCH_API_KEY=${MEILISEARCH_API_KEY:-}
+      - YACY_URL=${YACY_URL:-http://yacy:8090}
+      - FIRESTORE_DATABASE_ID=${FIRESTORE_DATABASE_ID:-(default)}
+      - GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/firebase-service-account.json
+    volumes:
+      - ./backend/firebase-service-account.json:/run/secrets/firebase-service-account.json:ro
+    command: ["node", "dist/server.js"]
+
+  piva-crawler:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: piva-crawler
+    restart: unless-stopped
+    depends_on:
+      typesense:
+        condition: service_healthy
+    environment:
+      - NODE_ENV=production
+      - TYPESENSE_HOST=typesense
+      - TYPESENSE_PORT=8108
+      - TYPESENSE_PROTOCOL=http
+      - TYPESENSE_API_KEY=${TYPESENSE_API_KEY:-piva-local-dev-key-change-me}
+      - SEARCH_INDEX_ADAPTER=${SEARCH_INDEX_ADAPTER:-typesense}
+      - CRAWLER_ADAPTER=${CRAWLER_ADAPTER:-crawlee}
+      - ENABLE_PLAYWRIGHT_FALLBACK=${ENABLE_PLAYWRIGHT_FALLBACK:-false}
+      - CRAWL_BATCH_SIZE=${CRAWL_BATCH_SIZE:-25}
+      - CRAWL_POLL_INTERVAL_MS=${CRAWL_POLL_INTERVAL_MS:-15000}
+      - CRAWL_MAX_CONCURRENCY=${CRAWL_MAX_CONCURRENCY:-5}
+      - FIRESTORE_DATABASE_ID=${FIRESTORE_DATABASE_ID:-(default)}
+      - GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/firebase-service-account.json
+    volumes:
+      - ./backend/firebase-service-account.json:/run/secrets/firebase-service-account.json:ro
+    command: ["node", "dist/crawler.js"]

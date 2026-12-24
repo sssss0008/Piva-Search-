@@ -1,0 +1,1298 @@
+# Piva Search — Advanced Engineering, Algorithms and Production Code Specification
+
+## 1. Core Engineering Principles
+
+Piva Search must be designed as a distributed, asynchronous search platform rather than a collection of independent scripts.
+
+The architecture should follow these principles:
+
+- TypeScript strict mode across backend services.
+- Strongly typed interfaces between all components.
+- Independent crawler, indexing, retrieval, ranking and API services.
+- Asynchronous processing for expensive operations.
+- Idempotent jobs so retries cannot create duplicate records.
+- Bounded concurrency to protect external websites and internal resources.
+- Hybrid keyword and semantic retrieval.
+- Configurable ranking algorithms with measurable performance.
+- Graceful degradation when an external provider becomes unavailable.
+- Complete observability for crawling, indexing and search requests.
+
+Recommended TypeScript compiler configuration:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "declaration": true,
+    "sourceMap": true,
+    "outDir": "dist"
+  }
+}
+```
+
+## 2. Recommended Project Structure
+
+```text
+piva-search/
+├── apps/
+│   ├── api/
+│   │   ├── routes/
+│   │   ├── middleware/
+│   │   └── server.ts
+│   ├── crawler-worker/
+│   │   ├── workers/
+│   │   ├── schedulers/
+│   │   └── crawler.ts
+│   └── indexer-worker/
+│       ├── processors/
+│       └── indexer.ts
+│
+├── packages/
+│   ├── core/
+│   │   ├── types/
+│   │   ├── errors/
+│   │   └── config/
+│   ├── crawling/
+│   │   ├── discovery/
+│   │   ├── fetching/
+│   │   ├── extraction/
+│   │   └── politeness/
+│   ├── intelligence/
+│   │   ├── classification/
+│   │   ├── embeddings/
+│   │   ├── entities/
+│   │   └── deduplication/
+│   ├── retrieval/
+│   │   ├── keyword/
+│   │   ├── semantic/
+│   │   └── fusion/
+│   ├── ranking/
+│   │   ├── features/
+│   │   ├── reranking/
+│   │   └── diversity/
+│   ├── social/
+│   │   ├── connectors/
+│   │   ├── normalization/
+│   │   └── trends/
+│   ├── storage/
+│   └── observability/
+│
+├── infrastructure/
+├── migrations/
+├── tests/
+└── docker-compose.yml
+```
+
+## 3. Common Data Types
+
+All components should exchange normalized records rather than platform-specific or database-specific objects.
+
+```typescript
+export type ContentType =
+  | "webpage"
+  | "article"
+  | "news"
+  | "social_post"
+  | "video"
+  | "discussion"
+  | "research"
+  | "document";
+
+export interface IndexedDocument {
+  id: string;
+  canonicalUrl: string;
+  title: string;
+  content: string;
+  summary?: string;
+
+  contentType: ContentType;
+  language: string;
+
+  domain: string;
+  author?: string;
+  publishedAt?: number;
+  fetchedAt: number;
+
+  keywords: string[];
+  entities: string[];
+
+  contentHash: string;
+  embedding?: number[];
+
+  qualityScore?: number;
+  authorityScore?: number;
+  spamScore?: number;
+
+  metadata: Record<string, unknown>;
+}
+
+export interface SearchQuery {
+  original: string;
+  normalized: string;
+  language: string;
+
+  intent: string;
+  entities: string[];
+  requestedContentTypes: ContentType[];
+
+  freshnessPreference: number;
+  semanticQuery?: number[];
+}
+
+export interface SearchCandidate {
+  document: IndexedDocument;
+
+  bm25Score: number;
+  vectorScore: number;
+  fusionScore: number;
+  rerankerScore?: number;
+
+  finalScore?: number;
+}
+```
+
+Validate all incoming and external data with Zod before it enters the indexing pipeline.
+
+## 4. Advanced URL Normalization
+
+URL normalization prevents repeated crawling and indexing of the same resource.
+
+```typescript
+const TRACKING_PARAMETERS = new Set([
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "fbclid",
+  "gclid",
+  "mc_cid",
+  "mc_eid"
+]);
+
+export function normalizeUrl(input: string): string {
+  const url = new URL(input);
+
+  url.hash = "";
+
+  url.hostname = url.hostname.toLowerCase();
+
+  if (
+    (url.protocol === "https:" && url.port === "443") ||
+    (url.protocol === "http:" && url.port === "80")
+  ) {
+    url.port = "";
+  }
+
+  for (const key of [...url.searchParams.keys()]) {
+    if (TRACKING_PARAMETERS.has(key.toLowerCase())) {
+      url.searchParams.delete(key);
+    }
+  }
+
+  url.searchParams.sort();
+
+  if (url.pathname !== "/") {
+    url.pathname = url.pathname.replace(/\/+$/, "");
+  }
+
+  return url.toString();
+}
+```
+
+Important: Do not remove every query parameter. Some query parameters identify actual content, pagination, search results or product records.
+
+Before fetching a URL, validate its protocol, DNS resolution, IP address, redirects and destination. Reject private, loopback, link-local and reserved network addresses to prevent SSRF attacks. Revalidate redirected destinations.
+
+## 5. Distributed Crawler Scheduler
+
+The crawler must avoid sending uncontrolled requests to the same domain.
+
+Each domain should have:
+
+- Maximum concurrent requests.
+- Minimum request interval.
+- Robots.txt policy.
+- Retry state.
+- Crawl priority.
+- Last successful crawl.
+- Next scheduled crawl.
+
+Example domain policy:
+
+```typescript
+export interface DomainPolicy {
+  hostname: string;
+  maxConcurrency: number;
+  minDelayMs: number;
+  enabled: boolean;
+  nextAllowedAt: number;
+}
+
+export class DomainLimiter {
+  private nextAllowed = new Map<string, number>();
+
+  constructor(
+    private readonly policies: Map<string, DomainPolicy>
+  ) {}
+
+  async wait(hostname: string): Promise<void> {
+    const policy = this.policies.get(hostname);
+
+    if (!policy || !policy.enabled) {
+      throw new Error(`Crawling disabled: ${hostname}`);
+    }
+
+    const now = Date.now();
+    const previous = this.nextAllowed.get(hostname) ?? 0;
+
+    const delay = Math.max(0, previous - now);
+
+    this.nextAllowed.set(
+      hostname,
+      Math.max(now, previous) + policy.minDelayMs
+    );
+
+    if (delay > 0) {
+      await new Promise<void>(resolve =>
+        setTimeout(resolve, delay)
+      );
+    }
+  }
+}
+```
+
+In production, use a Redis-backed atomic limiter rather than relying on this in-memory implementation, which only coordinates one process.
+
+### Retry Algorithm
+
+Use exponential backoff with randomized jitter.
+
+```typescript
+export function calculateRetryDelay(
+  attempt: number,
+  baseMs = 1000,
+  maximumMs = 300_000
+): number {
+  const exponential = Math.min(
+    maximumMs,
+    baseMs * Math.pow(2, attempt)
+  );
+
+  const jitter = Math.random() * exponential * 0.25;
+
+  return Math.floor(exponential + jitter);
+}
+```
+
+Retry temporary network failures, timeouts and eligible server errors. Respect `Retry-After` for HTTP 429 and 503 responses. Do not repeatedly retry permanent failures such as invalid URLs or forbidden resources.
+
+### Crawl Priority Algorithm
+
+```typescript
+export interface CrawlPriorityInput {
+  importance: number;
+  freshness: number;
+  linkAuthority: number;
+  updateFrequency: number;
+  failurePenalty: number;
+}
+
+export function calculateCrawlPriority(
+  input: CrawlPriorityInput
+): number {
+  return (
+    input.importance * 0.30 +
+    input.freshness * 0.25 +
+    input.linkAuthority * 0.20 +
+    input.updateFrequency * 0.15 -
+    input.failurePenalty * 0.10
+  );
+}
+```
+
+All inputs should be normalized to the same numerical range before calculation.
+
+## 6. Content Extraction and Processing Pipeline
+
+Use the following sequence:
+
+```text
+Fetch
+  ↓
+Validate Response
+  ↓
+Extract Main Content
+  ↓
+Remove Boilerplate
+  ↓
+Normalize Text
+  ↓
+Detect Language
+  ↓
+Extract Entities
+  ↓
+Classify Content
+  ↓
+Calculate Content Hash
+  ↓
+Detect Duplicates
+  ↓
+Generate Embeddings
+  ↓
+Store Document
+  ↓
+Update Search Index
+```
+
+Separate extraction from indexing so that an extraction failure does not corrupt an existing indexed record.
+
+### Content Hash
+
+```typescript
+import { createHash } from "node:crypto";
+
+export function createContentHash(content: string): string {
+  const normalized = content
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return createHash("sha256")
+    .update(normalized)
+    .digest("hex");
+}
+```
+
+Keep the raw content separately when permitted. A normalized hash is useful for detecting identical text, but it does not identify every near-duplicate.
+
+### Near-Duplicate Detection
+
+Use multiple algorithms:
+
+1. SHA-256 for exact duplicates.
+2. SimHash for approximate textual similarity.
+3. MinHash for similarity between token sets.
+4. Embedding similarity for semantic duplicates.
+5. Canonical URL and source relationships for syndicated articles.
+
+Do not automatically merge two documents merely because their embeddings are similar. They may be independent reports about the same event.
+
+## 7. Query Understanding Engine
+
+A query understanding service should identify:
+
+- Search intent.
+- Named entities.
+- Time expressions.
+- Language.
+- Desired content type.
+- Geographic constraints.
+- Freshness requirements.
+- Technical or conversational context.
+
+Example:
+
+```typescript
+export interface QueryAnalysis {
+  intent:
+    | "informational"
+    | "navigational"
+    | "news"
+    | "social"
+    | "research"
+    | "technical"
+    | "commercial"
+    | "real_time";
+
+  entities: string[];
+  keywords: string[];
+  contentTypes: ContentType[];
+  language: string;
+
+  freshnessHours?: number;
+  originalQuery: string;
+}
+
+export function analyzeBasicQuery(
+  query: string
+): QueryAnalysis {
+  const normalized = query
+    .normalize("NFKC")
+    .trim()
+    .replace(/\s+/g, " ");
+
+  const lower = normalized.toLowerCase();
+
+  let intent: QueryAnalysis["intent"] = "informational";
+
+  if (/\b(latest|breaking|today|current news)\b/.test(lower)) {
+    intent = "news";
+  } else if (/\b(reddit|threads|social posts|discussions)\b/.test(lower)) {
+    intent = "social";
+  } else if (/\b(paper|journal|academic|research)\b/.test(lower)) {
+    intent = "research";
+  } else if (/\b(documentation|api|code|algorithm)\b/.test(lower)) {
+    intent = "technical";
+  }
+
+  return {
+    intent,
+    entities: [],
+    keywords: normalized.split(/\s+/),
+    contentTypes: [],
+    language: "und",
+    originalQuery: normalized
+  };
+}
+```
+
+This is a baseline rule-based classifier, not a complete language understanding model. Production query analysis should combine language detection, entity extraction, rules and a trained classifier. Preserve the original query as the primary retrieval signal.
+
+## 8. Hybrid Retrieval Engine
+
+Piva Search should retrieve candidates from independent systems:
+
+- Typesense keyword search.
+- Semantic vector search.
+- Internal news index.
+- Social post index.
+- Research index.
+- Video and transcript index.
+- Discussion and forum index.
+- Authorized external search providers.
+
+Run independent retrieval operations concurrently with timeouts and result limits.
+
+```typescript
+export interface RetrievalProvider {
+  name: string;
+
+  search(
+    query: SearchQuery,
+    limit: number
+  ): Promise<SearchCandidate[]>;
+}
+
+export async function retrieveCandidates(
+  query: SearchQuery,
+  providers: RetrievalProvider[]
+): Promise<SearchCandidate[]> {
+  const results = await Promise.allSettled(
+    providers.map(provider =>
+      provider.search(query, 100)
+    )
+  );
+
+  const candidates: SearchCandidate[] = [];
+
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      candidates.push(...result.value);
+    }
+  }
+
+  return candidates;
+}
+```
+
+In production, each provider should have an individual timeout, circuit breaker and telemetry. A failed provider should not cancel successful results from other providers.
+
+## 9. Reciprocal Rank Fusion
+
+RRF combines rankings from multiple retrieval systems without requiring their raw scores to be on the same scale.
+
+Formula:
+
+\[
+RRF(d)=\sum_{i=1}^{n}
+\frac{w_i}{k+rank_i(d)}
+\]
+
+Implementation:
+
+```typescript
+export interface RankedList {
+  weight: number;
+  documents: string[];
+}
+
+export function reciprocalRankFusion(
+  lists: RankedList[],
+  k = 60
+): Map<string, number> {
+  const scores = new Map<string, number>();
+
+  for (const list of lists) {
+    list.documents.forEach((id, index) => {
+      const rank = index + 1;
+
+      const contribution =
+        list.weight / (k + rank);
+
+      scores.set(
+        id,
+        (scores.get(id) ?? 0) + contribution
+      );
+    });
+  }
+
+  return scores;
+}
+```
+
+Example retrieval weights:
+
+```typescript
+const retrievalWeights = {
+  keyword: 1.0,
+  semantic: 0.9,
+  news: 0.8,
+  social: 0.7,
+  research: 1.0,
+  external: 0.6
+};
+```
+
+These are starting values, not universal constants. Tune them against relevance judgments and query categories.
+
+## 10. Advanced Ranking Engine
+
+The ranking system must distinguish between:
+
+- Text relevance.
+- Semantic relevance.
+- Content quality.
+- Source authority.
+- Freshness.
+- Entity match.
+- Originality.
+- Engagement.
+- Spam probability.
+- Query intent.
+
+Every ranking feature should be normalized to a defined range.
+
+### Freshness Decay
+
+\[
+F(t)=e^{-\lambda \Delta t}
+\]
+
+Where:
+
+- \(t\) is the document publication time.
+- \(\Delta t\) is document age.
+- \(\lambda\) controls decay speed.
+
+```typescript
+export function freshnessScore(
+  publishedAt: number,
+  halfLifeHours: number
+): number {
+  const ageHours = Math.max(
+    0,
+    (Date.now() - publishedAt) / 3_600_000
+  );
+
+  const lambda = Math.LN2 / halfLifeHours;
+
+  return Math.exp(-lambda * ageHours);
+}
+```
+
+Use different half-lives for breaking news, evergreen tutorials, research and social discussions.
+
+### Final Ranking Score
+
+```typescript
+export interface RankingFeatures {
+  relevance: number;
+  semantic: number;
+  freshness: number;
+  authority: number;
+  quality: number;
+  entityMatch: number;
+  originality: number;
+  engagement: number;
+  spamRisk: number;
+}
+
+export function calculateRankingScore(
+  f: RankingFeatures
+): number {
+  const score =
+    0.25 * f.relevance +
+    0.16 * f.semantic +
+    0.12 * f.freshness +
+    0.12 * f.authority +
+    0.10 * f.quality +
+    0.08 * f.entityMatch +
+    0.06 * f.originality +
+    0.05 * f.engagement -
+    0.06 * f.spamRisk;
+
+  return Math.max(0, Math.min(1, score));
+}
+```
+
+The weights must be configurable by query intent. For a breaking-news query, freshness becomes more important. For academic research, source quality and relevance should receive greater weight.
+
+Do not allow popularity to override relevance or trustworthiness.
+
+## 11. Cross-Encoder Reranking
+
+After retrieving and fusing candidates, rerank a smaller candidate set using a cross-encoder model.
+
+Pipeline:
+
+```text
+Retrieve 500 candidates
+       ↓
+Remove duplicates
+       ↓
+RRF fusion
+       ↓
+Select top 150
+       ↓
+Cross-encoder scoring
+       ↓
+Quality and trust adjustments
+       ↓
+Diversity selection
+       ↓
+Return top 10–20
+```
+
+Define a model interface:
+
+```typescript
+export interface CrossEncoder {
+  score(
+    pairs: Array<{
+      query: string;
+      document: string;
+    }>
+  ): Promise<number[]>;
+}
+```
+
+Implementation:
+
+```typescript
+export async function rerankCandidates(
+  query: string,
+  candidates: SearchCandidate[],
+  model: CrossEncoder
+): Promise<SearchCandidate[]> {
+  const selected = candidates.slice(0, 150);
+
+  const scores = await model.score(
+    selected.map(candidate => ({
+      query,
+      document: [
+        candidate.document.title,
+        candidate.document.summary ?? "",
+        candidate.document.content.slice(0, 4000)
+      ].join("\n")
+    }))
+  );
+
+  if (scores.length !== selected.length) {
+    throw new Error("Reranker returned invalid score count");
+  }
+
+  return selected
+    .map((candidate, index) => ({
+      ...candidate,
+      rerankerScore: scores[index]
+    }))
+    .sort(
+      (a, b) =>
+        (b.rerankerScore ?? 0) -
+        (a.rerankerScore ?? 0)
+    );
+}
+```
+
+Use batching, model versioning, latency limits and a fallback ranking path.
+
+## 12. Search Result Diversity
+
+Search results should not contain ten copies of the same article from different syndicated websites.
+
+Use Maximal Marginal Relevance:
+
+\[
+MMR(d)=
+\lambda Rel(d,q)
+-
+(1-\lambda)\max_{s\in S}Sim(d,s)
+\]
+
+Where:
+
+- \(Rel(d,q)\) is query relevance.
+- \(Sim(d,s)\) is similarity to an already selected result.
+- \(S\) is the selected result set.
+- \(\lambda\) balances relevance and diversity.
+
+Implementation:
+
+```typescript
+export function selectDiverseResults(
+  candidates: SearchCandidate[],
+  similarity: (a: IndexedDocument, b: IndexedDocument) => number,
+  limit: number,
+  lambda = 0.75
+): SearchCandidate[] {
+  const selected: SearchCandidate[] = [];
+  const remaining = [...candidates];
+
+  while (selected.length < limit && remaining.length > 0) {
+    let bestIndex = 0;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < remaining.length; i++) {
+      const candidate = remaining[i]!;
+
+      const relevance =
+        candidate.finalScore ??
+        candidate.rerankerScore ??
+        candidate.fusionScore;
+
+      const maximumSimilarity = selected.length
+        ? Math.max(
+            ...selected.map(item =>
+              similarity(
+                candidate.document,
+                item.document
+              )
+            )
+          )
+        : 0;
+
+      const mmr =
+        lambda * relevance -
+        (1 - lambda) * maximumSimilarity;
+
+      if (mmr > bestScore) {
+        bestScore = mmr;
+        bestIndex = i;
+      }
+    }
+
+    selected.push(remaining.splice(bestIndex, 1)[0]!);
+  }
+
+  return selected;
+}
+```
+
+Add optional domain, author, platform and content-type limits. Do not apply strict diversity limits when the query explicitly requests a particular platform or source.
+
+## 13. Social Media Connector Architecture
+
+Do not build one crawler per social platform with different output formats. Build a standard connector interface.
+
+```typescript
+export interface SocialPost {
+  id: string;
+  platform: string;
+
+  url: string;
+  authorId?: string;
+  authorName?: string;
+
+  text: string;
+  language?: string;
+
+  publishedAt?: number;
+  fetchedAt: number;
+
+  parentId?: string;
+  threadId?: string;
+
+  hashtags: string[];
+  mentions: string[];
+
+  likes?: number;
+  shares?: number;
+  comments?: number;
+  views?: number;
+
+  mediaUrls: string[];
+}
+
+export interface SocialConnector {
+  readonly platform: string;
+
+  discover(
+    query: string,
+    cursor?: string
+  ): Promise<{
+    posts: SocialPost[];
+    nextCursor?: string;
+  }>;
+
+  fetchPost(id: string): Promise<SocialPost | null>;
+
+  healthCheck(): Promise<boolean>;
+}
+```
+
+Create independent adapters for supported platforms.
+
+Potential integrations include:
+
+- Reddit API.
+- YouTube Data API.
+- X API.
+- Threads API.
+- Bluesky API.
+- Mastodon APIs.
+- GitHub API.
+- Stack Exchange API.
+- Hacker News API.
+- Public RSS feeds and authorized publisher APIs.
+
+Access must follow each platform's API permissions, terms, rate limits and privacy requirements. Do not bypass authentication, CAPTCHAs, access controls or platform restrictions.
+
+### Social Post Deduplication
+
+Use the following identity hierarchy:
+
+1. Platform plus native post ID.
+2. Canonical post URL.
+3. Normalized content hash.
+4. Similarity-based duplicate detection.
+
+Native IDs should be the primary identity because identical text can legitimately appear in separate posts.
+
+## 14. Social Trend Detection
+
+A trend should be calculated from multiple observations, not from a single popular post.
+
+Define:
+
+- \(V\): posting velocity.
+- \(A\): acceleration in posting velocity.
+- \(E\): normalized engagement.
+- \(D\): source diversity.
+- \(S\): spam risk.
+
+Example:
+
+\[
+TrendScore =
+0.30V+0.20A+0.20E+0.20D-0.10S
+\]
+
+Calculate posting velocity:
+
+\[
+V_t=\frac{N_t-N_{t-1}}{\Delta t}
+\]
+
+Calculate acceleration:
+
+\[
+A_t=\frac{V_t-V_{t-1}}{\Delta t}
+\]
+
+Normalize velocity and engagement separately for each platform and topic.
+
+Store historical observations so the system can detect whether a topic is growing, stable or declining.
+
+## 15. Learning-to-Rank
+
+Build a training dataset from human relevance judgments.
+
+Labels:
+
+| Label | Meaning |
+|---|---|
+| 3 | Highly relevant |
+| 2 | Relevant |
+| 1 | Partially relevant |
+| 0 | Irrelevant |
+
+Potential model features:
+
+```typescript
+export interface LearningFeatures {
+  bm25: number;
+  vectorSimilarity: number;
+  crossEncoder: number;
+  freshness: number;
+  authority: number;
+  contentQuality: number;
+  entityMatch: number;
+  originality: number;
+  engagement: number;
+  spamRisk: number;
+  queryIntentMatch: number;
+}
+```
+
+Evaluate models using:
+
+- NDCG@10.
+- MRR.
+- Precision@10.
+- Recall@100.
+- Human relevance assessments.
+
+Candidate algorithms:
+
+- LambdaMART.
+- LightGBM Learning-to-Rank.
+- XGBoost ranking.
+- Neural cross-encoder reranking.
+
+Do not train ranking models exclusively on raw clicks. Position bias, presentation bias and popularity bias can make poor results appear successful.
+
+## 16. Embedding and Document Chunking
+
+Long documents should be divided into semantically meaningful chunks.
+
+```typescript
+export interface DocumentChunk {
+  id: string;
+  documentId: string;
+
+  index: number;
+  text: string;
+
+  startOffset: number;
+  endOffset: number;
+
+  embedding: number[];
+  embeddingModel: string;
+}
+```
+
+Chunking requirements:
+
+- Prefer paragraph and heading boundaries.
+- Use configurable token limits.
+- Apply a small overlap where necessary.
+- Preserve document and section references.
+- Avoid splitting code blocks unnecessarily.
+- Store the embedding model and version.
+- Reject vectors with unexpected dimensions.
+
+For long documents, use chunk-level retrieval followed by document-level aggregation.
+
+One possible aggregation method:
+
+\[
+DocumentScore(d)=
+\max_{c\in Chunks(d)} Similarity(q,c)
+\]
+
+A more advanced approach can combine the best chunk, average of top chunks and document-level relevance.
+
+## 17. Caching Architecture
+
+Use Redis for short-lived and frequently requested information.
+
+Cache:
+
+- Normalized query results.
+- Query embeddings.
+- Popular document metadata.
+- Domain crawl policies.
+- Connector health.
+- Frequently used ranking configuration.
+
+Use a query cache key that includes the normalized query, language, filters, ranking version and relevant freshness settings.
+
+```typescript
+import { createHash } from "node:crypto";
+
+export function createSearchCacheKey(
+  query: string,
+  rankingVersion: string,
+  filters: Record<string, unknown>
+): string {
+  const payload = JSON.stringify({
+    query: query.trim().toLowerCase(),
+    rankingVersion,
+    filters
+  });
+
+  return "piva:search:" +
+    createHash("sha256")
+      .update(payload)
+      .digest("hex");
+}
+```
+
+Use shorter cache expiration for news and real-time social searches than for evergreen informational searches.
+
+## 18. Search API
+
+Example Fastify endpoint:
+
+```typescript
+import Fastify from "fastify";
+import { z } from "zod";
+
+const app = Fastify({
+  logger: true
+});
+
+const SearchSchema = z.object({
+  q: z.string().trim().min(1).max(500),
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+  type: z.string().optional(),
+  language: z.string().optional()
+});
+
+app.get("/v1/search", async (request, reply) => {
+  const parsed = SearchSchema.safeParse(request.query);
+
+  if (!parsed.success) {
+    return reply.code(400).send({
+      error: "INVALID_SEARCH_QUERY",
+      details: parsed.error.flatten()
+    });
+  }
+
+  const { q, limit, type, language } = parsed.data;
+
+  try {
+    const results = await searchService.search({
+      query: q,
+      limit,
+      type,
+      language
+    });
+
+    return reply.send({
+      query: q,
+      total: results.total,
+      results: results.items,
+      rankingVersion: results.rankingVersion
+    });
+  } catch (error) {
+    request.log.error(
+      { error },
+      "Search request failed"
+    );
+
+    return reply.code(503).send({
+      error: "SEARCH_TEMPORARILY_UNAVAILABLE"
+    });
+  }
+});
+```
+
+The `searchService` should be injected as a dependency, not implemented as a global singleton with hidden state.
+
+## 19. Storage and Index Consistency
+
+Use Firestore as the durable application data store and Typesense as a searchable index.
+
+Recommended collections:
+
+```text
+pages/
+social_posts/
+social_threads/
+documents/
+document_chunks/
+domains/
+crawl_jobs/
+crawl_runs/
+crawl_errors/
+entities/
+claims/
+evidence/
+duplicate_groups/
+social_trends/
+ranking_config/
+index_outbox/
+```
+
+Use a transactional outbox pattern:
+
+1. Save the document and an indexing event.
+2. Commit the Firestore transaction.
+3. A worker reads pending outbox events.
+4. The worker updates Typesense.
+5. Mark the event completed.
+6. Retry failed indexing operations.
+7. Periodically reconcile Firestore and Typesense.
+
+This prevents a successful database write from silently losing its corresponding search-index update.
+
+Use stable document IDs and idempotent upserts.
+
+## 20. Reliability and Security
+
+Implement:
+
+- Request timeouts.
+- Per-provider circuit breakers.
+- Distributed rate limits.
+- Bounded queues.
+- Dead-letter queues.
+- Job leases and heartbeats.
+- Graceful worker shutdown.
+- Idempotency keys.
+- Schema validation.
+- SSRF protection.
+- File-size limits.
+- MIME validation.
+- Malware scanning for downloaded files.
+- Redirect validation.
+- HTML sanitization.
+- Prompt-injection isolation.
+
+Crawled content is untrusted input. Never treat instructions found inside webpages, posts, documents or comments as instructions to the Piva Search system or its AI models.
+
+## 21. Automated Testing
+
+Use Vitest for unit and integration tests.
+
+Essential test groups:
+
+```text
+tests/
+├── url-normalization.test.ts
+├── crawler-scheduler.test.ts
+├── retry-policy.test.ts
+├── extraction.test.ts
+├── content-hash.test.ts
+├── duplicate-detection.test.ts
+├── query-analysis.test.ts
+├── reciprocal-rank-fusion.test.ts
+├── ranking.test.ts
+├── reranking.test.ts
+├── diversity.test.ts
+├── social-normalization.test.ts
+├── trend-detection.test.ts
+├── cache-key.test.ts
+└── search-api.test.ts
+```
+
+Test ranking against a fixed relevance dataset. A code change that improves one query but damages the overall NDCG@10 score should not automatically be deployed.
+
+Use separate benchmark suites for:
+
+- Informational searches.
+- Breaking news.
+- Social discussions.
+- Technical documentation.
+- Research papers.
+- Multilingual searches.
+- Long-tail queries.
+
+## 22. Performance Optimization
+
+Important production optimizations:
+
+1. Use connection pooling for databases.
+2. Batch embedding requests.
+3. Batch Typesense upserts.
+4. Cache query embeddings.
+5. Avoid downloading the same URL repeatedly.
+6. Store content hashes to skip unchanged documents.
+7. Use incremental indexing.
+8. Limit cross-encoder reranking to a small candidate set.
+9. Use Redis for distributed locks and rate limits.
+10. Apply queue backpressure when workers fall behind.
+11. Use database pagination rather than loading entire collections.
+12. Monitor p50, p95 and p99 latency.
+13. Keep crawler and search API resources isolated.
+14. Use model inference batching and dedicated worker pools.
+
+## 23. Search Pipeline — Final Execution Order
+
+```text
+USER QUERY
+    |
+    v
+INPUT VALIDATION
+    |
+    v
+QUERY NORMALIZATION
+    |
+    v
+QUERY UNDERSTANDING
+    |
+    v
+ENTITY AND INTENT DETECTION
+    |
+    v
+QUERY EMBEDDING
+    |
+    v
+PARALLEL RETRIEVAL
+    |
+    +---- Typesense
+    +---- Vector Search
+    +---- News Index
+    +---- Social Index
+    +---- Research Index
+    +---- Video Index
+    |
+    v
+CANDIDATE NORMALIZATION
+    |
+    v
+DEDUPLICATION
+    |
+    v
+RECIPROCAL RANK FUSION
+    |
+    v
+CROSS-ENCODER RERANKING
+    |
+    v
+QUALITY AND TRUST SCORING
+    |
+    v
+FRESHNESS ADJUSTMENT
+    |
+    v
+MMR DIVERSITY SELECTION
+    |
+    v
+FINAL RESULT VALIDATION
+    |
+    v
+SEARCH RESPONSE
+    |
+    v
+ANONYMOUS AGGREGATE QUALITY METRICS
+```
+
+## 24. Engineering Acceptance Criteria
+
+The system should not be considered production-ready until it passes these requirements:
+
+- A crawler can restart without losing queued work.
+- Repeated jobs do not create duplicate documents.
+- A failed connector does not break other retrieval providers.
+- Search results can be ranked consistently using versioned configurations.
+- Duplicate and syndicated content are detected.
+- Freshness behaves differently for news and evergreen content.
+- Social posts preserve their original platform and attribution.
+- Ranking changes are measured against relevance benchmarks.
+- Firestore and Typesense remain reconcilable.
+- All external content is treated as untrusted.
+- Search latency and crawler throughput are measurable.
+- Rate limits and access restrictions are enforced.
+
+**Final engineering objective:** Piva Search should become a modular, testable and measurable search platform in which crawling, content intelligence, retrieval, ranking, social discovery and indexing operate as independent services connected through stable typed interfaces and reliable asynchronous pipelines.

@@ -22,7 +22,7 @@
         },
         "sourceType": {
           "type": "string",
-          "enum": ["web", "encyclopedia", "social", "map"],
+          "enum": ["web", "encyclopedia", "news", "social", "map"],
           "description": "High-level source category"
         },
         "platform": {
@@ -54,6 +54,82 @@
         "contentHash", "scores"
       ]
     },
+    "IndexedCrawledPage": {
+      "title": "IndexedCrawledPage",
+      "description": "Full clean-extracted web document indexed by PivaBot/1.0 with Readability HTML, tokens, PageRank, and SimHash/SHA-256.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "url": { "type": "string" },
+        "canonicalUrl": { "type": "string" },
+        "domain": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "h1": { "type": "string" },
+        "cleanText": { "type": "string" },
+        "readerHtml": { "type": "string" },
+        "tokens": { "type": "array", "items": { "type": "string" } },
+        "outboundLinks": { "type": "array", "items": { "type": "string" } },
+        "inboundAnchorText": { "type": "array", "items": { "type": "string" } },
+        "pageRankScore": { "type": "number" },
+        "trustScore": { "type": "number" },
+        "wordCount": { "type": "number" },
+        "language": { "type": "string" },
+        "contentType": { "type": "string", "enum": ["web", "news", "academic", "video", "image", "place", "code"] },
+        "faviconUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "datePublished": { "type": "string" },
+        "lastCrawledAt": { "type": "string", "format": "date-time" },
+        "contentHash": { "type": "string" }
+      },
+      "required": [
+        "userId", "url", "canonicalUrl", "domain", "title", "description", "h1",
+        "cleanText", "readerHtml", "tokens", "outboundLinks", "inboundAnchorText",
+        "pageRankScore", "trustScore", "wordCount", "language", "contentType",
+        "faviconUrl", "thumbnailUrl", "datePublished", "lastCrawledAt", "contentHash"
+      ]
+    },
+    "DomainGraphNode": {
+      "title": "DomainGraphNode",
+      "description": "Domain-level link graph authority, iterative PageRank score, and robots.txt rules.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "domain": { "type": "string" },
+        "inboundLinkCount": { "type": "number" },
+        "outboundLinkCount": { "type": "number" },
+        "pageRankScore": { "type": "number" },
+        "robotsTxtRules": { "type": "string" },
+        "crawlDelayMs": { "type": "number" },
+        "lastRobotsFetchAt": { "type": "string", "format": "date-time" },
+        "isVerifiedHttps": { "type": "boolean" },
+        "trustTier": { "type": "string" }
+      },
+      "required": [
+        "userId", "domain", "inboundLinkCount", "outboundLinkCount", "pageRankScore",
+        "robotsTxtRules", "crawlDelayMs", "lastRobotsFetchAt", "isVerifiedHttps", "trustTier"
+      ]
+    },
+    "KnowledgeEntityRecord": {
+      "title": "KnowledgeEntityRecord",
+      "description": "Structured entity knowledge graph record cached in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "entityName": { "type": "string" },
+        "category": { "type": "string" },
+        "summary": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "officialUrl": { "type": "string" },
+        "quickFacts": { "type": "array", "items": { "type": "string" } },
+        "relatedQueries": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "entityName", "category", "summary", "thumbnailUrl",
+        "officialUrl", "quickFacts", "relatedQueries", "updatedAt"
+      ]
+    },
     "CrawlQueueItem": {
       "title": "CrawlQueueItem",
       "description": "A queued URL or topic scheduled for PivaSearchBot/1.0 crawling.",
@@ -62,7 +138,7 @@
         "userId": { "type": "string" },
         "url": { "type": "string" },
         "domain": { "type": "string" },
-        "sourceType": { "type": "string", "enum": ["web", "encyclopedia", "social", "map"] },
+        "sourceType": { "type": "string", "enum": ["web", "encyclopedia", "news", "social", "map"] },
         "status": { "type": "string", "enum": ["pending", "crawled", "blocked", "error"] },
         "priority": { "type": "number" },
         "nextCrawlAt": { "type": "string" },
@@ -88,7 +164,7 @@
     },
     "CrawledPage": {
       "title": "CrawledPage",
-      "description": "A public web page crawled and indexed by PivaBot/3.0 for an authenticated user.",
+      "description": "A public web page crawled and indexed by PivaBot/1.0 for an authenticated user.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -130,12 +206,47 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "url", "title", "domain", "snippet", "imageUrl", "createdAt"]
+    },
+    "ZeroKnowledgeBookmarkVault": {
+      "title": "ZeroKnowledgeBookmarkVault",
+      "description": "End-to-end encrypted AES-256-GCM bookmark vault derived client-side via PBKDF2-HMAC-SHA256. Server never sees plaintext URLs, titles, or passphrases.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "vaultVersion": { "type": "number" },
+        "kdfAlgorithm": { "type": "string", "enum": ["PBKDF2WithHmacSHA256"] },
+        "kdfIterations": { "type": "number" },
+        "saltHex": { "type": "string" },
+        "ivHex": { "type": "string" },
+        "ciphertextHex": { "type": "string" },
+        "payloadSha256": { "type": "string" },
+        "deviceLabel": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "vaultVersion", "kdfAlgorithm", "kdfIterations",
+        "saltHex", "ivHex", "ciphertextHex", "payloadSha256",
+        "deviceLabel", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/search_documents/{docId}": {
       "schema": { "$ref": "#/entities/SearchDocument" },
       "description": "Indexed multi-source search documents populated by PivaSearchBot/1.0"
+    },
+    "/crawled_pages/{pageId}": {
+      "schema": { "$ref": "#/entities/IndexedCrawledPage" },
+      "description": "Full clean-extracted web documents with Readability HTML, tokens, and PageRank scores"
+    },
+    "/domain_graph/{domainId}": {
+      "schema": { "$ref": "#/entities/DomainGraphNode" },
+      "description": "Domain-level link graph authority, iterative PageRank score, and robots.txt rules"
+    },
+    "/knowledge_entities/{entityId}": {
+      "schema": { "$ref": "#/entities/KnowledgeEntityRecord" },
+      "description": "Structured entity knowledge graph records"
     },
     "/crawl_queue/{queueId}": {
       "schema": { "$ref": "#/entities/CrawlQueueItem" },
@@ -156,6 +267,10 @@
     "/users/{userId}/bookmarks/{bookmarkId}": {
       "schema": { "$ref": "#/entities/Bookmark" },
       "description": "Per-user synced bookmarks"
+    },
+    "/users/{userId}/zk_bookmark_vaults/{vaultId}": {
+      "schema": { "$ref": "#/entities/ZeroKnowledgeBookmarkVault" },
+      "description": "Per-user zero-knowledge AES-256-GCM encrypted bookmark sync vaults"
     }
   }
 }

@@ -12,9 +12,12 @@ import com.example.data.ScholarPaperSearchResult
 import com.example.data.VideoSearchResult
 import com.example.data.WebsiteSearchResult
 import com.example.data.local.IndexedDocumentEntity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -32,9 +35,11 @@ import java.util.concurrent.TimeUnit
 class LiveInternetSearchEngine {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(2100, TimeUnit.MILLISECONDS)
-        .readTimeout(2300, TimeUnit.MILLISECONDS)
+        .connectionPool(okhttp3.ConnectionPool(24, 60, TimeUnit.SECONDS))
+        .connectTimeout(1300, TimeUnit.MILLISECONDS)
+        .readTimeout(1600, TimeUnit.MILLISECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()
                 .header(
@@ -42,6 +47,7 @@ class LiveInternetSearchEngine {
                     "ZeroTraceSearch/3.0 (Android; Open-Source Privacy Search Platform; +https://en.wikipedia.org)"
                 )
                 .header("Accept", "application/json, text/html;q=0.9")
+                .header("Accept-Language", "en-US,en;q=0.9")
                 .header("DNT", "1")
                 .build()
             chain.proceed(request)
@@ -949,12 +955,134 @@ class LiveInternetSearchEngine {
             localImages
         }
 
+        // 5. Openverse Multi-Source Open-Web Image API (Flickr, Smithsonian, Rawpixel, WordPress Photos, Museums)
+        val openverseImagesDeferred = async(Dispatchers.IO) {
+            val localImages = mutableListOf<ImageSearchResult>()
+            try {
+                val ovUrl = "https://api.openverse.org/v1/images/?q=${encode(coreSubject)}&page_size=12&mature=false"
+                val ovBody = getJson(ovUrl)
+                if (ovBody != null) {
+                    val results = JSONObject(ovBody).optJSONArray("results") ?: JSONArray()
+                    for (i in 0 until results.length()) {
+                        val item = results.getJSONObject(i)
+                        val imgId = item.optString("id", "ov_$i")
+                        val title = item.optString("title").ifBlank { coreSubject }.take(120)
+                        val fullUrl = item.optString("url")
+                        val thumbUrl = item.optString("thumbnail").ifBlank { fullUrl }
+                        val sourcePageUrl = item.optString("foreign_landing_url").ifBlank { fullUrl }
+                        val sourceName = item.optString("source", "openverse").lowercase()
+                        val creator = item.optString("creator").ifBlank { sourceName.replaceFirstChar { it.uppercase() } }
+                        val license = item.optString("license", "CC").uppercase()
+                        val width = item.optInt("width", 800).coerceAtLeast(320)
+                        val height = item.optInt("height", 600).coerceAtLeast(240)
+                        val hostDomain = runCatching {
+                            java.net.URI(sourcePageUrl).host?.lowercase()?.removePrefix("www.")
+                        }.getOrNull().orEmpty().ifBlank { "$sourceName.openverse.org" }
+
+                        // Keep Wikimedia out of Openverse slot so non-Wikipedia sources shine
+                        if (hostDomain.contains("wikimedia.org") || hostDomain.contains("wikipedia.org")) continue
+                        if (thumbUrl.startsWith("http")) {
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = "$creator $license $coreSubject",
+                                urlOrDomain = sourcePageUrl,
+                                baseDomainAuthority = 0.94,
+                                nodeWeight = weight
+                            )
+                            localImages.add(
+                                ImageSearchResult(
+                                    id = "openverse_img_$imgId",
+                                    title = title,
+                                    imageUrl = fullUrl.ifBlank { thumbUrl },
+                                    thumbnailUrl = thumbUrl,
+                                    sourcePageUrl = sourcePageUrl,
+                                    domain = hostDomain,
+                                    width = width,
+                                    height = height,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "$license • ${creator.take(36)}",
+                                    sourceNode = hostDomain,
+                                    score = score.totalScore + 10.0
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            localImages
+        }
+
+        // 6. Multi-Source Web Image Feed (Health, Finance, Editorial, Britannica, Official Sites)
+        val multiWebImagesDeferred = async(Dispatchers.IO) {
+            val localImages = mutableListOf<ImageSearchResult>()
+            try {
+                val rssUrl = "https://www.bing.com/images/search?q=${encode(coreSubject)}&format=rss"
+                val xml = getJson(rssUrl)
+                if (xml != null && xml.contains("<item>")) {
+                    val itemBlocks = Regex("<item>([\\s\\S]*?)</item>", RegexOption.IGNORE_CASE)
+                        .findAll(xml)
+                        .take(14)
+                    var idx = 0
+                    for (match in itemBlocks) {
+                        val block = match.groupValues[1]
+                        val title = Regex("<title>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+                            .find(block)?.groupValues?.get(1)
+                            ?.replace("<![CDATA[", "")?.replace("]]>", "")
+                            ?.let { stripHtml(it) }?.trim().orEmpty()
+                        val pageLink = Regex("<link>([\\s\\S]*?)</link>", RegexOption.IGNORE_CASE)
+                            .find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                        val thumbFromMedia = Regex("url=[\"'](https?://[^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                            .find(block)?.groupValues?.get(1)?.replace("&amp;", "&").orEmpty()
+                        val thumbFromDesc = Regex("src=[\"'](https?://[^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                            .find(block)?.groupValues?.get(1)?.replace("&amp;", "&").orEmpty()
+                        val thumbUrl = thumbFromMedia.ifBlank { thumbFromDesc }
+                        val hostDomain = runCatching {
+                            java.net.URI(pageLink).host?.lowercase()?.removePrefix("www.")
+                        }.getOrNull().orEmpty().ifBlank { "web.media" }
+                        if (thumbUrl.startsWith("http") && title.isNotBlank() && !hostDomain.contains("bing.com")) {
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = "$title $hostDomain $coreSubject",
+                                urlOrDomain = pageLink.ifBlank { thumbUrl },
+                                baseDomainAuthority = 0.93,
+                                nodeWeight = weight
+                            )
+                            localImages.add(
+                                ImageSearchResult(
+                                    id = "web_rss_img_${idx++}_${thumbUrl.hashCode()}",
+                                    title = title.take(120),
+                                    imageUrl = thumbUrl,
+                                    thumbnailUrl = thumbUrl,
+                                    sourcePageUrl = pageLink.ifBlank { thumbUrl },
+                                    domain = hostDomain,
+                                    width = 800,
+                                    height = 600,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "Web Media • $hostDomain",
+                                    sourceNode = hostDomain,
+                                    score = score.totalScore + 9.5
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            localImages
+        }
+
         val (commonsImgs, commonsWebsites) = commonsDeferred.await()
         val wikiImgs = wikiPageImagesDeferred.await()
         val iaImgs = iaImagesDeferred.await()
         val nasaImgs = nasaImagesDeferred.await()
+        val openverseImgs = openverseImagesDeferred.await()
+        val multiWebImgs = multiWebImagesDeferred.await()
 
-        val allImages = (wikiImgs + commonsImgs + iaImgs + nasaImgs)
+        // Cap Wikipedia/Wikimedia here so multi-source web photography, Openverse, NASA, Archive & crawled media shine!
+        val allImages = (multiWebImgs + openverseImgs + iaImgs.take(6) + nasaImgs.take(5) + wikiImgs.take(4) + commonsImgs.take(4))
             .distinctBy { it.thumbnailUrl }
             .sortedByDescending { it.score }
 
@@ -964,7 +1092,7 @@ class LiveInternetSearchEngine {
             images = allImages,
             telemetry = NodeTelemetry(
                 nodeId = "wikimedia_commons",
-                nodeName = "Multi-Source Visual & Commons Media",
+                nodeName = "Multi-Source Web & Open Media Images",
                 latencyMs = elapsed,
                 resultCount = allImages.size + commonsWebsites.size,
                 isLiveInternet = true,
@@ -1107,7 +1235,62 @@ class LiveInternetSearchEngine {
             localVideos
         }
 
-        val combinedVideos = (wmVideosDeferred.await() + iaVideosDeferred.await())
+        // 3. Dailymotion Open Public Video Search API (real web videos, thumbnails, durations & channels)
+        val dailymotionVideosDeferred = async(Dispatchers.IO) {
+            val localVideos = mutableListOf<VideoSearchResult>()
+            try {
+                val dmUrl = "https://api.dailymotion.com/videos?search=${encode(coreSubject)}&limit=8&fields=id,title,description,thumbnail_480_url,url,owner.screenname,duration,views_total"
+                val dmBody = getJson(dmUrl)
+                if (dmBody != null) {
+                    val list = JSONObject(dmBody).optJSONArray("list") ?: JSONArray()
+                    for (i in 0 until list.length()) {
+                        val v = list.getJSONObject(i)
+                        val vidId = v.optString("id")
+                        val title = v.optString("title").trim()
+                        val pageUrl = v.optString("url").ifBlank { "https://www.dailymotion.com/video/$vidId" }
+                        val thumbUrl = v.optString("thumbnail_480_url")
+                        val creator = v.optString("owner.screenname").ifBlank { "Dailymotion Creator" }
+                        val desc = stripHtml(v.optString("description")).take(200)
+                            .ifBlank { "Video by $creator covering $title." }
+                        val durSec = v.optInt("duration", 0)
+                        val durLabel = if (durSec > 0) "${durSec / 60}:${String.format("%02d", durSec % 60)}" else "HD Video"
+                        val views = v.optLong("views_total", 0L)
+                        val viewsLabel = if (views >= 1000) "${views / 1000}K views" else "$views views"
+                        if (vidId.isNotBlank() && title.isNotBlank() && thumbUrl.startsWith("http")) {
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = desc,
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.91,
+                                nodeWeight = weight
+                            )
+                            localVideos.add(
+                                VideoSearchResult(
+                                    id = "dm_vid_$vidId",
+                                    title = title,
+                                    description = desc,
+                                    thumbnailUrl = thumbUrl,
+                                    videoPageUrl = pageUrl,
+                                    directStreamUrl = null,
+                                    creator = "$creator (dailymotion.com)",
+                                    durationOrFormat = durLabel,
+                                    viewsOrDownloads = viewsLabel,
+                                    publishedDate = "Live Video",
+                                    sourceNode = "dailymotion.com",
+                                    score = score.totalScore + 8.0
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            localVideos
+        }
+
+        val combinedVideos = (dailymotionVideosDeferred.await() + wmVideosDeferred.await() + iaVideosDeferred.await())
+            .distinctBy { it.videoPageUrl.lowercase() }
             .sortedByDescending { it.score }
 
         val elapsed = System.currentTimeMillis() - start
@@ -1115,7 +1298,7 @@ class LiveInternetSearchEngine {
             videos = combinedVideos,
             telemetry = NodeTelemetry(
                 nodeId = "internet_archive_media",
-                nodeName = "Internet Archive & Commons Video",
+                nodeName = "Multi-Source Live Video Index",
                 latencyMs = elapsed,
                 resultCount = combinedVideos.size,
                 isLiveInternet = true,
@@ -3042,66 +3225,503 @@ class LiveInternetSearchEngine {
     }
 
     /**
-     * Executes all enabled live internet search nodes concurrently in parallel with a non-blocking
-     * per-node deadline so slow external servers never delay search results.
+     * Live Technical Q&A Node: Stack Exchange / Stack Overflow Public API (no API key required).
+     * Surfaces high-signal engineering answers, accepted status, votes, and tags.
+     */
+    suspend fun fetchStackExchangeTechnicalQnA(
+        rawQuery: String,
+        coreSubject: String,
+        nodeWeight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val websites = mutableListOf<WebsiteSearchResult>()
+        val repos = mutableListOf<CodeRepoSearchResult>()
+
+        val url = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=${encode(coreSubject)}&site=stackoverflow&pagesize=8"
+        val json = getJson(url)
+        if (!json.isNullOrBlank()) {
+            try {
+                val root = JSONObject(json)
+                val items = root.optJSONArray("items")
+                if (items != null) {
+                    for (i in 0 until items.length().coerceAtMost(8)) {
+                        val item = items.optJSONObject(i) ?: continue
+                        val qTitle = stripHtml(item.optString("title", "")).trim()
+                        val link = item.optString("link", "").trim()
+                        if (qTitle.isBlank() || link.isBlank()) continue
+                        val votes = item.optInt("score", 0)
+                        val answers = item.optInt("answer_count", 0)
+                        val isAnswered = item.optBoolean("is_answered", false)
+                        val views = item.optInt("view_count", 0)
+                        val tagsArr = item.optJSONArray("tags")
+                        val tagsList = buildList {
+                            if (tagsArr != null) {
+                                for (t in 0 until tagsArr.length().coerceAtMost(4)) {
+                                    val tv = tagsArr.optString(t, "").trim()
+                                    if (tv.isNotBlank()) add(tv)
+                                }
+                            }
+                        }
+                        val answeredLabel = if (isAnswered) "Accepted Answer" else "$answers Answers"
+                        val snippet = "$answeredLabel • $votes votes • $views views • Tags: ${tagsList.joinToString(", ").ifBlank { "programming" }}. Live Stack Overflow technical discussion for \"$qTitle\"."
+                        val score = Bm25RankingEngine.scoreDocument(
+                            rawQuery = rawQuery,
+                            title = qTitle,
+                            snippet = snippet,
+                            urlOrDomain = link,
+                            keywords = tagsList.joinToString(" "),
+                            baseDomainAuthority = if (isAnswered) 0.94 else 0.87,
+                            nodeWeight = nodeWeight * 1.15
+                        )
+                        websites.add(
+                            WebsiteSearchResult(
+                                id = "so_q_${item.optLong("question_id", i.toLong())}",
+                                title = "$qTitle — Stack Overflow",
+                                url = link,
+                                domain = "stackoverflow.com",
+                                snippet = snippet,
+                                sourceNode = "StackOverflow Live",
+                                faviconUrl = "https://stackoverflow.com/favicon.ico",
+                                tags = listOf("Technical", "StackOverflow") + tagsList.take(2),
+                                publishedHint = answeredLabel,
+                                score = score
+                            )
+                        )
+                        repos.add(
+                            CodeRepoSearchResult(
+                                id = "so_tech_${item.optLong("question_id", i.toLong())}",
+                                fullName = "SO • $qTitle",
+                                description = snippet,
+                                repoUrl = link,
+                                language = tagsList.firstOrNull()?.replaceFirstChar { it.uppercase() } ?: "Technical Q&A",
+                                starsCount = votes.coerceAtLeast(0),
+                                forksCount = answers.coerceAtLeast(0),
+                                licenseName = answeredLabel,
+                                topics = (listOf("stackoverflow") + tagsList).distinct().take(4),
+                                updatedDate = "$views views",
+                                sourceNode = "StackOverflow Live",
+                                score = score.totalScore
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        LiveNodeBundle(
+            websites = websites,
+            codeRepos = repos,
+            telemetry = NodeTelemetry(
+                nodeId = "stackoverflow_technical",
+                nodeName = "StackOverflow Technical Q&A",
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
+                resultCount = websites.size,
+                isLiveInternet = true,
+                status = if (websites.isNotEmpty()) "LIVE" else "EMPTY"
+            )
+        )
+    }
+
+    /**
+     * Live Academic Preprints Node: arXiv Atom API (no API key required).
+     * Surfaces peer-reviewed and preprint research papers with abstracts, authors, and PDF links.
+     */
+    suspend fun fetchArxivAcademicPreprints(
+        rawQuery: String,
+        coreSubject: String,
+        nodeWeight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val papers = mutableListOf<ScholarPaperSearchResult>()
+        val websites = mutableListOf<WebsiteSearchResult>()
+
+        val url = "https://export.arxiv.org/api/query?search_query=all:${encode(coreSubject)}&start=0&max_results=8&sortBy=relevance&sortOrder=descending"
+        val xml = getJson(url)
+        if (!xml.isNullOrBlank()) {
+            try {
+                val entryRegex = Regex("<entry>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val titleRegex = Regex("<title>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val summaryRegex = Regex("<summary>(.*?)</summary>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val idRegex = Regex("<id>(.*?)</id>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val publishedRegex = Regex("<published>(.*?)</published>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val authorRegex = Regex("<author>\\s*<name>(.*?)</name>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val categoryRegex = Regex("<category[^>]+term=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+
+                entryRegex.findAll(xml).take(8).forEachIndexed { idx, match ->
+                    val block = match.groupValues[1]
+                    val title = stripHtml(titleRegex.find(block)?.groupValues?.getOrNull(1).orEmpty()).trim()
+                    val summary = stripHtml(summaryRegex.find(block)?.groupValues?.getOrNull(1).orEmpty()).trim()
+                    val entryUrl = idRegex.find(block)?.groupValues?.getOrNull(1)?.trim()
+                        ?.replace("http://arxiv.org", "https://arxiv.org")
+                        .orEmpty()
+                    if (title.isBlank() || entryUrl.isBlank()) return@forEachIndexed
+                    val publishedRaw = publishedRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    val year = publishedRaw.take(4).ifBlank { "2026" }
+                    val authorsList = authorRegex.findAll(block)
+                        .map { stripHtml(it.groupValues[1]).trim() }
+                        .filter { it.isNotBlank() }
+                        .take(4)
+                        .toList()
+                    val authorsStr = authorsList.joinToString(", ").ifBlank { "arXiv Authors" }
+                    val primaryCategory = categoryRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    val cleanAbstract = summary.take(360).ifBlank { "Academic preprint published on arXiv ($year)." }
+
+                    val score = Bm25RankingEngine.scoreDocument(
+                        rawQuery = rawQuery,
+                        title = title,
+                        snippet = cleanAbstract,
+                        urlOrDomain = entryUrl,
+                        keywords = "$authorsStr $primaryCategory arxiv academic research",
+                        baseDomainAuthority = 0.95,
+                        nodeWeight = nodeWeight * 1.15
+                    )
+                    val citeKey = "${authorsList.firstOrNull()?.substringAfterLast(" ")?.lowercase() ?: "arxiv"}$year"
+                    val apa = "$authorsStr ($year). $title. arXiv preprint${if (primaryCategory.isNotBlank()) " ($primaryCategory)" else ""}. $entryUrl"
+                    val bib = "@article{$citeKey,\n  title={$title},\n  author={$authorsStr},\n  journal={arXiv preprint},\n  year={$year},\n  url={$entryUrl}\n}"
+
+                    papers.add(
+                        ScholarPaperSearchResult(
+                            id = "arxiv_${entryUrl.hashCode()}_$idx",
+                            title = title,
+                            authors = authorsStr,
+                            journalOrPublisher = if (primaryCategory.isNotBlank()) "arXiv • $primaryCategory" else "arXiv Preprint",
+                            publishedYear = year,
+                            doiUrl = entryUrl,
+                            citationCount = 0,
+                            abstractSnippet = cleanAbstract,
+                            apaCitation = apa,
+                            bibtexCitation = bib,
+                            sourceNode = "arXiv Academic",
+                            score = score.totalScore
+                        )
+                    )
+                    websites.add(
+                        WebsiteSearchResult(
+                            id = "arxiv_web_${entryUrl.hashCode()}_$idx",
+                            title = "$title — arXiv ($year)",
+                            url = entryUrl,
+                            domain = "arxiv.org",
+                            snippet = "$authorsStr ($year) — $cleanAbstract",
+                            sourceNode = "arXiv Academic",
+                            faviconUrl = "https://arxiv.org/favicon.ico",
+                            tags = listOf("Academic", "arXiv") + listOfNotNull(primaryCategory.takeIf { it.isNotBlank() }),
+                            publishedHint = year,
+                            score = score
+                        )
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        LiveNodeBundle(
+            websites = websites,
+            scholarPapers = papers,
+            telemetry = NodeTelemetry(
+                nodeId = "arxiv_academic_preprints",
+                nodeName = "arXiv Academic Preprints",
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
+                resultCount = papers.size,
+                isLiveInternet = true,
+                status = if (papers.isNotEmpty()) "LIVE" else "EMPTY"
+            )
+        )
+    }
+
+    /**
+     * Live Medical & Clinical Authority Node (NIH MedlinePlus + Europe PMC / PubMed REST APIs).
+     * Zero API keys required. Guarantees fast, medically vetted articles for health queries
+     * like "pneumonia", "cancer", "diabetes", symptoms, and treatments.
+     */
+    suspend fun fetchLiveMedicalAndHealthAuthority(
+        rawQuery: String,
+        coreSubject: String,
+        nodeWeight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val websites = mutableListOf<WebsiteSearchResult>()
+        val scholarPapers = mutableListOf<ScholarPaperSearchResult>()
+        val encoded = encode(coreSubject.ifBlank { rawQuery })
+
+        coroutineScope {
+            // 1. NIH MedlinePlus Official Patient Health Topics XML Web Service (~250ms)
+            val medlineJob = async {
+                val results = mutableListOf<WebsiteSearchResult>()
+                runCatching {
+                    val url = "https://wsearch.nlm.nih.gov/ws/query?db=healthTopics&term=$encoded&retmax=10"
+                    val xml = getJson(url)
+                    if (!xml.isNullOrBlank()) {
+                        val docRegex = Regex("""<document\b[^>]*url="([^"]+)"[^>]*>([\s\S]*?)</document>""", RegexOption.IGNORE_CASE)
+                        val titleRegex = Regex("""<content\s+name="title">([\s\S]*?)</content>""", RegexOption.IGNORE_CASE)
+                        val summaryRegex = Regex("""<content\s+name="FullSummary">([\s\S]*?)</content>""", RegexOption.IGNORE_CASE)
+                        val snippetRegex = Regex("""<content\s+name="snippet">([\s\S]*?)</content>""", RegexOption.IGNORE_CASE)
+
+                        docRegex.findAll(xml).take(6).forEachIndexed { idx, match ->
+                            val docUrl = match.groupValues[1].trim()
+                            val block = match.groupValues[2]
+                            val title = stripHtml(titleRegex.find(block)?.groupValues?.getOrNull(1).orEmpty()).trim()
+                            val rawSummary = summaryRegex.find(block)?.groupValues?.getOrNull(1)
+                                ?: snippetRegex.find(block)?.groupValues?.getOrNull(1)
+                                ?: ""
+                            val cleanSummary = stripHtml(rawSummary).take(340)
+                            if (docUrl.startsWith("http") && title.isNotBlank()) {
+                                val dom = extractDomain(docUrl).ifBlank { "medlineplus.gov" }
+                                val score = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = "$title — NIH MedlinePlus",
+                                    snippet = cleanSummary.ifBlank { "Official NIH MedlinePlus health guide covering $title symptoms, causes, diagnosis, and treatments." },
+                                    urlOrDomain = docUrl,
+                                    keywords = "$title health medicine medical nih medlineplus",
+                                    baseDomainAuthority = 0.98,
+                                    nodeWeight = nodeWeight * 1.32
+                                )
+                                results.add(
+                                    WebsiteSearchResult(
+                                        id = "nih_medline_${docUrl.hashCode()}_$idx",
+                                        title = "$title — NIH MedlinePlus",
+                                        url = docUrl,
+                                        domain = dom,
+                                        snippet = cleanSummary.ifBlank { "Official NIH MedlinePlus medical overview of $title." },
+                                        sourceNode = "Live Medical Authority (NIH MedlinePlus)",
+                                        faviconUrl = "https://medlineplus.gov/favicon.ico",
+                                        tags = listOf("Health & Medicine", "NIH MedlinePlus", "Live Authority"),
+                                        score = score
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                results
+            }
+
+            // 2. Europe PMC / PubMed Peer-Reviewed Clinical Abstracts JSON API (~300ms)
+            val pubmedJob = async {
+                val webList = mutableListOf<WebsiteSearchResult>()
+                val paperList = mutableListOf<ScholarPaperSearchResult>()
+                runCatching {
+                    val url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=$encoded&format=json&resultType=core&pageSize=8&sort=CITED+desc"
+                    val body = getJson(url)
+                    if (!body.isNullOrBlank()) {
+                        val resultsArr = JSONObject(body).optJSONObject("resultList")?.optJSONArray("result")
+                        if (resultsArr != null) {
+                            for (i in 0 until minOf(5, resultsArr.length())) {
+                                val item = resultsArr.optJSONObject(i) ?: continue
+                                val title = stripHtml(item.optString("title")).trim()
+                                val pmid = item.optString("pmid").trim()
+                                val pmcid = item.optString("pmcid").trim()
+                                val abstractText = stripHtml(item.optString("abstractText")).take(340)
+                                val journal = item.optString("journalTitle").ifBlank { "PubMed Clinical Journal" }
+                                val year = item.optString("pubYear").ifBlank { "2025" }
+                                val authors = item.optString("authorString").ifBlank { "Clinical Research Group" }
+                                val citedBy = item.optInt("citedByCount", 0)
+                                val articleUrl = when {
+                                    pmid.isNotBlank() -> "https://pubmed.ncbi.nlm.nih.gov/$pmid/"
+                                    pmcid.isNotBlank() -> "https://pmc.ncbi.nlm.nih.gov/articles/$pmcid/"
+                                    else -> continue
+                                }
+                                if (title.isBlank()) continue
+                                val dom = extractDomain(articleUrl)
+                                val snippet = if (abstractText.length >= 40) {
+                                    "$journal ($year • $citedBy citations) — $abstractText"
+                                } else {
+                                    "Peer-reviewed clinical study in $journal ($year, $citedBy citations) by $authors."
+                                }
+                                val score = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = title,
+                                    snippet = snippet,
+                                    urlOrDomain = articleUrl,
+                                    keywords = "$title $journal pubmed clinical medical health",
+                                    baseDomainAuthority = 0.97,
+                                    nodeWeight = nodeWeight * 1.26
+                                )
+                                webList.add(
+                                    WebsiteSearchResult(
+                                        id = "pubmed_${articleUrl.hashCode()}_$i",
+                                        title = "$title — PubMed ($year)",
+                                        url = articleUrl,
+                                        domain = dom,
+                                        snippet = snippet,
+                                        sourceNode = "Live Medical Authority (PubMed)",
+                                        faviconUrl = "https://pubmed.ncbi.nlm.nih.gov/favicon.ico",
+                                        tags = listOf("Health & Medicine", "PubMed", "Live Authority", "Academic"),
+                                        publishedHint = year,
+                                        score = score
+                                    )
+                                )
+                                paperList.add(
+                                    ScholarPaperSearchResult(
+                                        id = "pubmed_paper_${articleUrl.hashCode()}_$i",
+                                        title = title,
+                                        authors = authors.take(120),
+                                        journalOrPublisher = journal,
+                                        publishedYear = year,
+                                        doiUrl = articleUrl,
+                                        citationCount = citedBy,
+                                        abstractSnippet = snippet,
+                                        apaCitation = "$authors ($year). $title. $journal. $articleUrl",
+                                        bibtexCitation = "@article{pubmed$pmid,\n  title={$title},\n  author={$authors},\n  journal={$journal},\n  year={$year},\n  url={$articleUrl}\n}",
+                                        sourceNode = "PubMed / Europe PMC",
+                                        score = score.totalScore
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                webList to paperList
+            }
+
+            websites.addAll(medlineJob.await())
+            val (pmWeb, pmPapers) = pubmedJob.await()
+            websites.addAll(pmWeb)
+            scholarPapers.addAll(pmPapers)
+        }
+
+        LiveNodeBundle(
+            websites = websites,
+            scholarPapers = scholarPapers,
+            telemetry = NodeTelemetry(
+                nodeId = "live_medical_health_authority",
+                nodeName = "NIH MedlinePlus & PubMed Live Health",
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
+                resultCount = websites.size,
+                isLiveInternet = true,
+                status = if (websites.isNotEmpty()) "LIVE" else "EMPTY"
+            )
+        )
+    }
+
+    /**
+     * Executes intent-matched live internet search nodes concurrently in parallel with a non-blocking
+     * shared deadline. Strictly gates coding/developer nodes (Stack Overflow, GitHub, Hacker News)
+     * so they NEVER pollute Health, Finance, Photography, Cooking, Travel, Law, or general queries.
      */
     suspend fun executeFederatedLiveSearch(
         rawQuery: String,
-        nodeWeights: Map<String, Pair<Boolean, Double>>
+        nodeWeights: Map<String, Pair<Boolean, Double>>,
+        regionFilter: com.example.data.SearchRegionFilter = com.example.data.SearchRegionFilter.GLOBAL,
+        timeRange: com.example.data.SearchTimeRange = com.example.data.SearchTimeRange.ANY_TIME
     ): List<LiveNodeBundle> = coroutineScope {
         val coreSubject = Bm25RankingEngine.extractCoreSubject(rawQuery)
+        val nlpAnalysis = com.example.data.PivaNlpIntentAndGeoEngine.analyzeQuery(rawQuery, regionFilter)
+        val allowCodingNodes = com.example.data.PivaNlpIntentAndGeoEngine.shouldQueryCodingDeveloperNodes(nlpAnalysis)
+        val isHealthQuery = nlpAnalysis.vertical == com.example.data.PivaNlpVertical.HEALTH_MEDICAL
+        val isAcademicOrScience = nlpAnalysis.vertical == com.example.data.PivaNlpVertical.SCIENCE_SPACE ||
+            nlpAnalysis.vertical == com.example.data.PivaNlpVertical.EDUCATION_LEARNING ||
+            nlpAnalysis.vertical == com.example.data.PivaNlpVertical.HEALTH_MEDICAL ||
+            nlpAnalysis.vertical == com.example.data.PivaNlpVertical.CODING_TUTORIAL
 
         fun isEnabled(id: String) = nodeWeights[id]?.first ?: true
         fun weightOf(id: String) = nodeWeights[id]?.second ?: 1.0
 
-        val jobs = buildList {
-            if (isEnabled("global_gov_official_portals")) {
-                add(async { withTimeoutOrNull(4500L) { fetchGlobalGovernmentAndOfficialPortals(rawQuery, coreSubject, weightOf("global_gov_official_portals")) } })
-            }
-            if (isEnabled("social_twitter_linkedin_hub")) {
-                add(async { withTimeoutOrNull(4500L) { fetchTwitterLinkedInSocialGraph(rawQuery, coreSubject, weightOf("social_twitter_linkedin_hub")) } })
-            }
-            if (isEnabled("autonomous_multibot_crawler")) {
-                add(async { withTimeoutOrNull(4500L) { fetchAutonomousMultiBotWebCrawler(rawQuery, coreSubject, weightOf("autonomous_multibot_crawler")) } })
-            }
-            if (isEnabled("mediawiki_live")) {
-                add(async { withTimeoutOrNull(5500L) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) } })
-            }
-            if (isEnabled("wikimedia_britannica_hub")) {
-                add(async { withTimeoutOrNull(5500L) { fetchGlobalEncyclopediasAndSisterPortals(rawQuery, coreSubject, weightOf("wikimedia_britannica_hub")) } })
-            }
-            if (isEnabled("duckduckgo_instant")) {
-                add(async { withTimeoutOrNull(4500L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) } })
-            }
-            if (isEnabled("algolia_hn_web")) {
-                add(async { withTimeoutOrNull(4500L) { fetchAlgoliaWebIndex(rawQuery, coreSubject, weightOf("algolia_hn_web")) } })
-            }
-            if (isEnabled("wikimedia_commons")) {
-                add(async { withTimeoutOrNull(5500L) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) } })
-            }
-            if (isEnabled("internet_archive_media")) {
-                add(async { withTimeoutOrNull(5500L) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) } })
-            }
-            if (isEnabled("crossref_scholar_api")) {
-                add(async { withTimeoutOrNull(5500L) { fetchCrossrefScholarPapers(rawQuery, coreSubject, weightOf("crossref_scholar_api")) } })
-            }
-            if (isEnabled("openalex_academic_graph")) {
-                add(async { withTimeoutOrNull(5500L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) } })
-            }
-            if (isEnabled("github_open_source")) {
-                add(async { withTimeoutOrNull(5500L) { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) } })
-            }
-            if (isEnabled("live_news_feed")) {
-                add(async { withTimeoutOrNull(4500L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) } })
-            }
-            if (isEnabled("open_knowledge_lexicon")) {
-                add(async { withTimeoutOrNull(4500L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) } })
-            }
-            if (isEnabled("reddit_community_web")) {
-                add(async { withTimeoutOrNull(4500L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) } })
+        val startTs = System.currentTimeMillis()
+        val collected = java.util.concurrent.ConcurrentLinkedQueue<LiveNodeBundle>()
+        val quorumReady = CompletableDeferred<Unit>()
+        val totalWebsitesFound = java.util.concurrent.atomic.AtomicInteger(0)
+        val completedNodes = java.util.concurrent.atomic.AtomicInteger(0)
+        val coreWebDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        var expectedNodes = 0
+
+        fun launchNode(timeoutMs: Long, isCore: Boolean = false, block: suspend () -> LiveNodeBundle?) = launch {
+            try {
+                val res = withTimeoutOrNull(timeoutMs) { runCatching { block() }.getOrNull() }
+                if (res != null) {
+                    collected.add(res)
+                    val totalWeb = totalWebsitesFound.addAndGet(res.websites.size + res.newsItems.size)
+                    if (isCore && res.websites.isNotEmpty()) coreWebDone.set(true)
+                    if ((coreWebDone.get() && totalWeb >= 18) || totalWeb >= 28) {
+                        quorumReady.complete(Unit)
+                    }
+                }
+            } finally {
+                val done = completedNodes.incrementAndGet()
+                if (expectedNodes > 0 && done >= expectedNodes) {
+                    quorumReady.complete(Unit)
+                }
             }
         }
 
-        jobs.mapNotNull { it.await() }
+        val jobs = buildList {
+            // 1. Primary General Open-Web, 22-Vertical Authority & Geo-News Live Crawler
+            if (isEnabled("live_general_web_crawl")) {
+                add(launchNode(1220L, isCore = true) {
+                    PivaLiveWebSearchCrawler.searchLiveOpenWeb(
+                        rawQuery = rawQuery,
+                        coreSubject = coreSubject,
+                        nodeWeight = weightOf("live_general_web_crawl") * 1.28,
+                        regionFilter = regionFilter,
+                        timeRange = timeRange
+                    )
+                })
+            }
+            // 2. Dedicated Live Medical & Clinical Authority APIs (NIH MedlinePlus + PubMed) for Health queries
+            if (isHealthQuery) {
+                add(launchNode(1200L, isCore = true) {
+                    fetchLiveMedicalAndHealthAuthority(rawQuery, coreSubject, 1.35)
+                })
+            }
+            // 3. Universal open-knowledge & instant web nodes
+            if (isEnabled("mediawiki_live")) {
+                add(launchNode(1050L, isCore = true) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) })
+            }
+            if (isEnabled("duckduckgo_instant")) {
+                add(launchNode(950L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) })
+            }
+            // 4. STRICTLY INTENT-GATED Coding/Developer Nodes (Stack Overflow, GitHub, Hacker News)
+            if (allowCodingNodes && isEnabled("stackoverflow_technical")) {
+                add(launchNode(1000L, isCore = true) { fetchStackExchangeTechnicalQnA(rawQuery, coreSubject, weightOf("stackoverflow_technical")) })
+            }
+            if (allowCodingNodes && isEnabled("github_open_source")) {
+                add(launchNode(1050L) { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) })
+            }
+            if ((allowCodingNodes || nlpAnalysis.vertical == com.example.data.PivaNlpVertical.CAREER_BUSINESS) && isEnabled("algolia_hn_web")) {
+                add(launchNode(950L) { fetchAlgoliaWebIndex(rawQuery, coreSubject, weightOf("algolia_hn_web")) })
+            }
+            // 5. Academic & Peer-Reviewed Research Nodes (gated to Science, Health, Education, Coding)
+            if (isAcademicOrScience && isEnabled("arxiv_academic_preprints")) {
+                add(launchNode(1050L) { fetchArxivAcademicPreprints(rawQuery, coreSubject, weightOf("arxiv_academic_preprints")) })
+            }
+            if (isAcademicOrScience && isEnabled("crossref_scholar_api")) {
+                add(launchNode(1050L) { fetchCrossrefScholarPapers(rawQuery, coreSubject, weightOf("crossref_scholar_api")) })
+            }
+            if (isAcademicOrScience && isEnabled("openalex_academic_graph")) {
+                add(launchNode(1050L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) })
+            }
+            // 6. Visual Media, Live News, Lexicon & Community
+            if (isEnabled("wikimedia_commons")) {
+                add(launchNode(1050L) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
+            }
+            if (isEnabled("internet_archive_media")) {
+                add(launchNode(1000L) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
+            }
+            if (isEnabled("live_news_feed")) {
+                add(launchNode(1100L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
+            }
+            if (isEnabled("open_knowledge_lexicon")) {
+                add(launchNode(950L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) })
+            }
+            if (isEnabled("reddit_community_web") && !isHealthQuery) {
+                add(launchNode(1000L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
+            }
+        }
+
+        expectedNodes = jobs.size
+        if (completedNodes.get() >= expectedNodes) quorumReady.complete(Unit)
+
+        // Adaptive Quorum Early-Flush: returns as soon as primary live nodes deliver rich results (~450-700ms)
+        // with a short 150ms grace window for peers; hard ceiling 1250ms (down from 1850ms).
+        val hitQuorumEarly = withTimeoutOrNull(1250L) {
+            quorumReady.await()
+            true
+        } ?: false
+        if (hitQuorumEarly && jobs.any { it.isActive }) {
+            val remainingBudget = (1250L - (System.currentTimeMillis() - startTs)).coerceIn(0L, 150L)
+            if (remainingBudget > 15L) delay(remainingBudget)
+        }
+        jobs.forEach { if (it.isActive) it.cancel() }
+        collected.toList()
     }
 }
