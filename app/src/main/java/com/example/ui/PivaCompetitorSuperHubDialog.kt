@@ -710,6 +710,11 @@ private fun SplitWebPane(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
+                val splitCtx = LocalContext.current
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    SafeWebViewSupport.onLiveBrowserOpened(splitCtx)
+                    onDispose { SafeWebViewSupport.onLiveBrowserClosed() }
+                }
                 androidx.compose.runtime.key(paneKey, reloadTick) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),

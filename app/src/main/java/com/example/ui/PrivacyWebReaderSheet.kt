@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LibraryAddCheck
@@ -142,13 +143,18 @@ import java.util.concurrent.TimeUnit
  * and external domains never fail with HTTP 403 Forbidden.
  */
 fun buildZeroTraceImageRequest(context: android.content.Context, imageUrl: String?): ImageRequest {
+    val normalized = PivaSafeImageLoader.normalizeImageUrl(imageUrl) ?: imageUrl
+    val lower = normalized.orEmpty().lowercase(Locale.US)
+    val ua = if (lower.contains("wikimedia.org") || lower.contains("wikipedia.org")) {
+        PivaSafeImageLoader.WIKIMEDIA_IMAGE_UA
+    } else {
+        PivaSafeImageLoader.BROWSER_IMAGE_UA
+    }
     return ImageRequest.Builder(context)
-        .data(imageUrl)
-        .addHeader(
-            "User-Agent",
-            "ZeroTraceSearch/3.0 (https://en.wikipedia.org; Android 14; Open-Source Privacy Search)"
-        )
-        .addHeader("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+        .data(normalized)
+        .addHeader("User-Agent", ua)
+        .addHeader("Accept", PivaSafeImageLoader.IMAGE_ACCEPT_HEADER)
+        .addHeader("Accept-Language", "en-US,en;q=0.9")
         .crossfade(true)
         .build()
 }
@@ -951,7 +957,8 @@ fun ZeroTracePrivacyWebReader(
     isPinnedInVault: Boolean,
     onTogglePinToVault: (String, String, String, String) -> Unit,
     onIndexIntoBm25Db: (String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onReturnHome: () -> Unit = onClose
 ) {
     val context = LocalContext.current
 
@@ -996,25 +1003,19 @@ fun ZeroTracePrivacyWebReader(
     var draftNoteBody by remember(activeUrl) { mutableStateOf("") }
     var actionStatusBanner by remember(activeUrl) { mutableStateOf<String?>(null) }
 
-    // Native Android TextToSpeech Article Read-Aloud Audio Player
+    // Native Android TextToSpeech Article Read-Aloud Audio Player (lazily initialized ONLY when user taps Listen
+    // so opening a live website never spawns the heavy TTS system service alongside Chromium's renderer)
     var isReadingAloud by remember(activeUrl) { mutableStateOf(false) }
     var ttsReady by remember { mutableStateOf(false) }
     val ttsRef = remember { mutableStateOf<TextToSpeech?>(null) }
     DisposableEffect(context) {
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                runCatching { engine?.language = Locale.US }
-                ttsReady = true
-            }
-        }
-        ttsRef.value = engine
         onDispose {
             runCatching {
-                engine?.stop()
-                engine?.shutdown()
+                ttsRef.value?.stop()
+                ttsRef.value?.shutdown()
             }
             ttsRef.value = null
+            ttsReady = false
             isReadingAloud = false
         }
     }
@@ -1376,6 +1377,16 @@ fun ZeroTracePrivacyWebReader(
                                 expanded = showOverflowToolsMenu,
                                 onDismissRequest = { showOverflowToolsMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Home") },
+                                    leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        onReturnHome()
+                                    },
+                                    modifier = Modifier.testTag("browser_menu_home_item")
+                                )
+                                HorizontalDivider()
                                 if (showLiveInteractiveWebView && liveCanGoForward) {
                                     DropdownMenuItem(
                                         text = { Text("Forward") },
@@ -1422,38 +1433,57 @@ fun ZeroTracePrivacyWebReader(
                                             runCatching { tts?.stop() }
                                             isReadingAloud = false
                                             actionStatusBanner = "Stopped article Read-Aloud."
-                                        } else if (tts != null && ttsReady) {
-                                            coroutineScope.launch {
-                                                val page = parsedPage ?: withContext(Dispatchers.IO) {
-                                                    runCatching {
-                                                        NativeZeroTraceReaderClient.fetchAndSanitizeWebPage(
-                                                            targetUrl = effectiveUrl,
-                                                            fallbackTitle = effectiveTitle
-                                                        )
-                                                    }.getOrNull()
-                                                }.also { if (it != null) parsedPage = it }
-                                                val spokenBlocks = buildList {
-                                                    val headline = page?.title?.takeIf { it.isNotBlank() } ?: effectiveTitle
-                                                    if (headline.isNotBlank()) add(headline)
-                                                    page?.blocks?.map { it.rawText.trim() }
-                                                        ?.filter { it.length >= 20 }
-                                                        ?.take(28)
-                                                        ?.forEach { add(it) }
-                                                }
-                                                if (spokenBlocks.isNotEmpty()) {
-                                                    runCatching {
-                                                        tts.stop()
-                                                        spokenBlocks.forEachIndexed { idx, chunk ->
-                                                            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                                                            tts.speak(chunk.take(3500), mode, null, "piva_tts_$idx")
+                                        } else {
+                                            fun speakWithEngine(activeTts: TextToSpeech) {
+                                                coroutineScope.launch {
+                                                    val page = parsedPage ?: withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            NativeZeroTraceReaderClient.fetchAndSanitizeWebPage(
+                                                                targetUrl = effectiveUrl,
+                                                                fallbackTitle = effectiveTitle
+                                                            )
+                                                        }.getOrNull()
+                                                    }.also { if (it != null) parsedPage = it }
+                                                    val spokenBlocks = buildList {
+                                                        val headline = page?.title?.takeIf { it.isNotBlank() } ?: effectiveTitle
+                                                        if (headline.isNotBlank()) add(headline)
+                                                        page?.blocks?.map { it.rawText.trim() }
+                                                            ?.filter { it.length >= 20 }
+                                                            ?.take(28)
+                                                            ?.forEach { add(it) }
+                                                    }
+                                                    if (spokenBlocks.isNotEmpty()) {
+                                                        runCatching {
+                                                            activeTts.stop()
+                                                            spokenBlocks.forEachIndexed { idx, chunk ->
+                                                                val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                                                                activeTts.speak(chunk.take(3500), mode, null, "piva_tts_$idx")
+                                                            }
+                                                            isReadingAloud = true
+                                                            actionStatusBanner = "Reading aloud…"
                                                         }
-                                                        isReadingAloud = true
-                                                        actionStatusBanner = "Reading aloud…"
                                                     }
                                                 }
                                             }
-                                        } else {
-                                            actionStatusBanner = "Audio speech engine is initializing — tap Listen again."
+
+                                            if (tts != null && ttsReady) {
+                                                speakWithEngine(tts)
+                                            } else if (tts == null) {
+                                                actionStatusBanner = "Starting speech engine…"
+                                                var created: TextToSpeech? = null
+                                                created = TextToSpeech(context.applicationContext) { status ->
+                                                    if (status == TextToSpeech.SUCCESS) {
+                                                        runCatching { created?.language = Locale.US }
+                                                        ttsReady = true
+                                                        created?.let { speakWithEngine(it) }
+                                                    } else {
+                                                        actionStatusBanner = "Speech engine unavailable on this device."
+                                                    }
+                                                }
+                                                ttsRef.value = created
+                                            } else {
+                                                actionStatusBanner = "Audio speech engine is initializing — tap Listen again."
+                                            }
                                         }
                                     }
                                 )
@@ -2432,31 +2462,11 @@ fun ImageLightboxDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     // Visual backdrop card underneath AsyncImage so there is never an empty box
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(24.dp)
-                    ) {
-                        Text(
-                            text = image.domain.uppercase(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = image.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3
-                        )
-                    }
-                    AsyncImage(
-                        model = buildZeroTraceImageRequest(
-                            context,
-                            if (zoomFullCrop) image.imageUrl.ifBlank { image.thumbnailUrl } else image.ThumbnailOrFullUrl()
-                        ),
+                    PivaResilientImage(
+                        primaryUrl = if (zoomFullCrop) image.imageUrl.ifBlank { image.thumbnailUrl } else image.ThumbnailOrFullUrl(),
+                        fallbackUrl = if (zoomFullCrop) image.thumbnailUrl else image.imageUrl,
                         contentDescription = image.title,
+                        placeholderDomain = image.domain,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = if (zoomFullCrop) ContentScale.Crop else ContentScale.Fit
                     )

@@ -121,12 +121,14 @@ object PivaGlobalTopSitesRegistry {
         val masterSites = PivaMasterDirectoryEngine.getAllSites()
         if (masterSites.isEmpty()) return baseSites
 
-        val result = ArrayList<GlobalIndexedSite>(baseSites.size + 4500)
-        val seenDomains = HashSet<String>(baseSites.size * 2)
+        val result = ArrayList<GlobalIndexedSite>(baseSites.size + masterSites.size)
+        val seenDomains = HashSet<String>((baseSites.size + masterSites.size) * 4 / 3 + 16)
+        val baseRankByDomain = HashMap<String, Int>(baseSites.size * 4 / 3 + 16)
         var maxRank = 0
 
         for (site in baseSites) {
             if (site.globalRank > maxRank) maxRank = site.globalRank
+            baseRankByDomain[site.domain] = site.globalRank
             val curated = PivaMasterDirectoryEngine.lookupByDomain(site.domain)
             val enriched = if (curated != null && curated.domain == site.domain) {
                 site.copy(
@@ -144,9 +146,13 @@ object PivaGlobalTopSitesRegistry {
         var nextRank = maxOf(maxRank + 1, 10_017)
         for (m in masterSites) {
             if (seenDomains.add(m.domain)) {
+                val segs = m.domain.split('.')
+                val inheritedParentRank = if (segs.size >= 3) {
+                    baseRankByDomain[segs.takeLast(2).joinToString(".")]
+                } else null
                 result.add(
                     GlobalIndexedSite(
-                        globalRank = nextRank++,
+                        globalRank = inheritedParentRank ?: nextRank++,
                         domain = m.domain,
                         category = m.categoryName,
                         displayName = m.brandName,
@@ -159,7 +165,8 @@ object PivaGlobalTopSitesRegistry {
     }
 
     private fun parseFromStream(inputStream: InputStream): List<GlobalIndexedSite> {
-        val result = ArrayList<GlobalIndexedSite>(9000)
+        val result = ArrayList<GlobalIndexedSite>(50_000)
+        val categoryPool = HashMap<String, String>(64)
         BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).useLines { lines ->
             lines.forEach { rawLine ->
                 val line = rawLine.trim()
@@ -169,7 +176,8 @@ object PivaGlobalTopSitesRegistry {
                 val rank = parts[0].toIntOrNull() ?: return@forEach
                 val domain = parts[1].trim().lowercase(Locale.US).removePrefix("www.")
                 if (domain.isBlank() || !domain.contains('.')) return@forEach
-                val category = parts.getOrNull(2)?.trim().orEmpty().ifBlank { "Web" }
+                val rawCategory = parts.getOrNull(2)?.trim().orEmpty().ifBlank { "Web" }
+                val category = categoryPool.getOrPut(rawCategory) { rawCategory }
                 result.add(
                     GlobalIndexedSite(
                         globalRank = rank,
@@ -186,26 +194,30 @@ object PivaGlobalTopSitesRegistry {
 
     private fun applyLoadedSites(sites: List<GlobalIndexedSite>, regionPriority: SearchRegionFilter) {
         allSites = sites
-        val map = HashMap<String, GlobalIndexedSite>(sites.size * 2)
-        val tokTemp = HashMap<String, MutableList<Int>>(24_000)
-        val preTemp = HashMap<String, MutableList<Int>>(6_000)
+        val map = HashMap<String, GlobalIndexedSite>((sites.size * 4) / 3 + 16)
+        val tokTemp = HashMap<String, MutableList<Int>>(48_000)
+        val preTemp = HashMap<String, MutableList<Int>>(10_000)
         val splitRe = Regex("[^a-z0-9]+")
 
-        fun addHit(target: HashMap<String, MutableList<Int>>, key: String, docIdx: Int) {
+        fun addHit(target: HashMap<String, MutableList<Int>>, key: String, docIdx: Int, maxCap: Int) {
             val list = target.getOrPut(key) { ArrayList(4) }
-            if (list.isEmpty() || list[list.lastIndex] != docIdx) list.add(docIdx)
+            if (list.size < maxCap && (list.isEmpty() || list[list.lastIndex] != docIdx)) {
+                list.add(docIdx)
+            }
         }
 
         sites.forEachIndexed { idx, site ->
             map[site.domain] = site
-            val toks = LinkedHashSet<String>()
-            toks.addAll(site.domain.substringBefore('.').lowercase(Locale.US).split(splitRe))
-            toks.addAll(site.displayName.lowercase(Locale.US).split(splitRe))
-            toks.addAll(site.category.lowercase(Locale.US).split(splitRe))
-            for (t in toks) {
+            val domainAndNameToks = LinkedHashSet<String>()
+            domainAndNameToks.addAll(site.domain.substringBefore('.').lowercase(Locale.US).split(splitRe))
+            domainAndNameToks.addAll(site.displayName.lowercase(Locale.US).split(splitRe))
+            for (t in domainAndNameToks) {
                 if (t.length < 2) continue
-                addHit(tokTemp, t, idx)
-                if (t.length >= 3) addHit(preTemp, t.substring(0, 3), idx)
+                addHit(tokTemp, t, idx, maxCap = 140)
+                if (t.length >= 3) addHit(preTemp, t.substring(0, 3), idx, maxCap = 96)
+            }
+            for (ct in site.category.lowercase(Locale.US).split(splitRe)) {
+                if (ct.length >= 3) addHit(tokTemp, ct, idx, maxCap = 100)
             }
         }
         byDomain = map
@@ -265,8 +277,8 @@ object PivaGlobalTopSitesRegistry {
      */
     fun computeGlobalTrafficAuthorityBoost(domainOrUrl: String): Double {
         val rank = getTrafficRank(domainOrUrl) ?: return 0.0
-        val clamped = rank.coerceIn(1, 15_000).toDouble()
-        val normalized = (1.0 - (ln(clamped) / ln(15_000.0))).coerceIn(0.0, 1.0)
+        val clamped = rank.coerceIn(1, 60_000).toDouble()
+        val normalized = (1.0 - (ln(clamped) / ln(60_000.0))).coerceIn(0.0, 1.0)
         return (0.03 + normalized * 0.13)
     }
 
@@ -450,7 +462,7 @@ object PivaGlobalTopSitesRegistry {
     }
 
     private fun regionalMatchBonus(domain: String, region: SearchRegionFilter): Double =
-        if (region != SearchRegionFilter.GLOBAL && isRegionalSite(domain, region)) 76.0 else 0.0
+        if (region != SearchRegionFilter.GLOBAL && isRegionalSite(domain, region)) 125.0 else 0.0
 
     fun extractNormalizedHost(domainOrUrl: String): String {
         val trimmed = domainOrUrl.trim().lowercase(Locale.US)

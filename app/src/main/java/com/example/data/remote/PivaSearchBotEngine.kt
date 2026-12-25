@@ -2535,129 +2535,33 @@ object PivaSearchBotEngine {
     fun synthesizeTopSummaryCard(
         query: String,
         rankedResults: List<RankedPivaDocument>,
-        knowledgeOverview: com.example.data.KnowledgeOverview? = null
+        knowledgeOverview: com.example.data.KnowledgeOverview? = null,
+        latestNewsItems: List<com.example.data.NewsSearchResult> = emptyList()
     ): SynthesizedTopSummary {
-        val cleanQuery = query.trim().ifBlank { "Nepal" }
-        val qLower = cleanQuery.lowercase()
-        val isFinanceQuery = qLower.contains("stock") || qLower.contains("nepse") ||
-            qLower.contains("share") || qLower.contains("market") || qLower.contains("finance") ||
-            qLower.contains("bank") || qLower.contains("exchange")
-        val nonStubResults = rankedResults.filterNot { item ->
-            val snip = item.document.snippet
-            val domLower = item.document.domain.lowercase()
-            val titleLower = item.document.title.lowercase()
-            val isUnrelatedFinance = !isFinanceQuery && (
-                domLower.contains("nepalstock") ||
-                domLower.contains("sharesansar") ||
-                domLower.contains("merolagani") ||
-                titleLower.contains("stock exchange")
-            )
-            PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(snip) ||
-                item.document.title.contains("Top #", ignoreCase = true) ||
-                snip.startsWith("Top #", ignoreCase = true) ||
-                snip.startsWith("Curated #", ignoreCase = true) ||
-                snip.contains("Live crawled page from", ignoreCase = true) ||
-                snip.contains("Live crawl page from", ignoreCase = true) ||
-                isUnrelatedFinance
+        val grounded = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.synthesizeGroundedTopSummary(
+            query = query,
+            rankedResults = rankedResults,
+            knowledgeOverview = knowledgeOverview,
+            latestNewsItems = latestNewsItems
+        )
+        val cleanQuery = grounded.query
+        val headline = grounded.headline
+        val overviewParagraph = grounded.overviewParagraph
+        val bulletPoints = grounded.keyBulletPoints
+        val citations = grounded.citations
+        val placeMeta = grounded.primaryPlaceMeta
+        val avgTrust = grounded.consensusScorePercent
+        val sourceBreakdown = grounded.verifiedSourceBreakdown
+        val followUps = grounded.relatedFollowUpQueries
+        val citedUrls = citations.map { it.url.lowercase() }.toSet()
+        val topDocs = rankedResults.filter { item ->
+            val u = item.document.canonicalUrl.ifBlank { item.document.url }.lowercase()
+            u in citedUrls
+        }.ifEmpty {
+            rankedResults.filterNot {
+                com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.isPortalNoticeOrBoilerplate(it.document.snippet)
+            }.take(6)
         }
-        val effectivePool = nonStubResults.ifEmpty {
-            rankedResults.filterNot { PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(it.document.snippet) }
-        }.ifEmpty { rankedResults }
-        val topDocs = effectivePool.take(6)
-
-        // Prefer real live Wikipedia/Britannica extract or top authoritative general overview via NLP entity match
-        val encyclopediaOrGovDoc = effectivePool
-            .sortedByDescending { item ->
-                val d = item.document
-                val dom = d.domain.lowercase()
-                val titleLead = d.title.lowercase().substringBefore(" — ").substringBefore(" - ").substringBefore(" | ").trim()
-                var s = item.scores.finalRankScore.toDouble()
-                if (d.sourceType == "encyclopedia" || dom.contains("wikipedia.org") || dom.contains("britannica.com")) s += 80.0
-                if (titleLead == qLower) s += 55.0
-                if (d.snippet.length >= 110 && d.snippet.contains(". ")) s += 18.0
-                s
-            }
-            .firstOrNull()?.document ?: topDocs.firstOrNull()?.document
-
-        val headline = knowledgeOverview?.term?.takeIf { it.isNotBlank() }
-            ?: encyclopediaOrGovDoc?.title?.substringBefore("—")?.substringBefore("|")?.trim()
-                ?.takeIf { it.isNotBlank() }
-            ?: cleanQuery.replaceFirstChar { it.uppercase() }
-
-        val overviewParagraph = buildString {
-            val liveExtract = knowledgeOverview?.encyclopedicSummary?.trim().orEmpty()
-                .takeUnless {
-                    PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(it) ||
-                        it.startsWith("Top #", true) ||
-                        it.contains("Live crawled page from", true) ||
-                        it.contains("Live crawl page from", true)
-                }
-                .orEmpty()
-            val primarySnippet = encyclopediaOrGovDoc?.snippet?.trim().orEmpty()
-                .takeUnless { PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(it) }
-                .orEmpty()
-            if (liveExtract.length > 45) {
-                append(liveExtract)
-            } else if (primarySnippet.isNotBlank()) {
-                append(primarySnippet)
-            } else {
-                append("$cleanQuery overview synthesized from verified articles and reference sources.")
-            }
-
-            // Append sovereign government or secondary source insight only if factual and non-boilerplate
-            val govDoc = effectivePool.firstOrNull {
-                val dom = it.document.domain.lowercase()
-                (dom.endsWith(".gov") || dom.contains(".gov.") || dom.endsWith(".go.jp") || dom.endsWith(".canada.ca")) &&
-                    !PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(it.document.snippet)
-            }?.document
-            if (govDoc != null && govDoc.snippet.isNotBlank()) {
-                val govSentence = govDoc.snippet.substringBefore(". ").trim()
-                if (govSentence.length > 35 && !this.toString().contains(govSentence.take(20), ignoreCase = true)) {
-                    append(" ").append(govSentence).append(".")
-                }
-            }
-        }
-
-        val bulletPoints = buildList {
-            knowledgeOverview?.keyFacts?.forEach { fact ->
-                if (fact.isNotBlank() && !fact.contains("Top #", true) && !fact.contains("Master Web Directory", true)) add(fact)
-            }
-            topDocs.flatMap { it.document.summaryPoints }.forEach { pt ->
-                if (pt.isNotBlank() && !pt.contains("Top #", true) && !pt.contains("Master Web Directory", true)) add(pt)
-            }
-        }.distinct().take(6).ifEmpty {
-            listOf(
-                "Summarized from ${effectivePool.size} verified web articles and reference sources"
-            )
-        }
-
-        val citations = topDocs.mapIndexed { idx, item ->
-            SummaryCitation(
-                index = idx + 1,
-                title = item.document.title,
-                domain = item.document.domain,
-                platform = item.document.platform,
-                url = item.document.canonicalUrl.ifBlank { item.document.url },
-                trustScore = item.scores.trustScore
-            )
-        }
-
-        val placeMeta = rankedResults.firstNotNullOfOrNull { it.document.placeMeta }
-
-        val avgTrust = if (topDocs.isNotEmpty()) {
-            topDocs.map { it.scores.trustScore }.average().roundToInt().coerceIn(82, 99)
-        } else 95
-
-        val sourceBreakdown = rankedResults
-            .groupBy { it.document.sourceType.uppercase() }
-            .mapValues { it.value.size }
-
-        val followUps = (knowledgeOverview?.relatedQueries.orEmpty() + listOf(
-            "$cleanQuery official government portal",
-            "$cleanQuery latest news & developments",
-            "$cleanQuery history & encyclopedia facts",
-            "$cleanQuery map coordinates & landmarks"
-        )).distinct().take(4)
 
         // Harvest live crawled HTML tables and key-value facts from any cached live-crawled top source
         val cachedSnapshots = topDocs.mapNotNull { item ->

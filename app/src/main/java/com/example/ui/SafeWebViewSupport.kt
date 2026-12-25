@@ -107,6 +107,8 @@ object SafeWebViewSupport {
     fun onLiveBrowserOpened(context: Context?) {
         activeLiveWebViewCount.incrementAndGet()
         PivaSafeImageLoader.clearMemoryCache(context)
+        runCatching { com.example.data.PivaContinuousCrawlerEngine.trimMemoryForLowRam() }
+        runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
     }
 
     fun onLiveBrowserClosed() {
@@ -428,6 +430,37 @@ object SafeWebViewSupport {
         onRendererProcessGone: () -> Unit
     ): WebViewClient {
         var currentPageUrl = ""
+        val pendingBlockedCount = AtomicInteger(0)
+        val pendingAds = java.util.concurrent.atomic.AtomicLong(0L)
+        val pendingTrackers = java.util.concurrent.atomic.AtomicLong(0L)
+        val pendingBandwidthKb = java.util.concurrent.atomic.AtomicLong(0L)
+        val pendingTimeMs = java.util.concurrent.atomic.AtomicLong(0L)
+        val flushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun scheduleBatchedShieldFlush() {
+            if (flushScheduled.compareAndSet(false, true)) {
+                mainHandler?.postDelayed({
+                    flushScheduled.set(false)
+                    val blockedBatch = pendingBlockedCount.getAndSet(0)
+                    val adsBatch = pendingAds.getAndSet(0L)
+                    val trackersBatch = pendingTrackers.getAndSet(0L)
+                    val bwBatch = pendingBandwidthKb.getAndSet(0L)
+                    val timeBatch = pendingTimeMs.getAndSet(0L)
+                    if (adsBatch > 0L || trackersBatch > 0L) {
+                        com.example.data.PivaBrowserEcosystemStore.recordShieldEvent(
+                            adsDelta = adsBatch,
+                            trackersDelta = trackersBatch,
+                            bandwidthKbDelta = bwBatch,
+                            timeSavedMsDelta = timeBatch
+                        )
+                    }
+                    if (blockedBatch > 0) {
+                        onPageBlockedCountDelta?.invoke(blockedBatch)
+                    }
+                }, 750L)
+            }
+        }
+
         return object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -441,18 +474,19 @@ object SafeWebViewSupport {
                 val match = PivaPrivacyTelemetryStore.inspectAndBlockRequest(reqUrl)
                 if (match.blocked) {
                     val isAd = match.category == com.example.data.TrackerCategory.AD_NETWORK
-                    com.example.data.PivaBrowserEcosystemStore.recordShieldEvent(
-                        adsDelta = if (isAd) 1L else 0L,
-                        trackersDelta = if (!isAd) 1L else 0L,
-                        bandwidthKbDelta = match.category?.avgSavedKb?.toLong() ?: 28L,
-                        timeSavedMsDelta = 115L
-                    )
-                    mainHandler?.post { onPageBlockedCountDelta?.invoke(1) }
-                    return WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        ByteArrayInputStream(ByteArray(0))
-                    )
+                    if (isAd) pendingAds.incrementAndGet() else pendingTrackers.incrementAndGet()
+                    pendingBandwidthKb.addAndGet(match.category?.avgSavedKb?.toLong() ?: 28L)
+                    pendingTimeMs.addAndGet(115L)
+                    val blockedSoFar = pendingBlockedCount.incrementAndGet()
+                    if (blockedSoFar <= 16) {
+                        com.example.data.PivaPageGraphAndBrowserCoreEngine.recordLiveWebViewEvent(
+                            pageUrl = siteKey,
+                            resourceUrl = reqUrl,
+                            blocked = true
+                        )
+                    }
+                    scheduleBatchedShieldFlush()
+                    return com.example.data.PivaPageGraphAndBrowserCoreEngine.createBlockedWebResourceResponse(reqUrl)
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -461,16 +495,29 @@ object SafeWebViewSupport {
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                val nextUrl = request?.url?.toString()?.trim() ?: return false
-                when (val decision = PivaInAppNavigationPolicy.evaluateNavigationUri(nextUrl)) {
+                val rawNext = request?.url?.toString()?.trim() ?: return false
+                when (val decision = PivaInAppNavigationPolicy.evaluateNavigationUri(rawNext)) {
                     PivaInAppNavigationPolicy.NavigationDecision.BlockExternalEscape -> return true
                     is PivaInAppNavigationPolicy.NavigationDecision.RedirectInApp -> {
-                        currentPageUrl = decision.safeHttpsUrl
-                        onUrlLoading?.invoke(decision.safeHttpsUrl)
-                        view?.loadUrl(decision.safeHttpsUrl)
+                        val cleanRedirect = com.example.data.PivaPageGraphAndBrowserCoreEngine
+                            .sanitizeNavigationUrl(decision.safeHttpsUrl).cleanUrl
+                        currentPageUrl = cleanRedirect
+                        onUrlLoading?.invoke(cleanRedirect)
+                        view?.loadUrl(
+                            cleanRedirect,
+                            com.example.data.PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders()
+                        )
                         return true
                     }
                     PivaInAppNavigationPolicy.NavigationDecision.AllowInApp -> Unit
+                }
+                val sanitized = com.example.data.PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(rawNext)
+                val nextUrl = sanitized.cleanUrl
+                if ((sanitized.debouncedHops > 0 || sanitized.deAmped) && nextUrl != rawNext) {
+                    currentPageUrl = nextUrl
+                    onUrlLoading?.invoke(nextUrl)
+                    view?.loadUrl(nextUrl, com.example.data.PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders())
+                    return true
                 }
                 if (com.example.data.PivaPersonalizedRankingEngine.isShieldEnabledForUrl(nextUrl) &&
                     PivaPrivacyTelemetryStore.inspectAndBlockRequest(nextUrl).blocked
@@ -486,7 +533,7 @@ object SafeWebViewSupport {
                     com.example.data.PivaBrowserEcosystemStore.recordShieldEvent(httpsDelta = 1L)
                     currentPageUrl = upgraded
                     onUrlLoading?.invoke(upgraded)
-                    view?.loadUrl(upgraded)
+                    view?.loadUrl(upgraded, com.example.data.PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders())
                     return true
                 }
                 currentPageUrl = nextUrl
@@ -502,6 +549,14 @@ object SafeWebViewSupport {
                 val shieldOn = com.example.data.PivaPersonalizedRankingEngine.isShieldEnabledForUrl(activeUrl)
                 val cookieRejectOn = com.example.data.PivaPersonalizedRankingEngine.isCookieAutoRejectForUrl(activeUrl)
                 if (shieldOn) {
+                    if (!shouldUseSoftwareLayer()) {
+                        runCatching {
+                            view?.evaluateJavascript(
+                                com.example.data.PivaPageGraphAndBrowserCoreEngine.buildFarblingAndGpcScript(activeUrl),
+                                null
+                            )
+                        }
+                    }
                     runCatching { view?.evaluateJavascript(ZERO_AD_COSMETIC_JS, null) }
                 }
                 if (cookieRejectOn) {
@@ -543,10 +598,17 @@ object SafeWebViewSupport {
      * preventing infinite reload loops caused by HTTP->HTTPS or canonical redirects during recomposition.
      */
     fun loadUrlIfChanged(webView: WebView, targetUrl: String) {
+        val cleanTarget = com.example.data.PivaPageGraphAndBrowserCoreEngine
+            .sanitizeNavigationUrl(targetUrl).cleanUrl
         val lastRequested = webView.tag as? String
-        if (lastRequested != targetUrl && targetUrl.isNotBlank()) {
-            webView.tag = targetUrl
-            runCatching { webView.loadUrl(targetUrl) }
+        if (lastRequested != cleanTarget && cleanTarget.isNotBlank()) {
+            webView.tag = cleanTarget
+            runCatching {
+                webView.loadUrl(
+                    cleanTarget,
+                    com.example.data.PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders()
+                )
+            }
         }
     }
 
@@ -563,6 +625,7 @@ object SafeWebViewSupport {
             webView.webChromeClient = null
             webView.webViewClient = WebViewClient()
             webView.onPause()
+            webView.clearCache(false)
             webView.clearHistory()
             webView.removeAllViews()
             webView.destroy()

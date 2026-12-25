@@ -525,17 +525,25 @@ object PivaSearchRankerV6 {
         val titleCoverageBonus = if (queryTokens.isNotEmpty() && titleMatchedTerms == queryTokens.size) 1.15 else 1.0
         val coordMult = (0.18 + 0.82 * coverage.pow(1.75)) * titleCoverageBonus
 
-        // 3. Navigational Official-Site & Verified Official Social Profile Recognition
+        // 3. Navigational Official-Site, High-Authority Encyclopedia (Wikipedia/Britannica), & Official Social Recognition
         var navMult = computeNavigationalMultiplier(coreSubject, queryTokens, site.domain, site.url, site.tags)
         val host = normalizeHost(site.domain)
+        val cleanTitleLead = site.title.lowercase()
+            .substringBefore(" — ")
+            .substringBefore(" - ")
+            .substringBefore(" | ")
+            .trim()
+        val isExactWikiArticle = host.endsWith("wikipedia.org") &&
+            (cleanTitleLead == coreSubject || (coreSubject.length >= 3 && cleanTitleLead.startsWith("$coreSubject (")))
+        val isExactBritannicaArticle = host.endsWith("britannica.com") &&
+            (cleanTitleLead == coreSubject || (coreSubject.length >= 3 && cleanTitleLead.contains(coreSubject)))
         if (hasOfficialBrandCandidate && (host.endsWith("wikipedia.org") || host.endsWith("wikimedia.org"))) {
-            val cleanWikiTitle = site.title.lowercase()
-                .substringBefore(" — ")
-                .substringBefore(" - ")
-                .substringBefore(" | ")
-                .trim()
-            // Keep main Wikipedia article visible below official site & socials, but temper derivative sub-articles (e.g. Microsoft Windows / Access)
-            navMult *= if (cleanWikiTitle == coreSubject) 0.78 else 0.58
+            // Keep main Wikipedia article prominent right behind official brand site, while tempering derivative sub-articles (e.g. Microsoft Windows / Access)
+            navMult *= if (isExactWikiArticle) 1.04 else 0.58
+        } else if (isExactWikiArticle) {
+            navMult *= 1.38
+        } else if (isExactBritannicaArticle) {
+            navMult *= if (hasOfficialBrandCandidate) 1.16 else 1.32
         }
 
         // 4. Exact Phrase & Ordered Bigram Proximity
@@ -561,8 +569,9 @@ object PivaSearchRankerV6 {
         val isOffVerticalDemoted = verticalMult < 0.50
         val baseTrustMult = when {
             isOffVerticalDemoted -> 0.62
-            host in HIGH_AUTHORITY_DOMAINS || host.endsWith(".gov") || host.endsWith(".edu") -> 1.12
-            allowCodingAuthority && host in CODING_HIGH_AUTHORITY_DOMAINS -> 1.12
+            host.endsWith("wikipedia.org") || host.endsWith("britannica.com") -> 1.24
+            host in HIGH_AUTHORITY_DOMAINS || host.endsWith(".gov") || host.endsWith(".edu") -> 1.14
+            allowCodingAuthority && host in CODING_HIGH_AUTHORITY_DOMAINS -> 1.14
             site.url.startsWith("https://", ignoreCase = true) -> 1.02
             else -> 0.94
         }
@@ -579,7 +588,7 @@ object PivaSearchRankerV6 {
         val authorityMult = if (isOffVerticalDemoted) {
             0.55
         } else {
-            ((baseTrustMult + globalTrafficBoost * 0.55 + curatedDirectoryBoost * 0.72) * (0.70 + 0.30 * lensMult) * crawled24x7Lift).coerceIn(0.88, 1.56)
+            ((baseTrustMult + globalTrafficBoost * 0.55 + curatedDirectoryBoost * 0.72) * (0.70 + 0.30 * lensMult) * crawled24x7Lift).coerceIn(0.88, 1.62)
         }
 
         // 7. Freshness Multiplier (important for news/current-year queries)

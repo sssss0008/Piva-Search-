@@ -1117,6 +1117,11 @@ private fun SplitSerpAndCleanReaderTab(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
+                            val hubCtx = LocalContext.current
+                            androidx.compose.runtime.DisposableEffect(Unit) {
+                                SafeWebViewSupport.onLiveBrowserOpened(hubCtx)
+                                onDispose { SafeWebViewSupport.onLiveBrowserClosed() }
+                            }
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { ctx ->

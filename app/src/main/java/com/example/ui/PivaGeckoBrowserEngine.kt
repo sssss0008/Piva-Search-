@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.PivaBrowserEcosystemStore
 import com.example.data.PivaDeviceCyberShieldEngine
+import com.example.data.PivaPageGraphAndBrowserCoreEngine
 import com.example.data.PivaPersonalizedRankingEngine
 import com.example.data.PivaPrivacyTelemetryStore
 import com.example.data.TrackerCategory
@@ -213,15 +214,16 @@ class PivaGeckoTabController(
 
     fun loadUrl(url: String) {
         val decision = PivaInAppNavigationPolicy.evaluateNavigationUri(url)
-        val targetToLoad = when (decision) {
+        val rawTarget = when (decision) {
             is PivaInAppNavigationPolicy.NavigationDecision.AllowInApp -> url.trim()
             is PivaInAppNavigationPolicy.NavigationDecision.RedirectInApp -> decision.safeHttpsUrl
             PivaInAppNavigationPolicy.NavigationDecision.BlockExternalEscape -> return
         }
+        val targetToLoad = PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(rawTarget).cleanUrl
         if (targetToLoad.isNotBlank()) {
             val wv = webViewProvider()
             if (wv != null) {
-                runCatching { wv.loadUrl(targetToLoad) }
+                runCatching { wv.loadUrl(targetToLoad, PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders()) }
             } else {
                 nativeActionsProvider()?.loadUrl?.invoke(targetToLoad)
             }
@@ -487,9 +489,10 @@ fun PivaGeckoWebPane(
     // Load only when the caller's target URL genuinely changes to a new address (never duplicates factory load).
     LaunchedEffect(url) {
         val trimmed = url.trim()
+        val debounced = PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(trimmed).cleanUrl
         val sanitized = runCatching {
-            PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(trimmed).first
-        }.getOrDefault(trimmed)
+            PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(debounced).first
+        }.getOrDefault(debounced)
         if (sanitized.isNotBlank() && sanitized != lastLoadedTargetUrl) {
             consecutiveRendererCrashes = 0
             awaitingManualReload = false
@@ -671,6 +674,34 @@ fun PivaGeckoWebPane(
                         }
                     }
 
+                    val pendingBlockedDelta = java.util.concurrent.atomic.AtomicInteger(0)
+                    val pendingAdsDelta = java.util.concurrent.atomic.AtomicLong(0L)
+                    val pendingTrackersDelta = java.util.concurrent.atomic.AtomicLong(0L)
+                    val pendingBandwidthKbDelta = java.util.concurrent.atomic.AtomicLong(0L)
+                    val pendingTimeMsDelta = java.util.concurrent.atomic.AtomicLong(0L)
+                    val blockedFlushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+                    fun scheduleBlockedDeltaFlush() {
+                        if (blockedFlushScheduled.compareAndSet(false, true)) {
+                            mainHandler.postDelayed({
+                                blockedFlushScheduled.set(false)
+                                val batch = pendingBlockedDelta.getAndSet(0)
+                                val adsBatch = pendingAdsDelta.getAndSet(0L)
+                                val trackersBatch = pendingTrackersDelta.getAndSet(0L)
+                                val bwBatch = pendingBandwidthKbDelta.getAndSet(0L)
+                                val timeBatch = pendingTimeMsDelta.getAndSet(0L)
+                                if (adsBatch > 0L || trackersBatch > 0L) {
+                                    PivaBrowserEcosystemStore.recordShieldEvent(
+                                        adsDelta = adsBatch,
+                                        trackersDelta = trackersBatch,
+                                        bandwidthKbDelta = bwBatch,
+                                        timeSavedMsDelta = timeBatch
+                                    )
+                                }
+                                if (batch > 0) onContentBlockedDelta?.invoke(batch)
+                            }, 750L)
+                        }
+                    }
+
                     webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(
                             view: WebView?,
@@ -689,18 +720,19 @@ fun PivaGeckoWebPane(
                             val match = PivaPrivacyTelemetryStore.inspectAndBlockRequest(reqUrl)
                             if (match.blocked) {
                                 val isAd = match.category == TrackerCategory.AD_NETWORK
-                                PivaBrowserEcosystemStore.recordShieldEvent(
-                                    adsDelta = if (isAd) 1L else 0L,
-                                    trackersDelta = if (!isAd) 1L else 0L,
-                                    bandwidthKbDelta = match.category?.avgSavedKb?.toLong() ?: 26L,
-                                    timeSavedMsDelta = 110L
-                                )
-                                mainHandler.post { onContentBlockedDelta?.invoke(1) }
-                                return WebResourceResponse(
-                                    "text/plain",
-                                    "utf-8",
-                                    ByteArrayInputStream(ByteArray(0))
-                                )
+                                if (isAd) pendingAdsDelta.incrementAndGet() else pendingTrackersDelta.incrementAndGet()
+                                pendingBandwidthKbDelta.addAndGet(match.category?.avgSavedKb?.toLong() ?: 26L)
+                                pendingTimeMsDelta.addAndGet(110L)
+                                val batchCount = pendingBlockedDelta.incrementAndGet()
+                                if (batchCount <= 16) {
+                                    PivaPageGraphAndBrowserCoreEngine.recordLiveWebViewEvent(
+                                        pageUrl = siteKey,
+                                        resourceUrl = reqUrl,
+                                        blocked = true
+                                    )
+                                }
+                                scheduleBlockedDeltaFlush()
+                                return PivaPageGraphAndBrowserCoreEngine.createBlockedWebResourceResponse(reqUrl)
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -709,24 +741,41 @@ fun PivaGeckoWebPane(
                             view: WebView?,
                             request: WebResourceRequest?
                         ): Boolean {
-                            val target = request?.url?.toString()?.trim().orEmpty()
-                            when (val decision = PivaInAppNavigationPolicy.evaluateNavigationUri(target)) {
+                            val rawTarget = request?.url?.toString()?.trim().orEmpty()
+                            when (val decision = PivaInAppNavigationPolicy.evaluateNavigationUri(rawTarget)) {
                                 PivaInAppNavigationPolicy.NavigationDecision.BlockExternalEscape -> {
                                     // Return true = consumed & blocked; NEVER delegates to Chrome/external apps
                                     return true
                                 }
                                 is PivaInAppNavigationPolicy.NavigationDecision.RedirectInApp -> {
+                                    val debounced = PivaPageGraphAndBrowserCoreEngine
+                                        .sanitizeNavigationUrl(decision.safeHttpsUrl).cleanUrl
                                     val safeRedirect = runCatching {
-                                        PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(decision.safeHttpsUrl).first
-                                    }.getOrDefault(decision.safeHttpsUrl)
+                                        PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(debounced).first
+                                    }.getOrDefault(debounced)
                                     if (safeRedirect != currentUrlAtomic.get()) {
                                         currentKnownUrl = safeRedirect
                                         currentUrlAtomic.set(safeRedirect)
-                                        view?.loadUrl(safeRedirect)
+                                        view?.loadUrl(safeRedirect, PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders())
                                     }
                                     return true
                                 }
                                 PivaInAppNavigationPolicy.NavigationDecision.AllowInApp -> Unit
+                            }
+
+                            // Debounce bounce-tracking redirectors & De-AMP publisher URLs silently in-app
+                            val sanitizedNav = PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(rawTarget)
+                            val target = sanitizedNav.cleanUrl
+                            if ((sanitizedNav.debouncedHops > 0 || sanitizedNav.deAmped) &&
+                                target != rawTarget &&
+                                target != currentUrlAtomic.get()
+                            ) {
+                                currentKnownUrl = target
+                                currentUrlAtomic.set(target)
+                                onUrlChanged?.invoke(target)
+                                onSecurityChanged?.invoke(target.startsWith("https://", ignoreCase = true))
+                                view?.loadUrl(target, PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders())
+                                return true
                             }
 
                             if (PivaDeviceCyberShieldEngine.inspectUrlThreat(target).isBlocked) {
@@ -751,7 +800,7 @@ fun PivaGeckoWebPane(
                                 PivaBrowserEcosystemStore.recordShieldEvent(httpsDelta = 1L)
                                 currentKnownUrl = upgraded
                                 currentUrlAtomic.set(upgraded)
-                                view?.loadUrl(upgraded)
+                                view?.loadUrl(upgraded, PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders())
                                 return true
                             }
 
@@ -795,6 +844,14 @@ fun PivaGeckoWebPane(
                             val shieldOn = trackingFlag.get() && PivaPersonalizedRankingEngine.isShieldEnabledForUrl(clean)
                             val cookieRejectOn = PivaPersonalizedRankingEngine.isCookieAutoRejectForUrl(clean)
                             if (shieldOn) {
+                                if (!SafeWebViewSupport.shouldUseSoftwareLayer()) {
+                                    runCatching {
+                                        view?.evaluateJavascript(
+                                            PivaPageGraphAndBrowserCoreEngine.buildFarblingAndGpcScript(clean),
+                                            null
+                                        )
+                                    }
+                                }
                                 runCatching { view?.evaluateJavascript(PIVA_COSMETIC_AD_BLOCK_JS, null) }
                             }
                             if (cookieRejectOn) {
@@ -817,7 +874,9 @@ fun PivaGeckoWebPane(
                             }
                             Log.w("PivaBrowserPane", "Renderer process terminated (didCrash=$didCrash); reclaiming memory cleanly.")
                             PivaSafeImageLoader.clearMemoryCache(context)
-                            mainHandler.post {
+                            runCatching { com.example.data.PivaContinuousCrawlerEngine.trimMemoryForLowRam() }
+                            runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
+                            val handleGone: () -> Unit = {
                                 view?.let { SafeWebViewSupport.destroySafely(it) }
                                 if (webViewRef === view) webViewRef = null
                                 val nextCrashCount = consecutiveRendererCrashes + 1
@@ -826,7 +885,7 @@ fun PivaGeckoWebPane(
                                     // Stop automatic respawn loop; let user tap Reload Live Page once ready
                                     awaitingManualReload = true
                                 } else {
-                                    // Calm 650ms backoff so OS reclaims renderer memory before 1 clean recovery
+                                    // Calm 850ms backoff so OS reclaims renderer memory before 1 clean recovery
                                     val recoverTask = Runnable {
                                         pendingRecoveryRunnable.set(null)
                                         recoveryGeneration += 1
@@ -834,8 +893,13 @@ fun PivaGeckoWebPane(
                                     pendingRecoveryRunnable.getAndSet(recoverTask)?.let {
                                         mainHandler.removeCallbacks(it)
                                     }
-                                    mainHandler.postDelayed(recoverTask, 650L)
+                                    mainHandler.postDelayed(recoverTask, 850L)
                                 }
+                            }
+                            if (Looper.myLooper() == Looper.getMainLooper()) {
+                                handleGone()
+                            } else {
+                                mainHandler.post(handleGone)
                             }
                             // Returning true guarantees the host Android process NEVER crashes!
                             return true

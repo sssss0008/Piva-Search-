@@ -626,16 +626,16 @@ object PivaPipelineCoreAlgorithms {
      * Short TTL for breaking news, sports, weather, and social trends; longer TTL for evergreen topics.
      */
     fun cacheTtlMsForVertical(vertical: PivaNlpVertical): Long = when (vertical) {
-        PivaNlpVertical.WEATHER_LIVE -> 90_000L          // 1.5 min
+        PivaNlpVertical.WEATHER_LIVE,
         PivaNlpVertical.NEWS_CURRENT,
-        PivaNlpVertical.SPORTS_LIVE -> 120_000L          // 2 min
+        PivaNlpVertical.SPORTS_LIVE -> 15_000L           // 15s ultra-live freshness
         PivaNlpVertical.COMMUNITY_QA,
         PivaNlpVertical.SHOPPING_PRODUCTS,
         PivaNlpVertical.FINANCE_INVESTING,
         PivaNlpVertical.GAMING_ESPORTS,
         PivaNlpVertical.ENTERTAINMENT_MEDIA,
         PivaNlpVertical.REAL_ESTATE_HOME,
-        PivaNlpVertical.CAREER_BUSINESS -> 180_000L      // 3 min
+        PivaNlpVertical.CAREER_BUSINESS -> 25_000L       // 25s live freshness
         PivaNlpVertical.CODING_TUTORIAL,
         PivaNlpVertical.HEALTH_MEDICAL,
         PivaNlpVertical.PHOTOGRAPHY_ARTS,
@@ -647,6 +647,6 @@ object PivaPipelineCoreAlgorithms {
         PivaNlpVertical.DESIGN_CREATIVE,
         PivaNlpVertical.AUTOMOTIVE_VEHICLES,
         PivaNlpVertical.ENCYCLOPEDIC_CIVICS,
-        PivaNlpVertical.GENERAL_WEB -> 900_000L          // 15 min
+        PivaNlpVertical.GENERAL_WEB -> 45_000L           // 45s live freshness across all categories
     }
 }

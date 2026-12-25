@@ -56,6 +56,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +65,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -436,7 +439,11 @@ fun ZeroTraceSearchScreen(
             onIndexIntoBm25Db = { url ->
                 onCrawlUrl(url)
             },
-            onClose = onCloseReader
+            onClose = onCloseReader,
+            onReturnHome = {
+                onCloseReader()
+                onReturnHome()
+            }
         )
         return
     }
@@ -891,7 +898,7 @@ fun ZeroTraceSearchScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = true,
+        gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             ModalDrawerSheet(
                 modifier = Modifier.width(300.dp)
@@ -3940,12 +3947,14 @@ private fun WebsitesResultsList(
     val synthesizedTopSummary = remember(
         response.correctedOrNormalizedQuery,
         response.knowledgeOverview,
+        response.newsItems,
         rankedPivaDocuments
     ) {
         com.example.data.remote.PivaSearchBotEngine.synthesizeTopSummaryCard(
             query = response.correctedOrNormalizedQuery.ifBlank { response.query },
             rankedResults = rankedPivaDocuments,
-            knowledgeOverview = response.knowledgeOverview
+            knowledgeOverview = response.knowledgeOverview,
+            latestNewsItems = response.newsItems
         )
     }
 
@@ -4161,10 +4170,22 @@ private fun WebsitesResultsList(
     }
 
     val activeVerticalForCards = controls.selectedVerticalId ?: controls.activeRoutedQuery?.primaryVertical
-    var visibleResultLimit by remember(response.query) { mutableIntStateOf(30) }
-    val visibleDisplayedWebsites = remember(displayedWebsites, visibleResultLimit) {
-        displayedWebsites.take(visibleResultLimit)
+    var currentWebPage by remember(
+        response.query,
+        controls.selectedSourcePortalChip,
+        controls.domainScopeFilter,
+        controls.sortOrder
+    ) { mutableIntStateOf(1) }
+    val webPagination = remember(displayedWebsites, currentWebPage) {
+        com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(
+            items = displayedWebsites,
+            requestedPage = currentWebPage,
+            pageSize = 10
+        )
     }
+    val visibleDisplayedWebsites = webPagination.items
+    val resultsListState = rememberLazyListState()
+    val paginationScrollScope = rememberCoroutineScope()
     val domainRuleByHost = remember(localDomainPrefs) {
         localDomainPrefs.associate { it.domainHost to it.action }
     }
@@ -4182,6 +4203,7 @@ private fun WebsitesResultsList(
     }
 
     LazyColumn(
+        state = resultsListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -4564,29 +4586,106 @@ private fun WebsitesResultsList(
             )
         }
 
-        // 3B. High-Capacity Instant Expand Button when > 30 results are available
-        if (displayedWebsites.size > visibleResultLimit) {
-            val remainingCount = displayedWebsites.size - visibleResultLimit
-            item(key = "load_more_web_results_btn") {
-                OutlinedButton(
-                    onClick = { visibleResultLimit += 25 },
-                    shape = RoundedCornerShape(14.dp),
+        // 3B. Numbered Multi-Page Result Bar (1, 2, 3, 4... • 10 results per page)
+        if (webPagination.totalItems > 0) {
+            item(key = "piva_numbered_pagination_bar_${webPagination.pageNumber}_${webPagination.totalPages}") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("load_more_search_results_button")
+                        .padding(vertical = 4.dp)
+                        .testTag("search_results_pagination_bar")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Show More Results (+${minOf(25, remainingCount)} • $remainingCount more ready)",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Showing ${webPagination.startIndexOneBased}–${webPagination.endIndexOneBased} of ${webPagination.totalItems} results • Page ${webPagination.pageNumber} of ${webPagination.totalPages}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (webPagination.totalPages > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val goToPage: (Int) -> Unit = { targetPage ->
+                                    val clamped = targetPage.coerceIn(1, webPagination.totalPages)
+                                    if (clamped != currentWebPage) {
+                                        currentWebPage = clamped
+                                        paginationScrollScope.launch {
+                                            resultsListState.animateScrollToItem(0)
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { goToPage(webPagination.pageNumber - 1) },
+                                    enabled = webPagination.pageNumber > 1,
+                                    modifier = Modifier.testTag("search_pagination_prev_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = "Previous page"
+                                    )
+                                }
+                                val maxVisiblePages = minOf(webPagination.totalPages, 8)
+                                for (pageNum in 1..maxVisiblePages) {
+                                    val isCurrent = pageNum == webPagination.pageNumber
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clickable { goToPage(pageNum) }
+                                            .testTag("search_pagination_page_$pageNum")
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isCurrent) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            },
+                                            border = if (isCurrent) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = pageNum.toString(),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isCurrent) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { goToPage(webPagination.pageNumber + 1) },
+                                    enabled = webPagination.pageNumber < webPagination.totalPages,
+                                    modifier = Modifier.testTag("search_pagination_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "Next page"
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -4682,13 +4781,15 @@ private fun WebsitesResultsList(
                                         .clickable { onOpenImageLightbox(img) }
                                         .padding(6.dp)
                                 ) {
-                                    AsyncImage(
-                                        model = buildZeroTraceImageRequest(context, img.thumbnailUrl.ifBlank { img.imageUrl }),
+                                    PivaResilientImage(
+                                        primaryUrl = img.thumbnailUrl.ifBlank { img.imageUrl },
+                                        fallbackUrl = img.imageUrl.ifBlank { img.thumbnailUrl },
                                         contentDescription = img.title,
+                                        placeholderDomain = img.domain,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(84.dp)
+                                            .height(88.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
@@ -4755,34 +4856,57 @@ private fun WebsitesResultsList(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            response.videos.take(10).forEach { vid ->
+                            response.videos.take(12).forEach { vid ->
                                 Column(
                                     modifier = Modifier
-                                        .width(178.dp)
+                                        .width(184.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surface)
                                         .clickable { onOpenVideoPlayer(vid) }
-                                        .padding(8.dp)
+                                        .padding(6.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(98.dp)
+                                            .clip(RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
                                     ) {
+                                        PivaResilientImage(
+                                            primaryUrl = vid.thumbnailUrl,
+                                            contentDescription = vid.title,
+                                            placeholderDomain = vid.sourceNode,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.25f))
+                                        )
                                         Icon(
                                             imageVector = Icons.Default.PlayCircleFilled,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
+                                            tint = Color.White,
+                                            modifier = Modifier.size(30.dp)
                                         )
-                                        Text(
-                                            text = vid.durationOrFormat,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.78f),
+                                            shape = RoundedCornerShape(5.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                        ) {
+                                            Text(
+                                                text = vid.durationOrFormat,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(5.dp))
                                     Text(
                                         text = vid.title,
                                         style = MaterialTheme.typography.labelMedium,
@@ -5680,13 +5804,37 @@ private fun ImagesResultsGrid(
 
     val filteredImages = remember(images, selectedImageSource) {
         when (selectedImageSource) {
+            "Unsplash & Pexels" -> images.filter {
+                it.domain.contains("unsplash", ignoreCase = true) ||
+                    it.domain.contains("pexels", ignoreCase = true) ||
+                    it.domain.contains("pixabay", ignoreCase = true) ||
+                    it.domain.contains("flickr", ignoreCase = true)
+            }
+            "Canva & Graphics" -> images.filter {
+                it.domain.contains("canva", ignoreCase = true) ||
+                    it.domain.contains("freepik", ignoreCase = true) ||
+                    it.domain.contains("dribbble", ignoreCase = true) ||
+                    it.domain.contains("behance", ignoreCase = true) ||
+                    it.authorOrLicense.contains("Canva", ignoreCase = true) ||
+                    it.authorOrLicense.contains("Graphic", ignoreCase = true) ||
+                    it.authorOrLicense.contains("Logo", ignoreCase = true)
+            }
+            "YouTube & Social" -> images.filter {
+                it.domain.contains("youtube", ignoreCase = true) ||
+                    it.domain.contains("facebook", ignoreCase = true) ||
+                    it.domain.contains("instagram", ignoreCase = true) ||
+                    it.domain.contains("reddit", ignoreCase = true) ||
+                    it.domain.contains("pinterest", ignoreCase = true)
+            }
             "Live Web" -> images.filter {
                 !it.sourceNode.contains("Wikimedia", ignoreCase = true) &&
-                    !it.domain.contains("wikimedia", ignoreCase = true)
+                    !it.domain.contains("wikimedia", ignoreCase = true) &&
+                    !it.domain.contains("wikipedia", ignoreCase = true)
             }
             "Wikimedia" -> images.filter {
                 it.sourceNode.contains("Wikimedia", ignoreCase = true) ||
-                    it.domain.contains("wikimedia", ignoreCase = true)
+                    it.domain.contains("wikimedia", ignoreCase = true) ||
+                    it.domain.contains("wikipedia", ignoreCase = true)
             }
             else -> images
         }.ifEmpty { images }
@@ -5701,7 +5849,7 @@ private fun ImagesResultsGrid(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("All", "Live Web", "Wikimedia").forEach { filter ->
+            listOf("All", "Unsplash & Pexels", "Canva & Graphics", "YouTube & Social", "Live Web", "Wikimedia").forEach { filter ->
                 FilterChip(
                     selected = selectedImageSource == filter,
                     onClick = { selectedImageSource = filter },
@@ -5709,7 +5857,7 @@ private fun ImagesResultsGrid(
                         val suffix = if (filter == "All") " (${images.size})" else ""
                         Text("$filter$suffix", style = MaterialTheme.typography.labelSmall)
                     },
-                    modifier = Modifier.testTag("images_filter_${filter.lowercase().replace(" ", "_")}")
+                    modifier = Modifier.testTag("images_filter_${filter.lowercase().replace(Regex("[^a-z0-9]+"), "_")}")
                 )
             }
         }
@@ -5743,27 +5891,11 @@ private fun ImagesResultsGrid(
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Image,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                                    modifier = Modifier.size(28.dp)
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = img.domain,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                            AsyncImage(
-                                model = buildZeroTraceImageRequest(context, img.thumbnailUrl.ifBlank { img.imageUrl }),
+                            PivaResilientImage(
+                                primaryUrl = img.thumbnailUrl.ifBlank { img.imageUrl },
+                                fallbackUrl = img.imageUrl.ifBlank { img.thumbnailUrl },
                                 contentDescription = img.title,
+                                placeholderDomain = img.domain,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -5880,14 +6012,24 @@ private fun VideosResultsList(
                     it.videoPageUrl.contains("youtu.be", ignoreCase = true) ||
                     it.creator.contains("YouTube", ignoreCase = true)
             }
-            "TikTok / Reels" -> videos.filter {
-                it.videoPageUrl.contains("tiktok.com", ignoreCase = true) ||
+            "Facebook / Reels" -> videos.filter {
+                it.videoPageUrl.contains("facebook.com", ignoreCase = true) ||
+                    it.videoPageUrl.contains("fb.watch", ignoreCase = true) ||
                     it.videoPageUrl.contains("instagram.com", ignoreCase = true) ||
-                    it.creator.contains("TikTok", ignoreCase = true)
+                    it.videoPageUrl.contains("tiktok.com", ignoreCase = true) ||
+                    it.creator.contains("Facebook", ignoreCase = true)
+            }
+            "Pexels / Canva" -> videos.filter {
+                it.videoPageUrl.contains("pexels.com", ignoreCase = true) ||
+                    it.videoPageUrl.contains("canva.com", ignoreCase = true) ||
+                    it.videoPageUrl.contains("pixabay.com", ignoreCase = true) ||
+                    it.creator.contains("Pexels", ignoreCase = true) ||
+                    it.creator.contains("Canva", ignoreCase = true)
             }
             "Vimeo / Web" -> videos.filter {
                 !it.videoPageUrl.contains("youtube.com", ignoreCase = true) &&
                     !it.videoPageUrl.contains("youtu.be", ignoreCase = true) &&
+                    !it.videoPageUrl.contains("facebook.com", ignoreCase = true) &&
                     !it.videoPageUrl.contains("tiktok.com", ignoreCase = true)
             }
             else -> videos
@@ -5903,7 +6045,7 @@ private fun VideosResultsList(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("All", "YouTube", "TikTok / Reels", "Vimeo / Web").forEach { plat ->
+            listOf("All", "YouTube", "Facebook / Reels", "Pexels / Canva", "Vimeo / Web").forEach { plat ->
                 FilterChip(
                     selected = selectedVideoPlatform == plat,
                     onClick = { selectedVideoPlatform = plat },
@@ -5946,9 +6088,10 @@ private fun VideosResultsList(
                                     .background(MaterialTheme.colorScheme.background),
                                 contentAlignment = Alignment.Center
                             ) {
-                                AsyncImage(
-                                    model = buildZeroTraceImageRequest(context, video.thumbnailUrl),
+                                PivaResilientImage(
+                                    primaryUrl = video.thumbnailUrl,
                                     contentDescription = video.title,
+                                    placeholderDomain = video.sourceNode,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -6276,6 +6419,11 @@ private fun InteractiveOpenStreetMapAtlasCard(
                     )
             ) {
                 if (useInteractiveLeafletMap && webViewSafeForMap) {
+                    val mapCtx = LocalContext.current
+                    androidx.compose.runtime.DisposableEffect(Unit) {
+                        SafeWebViewSupport.onLiveBrowserOpened(mapCtx)
+                        onDispose { SafeWebViewSupport.onLiveBrowserClosed() }
+                    }
                     val bboxMinLon = (activePlace.lon - (10.0 / zoomLevel.coerceAtLeast(1))).coerceIn(-179.9, 179.9)
                     val bboxMinLat = (activePlace.lat - (6.0 / zoomLevel.coerceAtLeast(1))).coerceIn(-85.0, 85.0)
                     val bboxMaxLon = (activePlace.lon + (10.0 / zoomLevel.coerceAtLeast(1))).coerceIn(-179.9, 179.9)

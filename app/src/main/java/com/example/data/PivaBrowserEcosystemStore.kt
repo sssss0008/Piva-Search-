@@ -421,6 +421,9 @@ object PivaBrowserEcosystemStore {
         scope.launch { dao?.deleteDownload(downloadId) }
     }
 
+    @Volatile
+    private var shieldStatsPersistJob: kotlinx.coroutines.Job? = null
+
     // -----------------------------------------------------------------
     // Shield Stats Persistence + Performance & Battery Settings
     // -----------------------------------------------------------------
@@ -432,6 +435,9 @@ object PivaBrowserEcosystemStore {
         bandwidthKbDelta: Long = 0L,
         timeSavedMsDelta: Long = 0L
     ) {
+        if (adsDelta == 0L && trackersDelta == 0L && cookieBannersDelta == 0L &&
+            httpsDelta == 0L && bandwidthKbDelta == 0L && timeSavedMsDelta == 0L
+        ) return
         var latest: ShieldStatsEntity? = null
         _state.update { cur ->
             val s = cur.shieldStats
@@ -447,7 +453,13 @@ object PivaBrowserEcosystemStore {
             latest = next
             cur.copy(shieldStats = next)
         }
-        latest?.let { s -> scope.launch { dao?.upsertShieldStats(s) } }
+        latest?.let { snapshot ->
+            shieldStatsPersistJob?.cancel()
+            shieldStatsPersistJob = scope.launch {
+                kotlinx.coroutines.delay(1500L)
+                runCatching { dao?.upsertShieldStats(snapshot) }
+            }
+        }
     }
 
     fun updateSettings(transform: (BrowserPerformanceSettings) -> BrowserPerformanceSettings) {

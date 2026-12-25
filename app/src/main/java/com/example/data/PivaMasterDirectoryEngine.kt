@@ -204,8 +204,8 @@ object PivaMasterDirectoryEngine {
     }
 
     private fun parseStream(inputStream: InputStream): Pair<List<MasterDirectoryCategory>, List<MasterDirectorySite>> {
-        val catList = ArrayList<MasterDirectoryCategory>(256)
-        val siteList = ArrayList<MasterDirectorySite>(26_000)
+        val catList = ArrayList<MasterDirectoryCategory>(320)
+        val siteList = ArrayList<MasterDirectorySite>(24_000)
         var currentCatId = 0
         var currentCatName = ""
         var currentCatCount = 0
@@ -323,9 +323,9 @@ object PivaMasterDirectoryEngine {
         val tokenTemp = HashMap<String, MutableList<Int>>(32_768)
         val prefixTemp = HashMap<String, MutableList<Int>>(8_192)
 
-        fun addPosting(map: HashMap<String, MutableList<Int>>, key: String, docIdx: Int) {
+        fun addPosting(map: HashMap<String, MutableList<Int>>, key: String, docIdx: Int, maxCap: Int = Int.MAX_VALUE) {
             val list = map.getOrPut(key) { ArrayList(4) }
-            if (list.isEmpty() || list[list.lastIndex] != docIdx) {
+            if (list.size < maxCap && (list.isEmpty() || list[list.lastIndex] != docIdx)) {
                 list.add(docIdx)
             }
         }
@@ -355,19 +355,22 @@ object PivaMasterDirectoryEngine {
                 }
             }
 
-            // Build inverted token + 3-char prefix postings across brand, domain, hostPath, and category
-            val allTokens = LinkedHashSet<String>()
-            allTokens.addAll(tokenizeText(site.brandLower))
-            allTokens.addAll(tokenizeText(site.domainRoot))
-            allTokens.addAll(tokenizeText(site.hostPath))
-            allTokens.addAll(tokenizeText(site.categoryLower))
+            // Build inverted token + bounded 3-char prefix postings across brand, domain, hostPath, and category
+            val brandAndDomainTokens = LinkedHashSet<String>()
+            brandAndDomainTokens.addAll(tokenizeText(site.brandLower))
+            brandAndDomainTokens.addAll(tokenizeText(site.domainRoot))
+            brandAndDomainTokens.addAll(tokenizeText(site.hostPath))
 
-            for (tok in allTokens) {
+            for (tok in brandAndDomainTokens) {
                 if (tok.length < 2) continue
-                addPosting(tokenTemp, tok, idx)
+                addPosting(tokenTemp, tok, idx, maxCap = 450)
                 if (tok.length >= 3) {
-                    addPosting(prefixTemp, tok.substring(0, 3), idx)
+                    addPosting(prefixTemp, tok.substring(0, 3), idx, maxCap = 260)
                 }
+            }
+            for (catTok in tokenizeText(site.categoryLower)) {
+                if (catTok.length < 2) continue
+                addPosting(tokenTemp, catTok, idx, maxCap = 450)
             }
         }
 
@@ -749,6 +752,45 @@ object PivaMasterDirectoryEngine {
     }
 
     /**
+     * Resolves the highest-domain-authority curated sites across all 230 categories matching
+     * a topic or entity query (combining direct site matches + matched category leaders),
+     * ordered by domain authority and category rank so live post crawling targets real topic authorities.
+     */
+    fun findAuthoritativeDomainsForTopic(
+        rawQuery: String,
+        regionFilter: SearchRegionFilter = SearchRegionFilter.GLOBAL,
+        maxDomains: Int = 8
+    ): List<MasterDirectorySite> {
+        val q = rawQuery.trim()
+        if (q.length < 2 || allSites.isEmpty()) return emptyList()
+        val picked = LinkedHashMap<String, Pair<MasterDirectorySite, Double>>()
+
+        // 1. Direct site matches across all 230 categories
+        searchDirectory(q, regionFilter = regionFilter, maxResults = maxDomains).forEach { site ->
+            val da = computeCuratedAuthorityAndTopicBoost(site.domain, tokenizeText(q)) +
+                ((100 - site.rankInCategory.coerceAtMost(99)) / 100.0)
+            picked.putIfAbsent(site.domain.lowercase(), site to (da + 0.35))
+        }
+
+        // 2. Top-ranked authoritative sites from matching 230-category sections
+        searchCategories(q, maxResults = 3).forEachIndexed { catIdx, cat ->
+            getSitesInCategory(cat.id).take(4).forEach { site ->
+                val dom = site.domain.lowercase()
+                if (!picked.containsKey(dom)) {
+                    val da = computeCuratedAuthorityAndTopicBoost(dom, tokenizeText(q)) +
+                        ((100 - site.rankInCategory.coerceAtMost(99)) / 100.0) - (catIdx * 0.08)
+                    picked[dom] = site to da
+                }
+            }
+        }
+
+        return picked.values
+            .sortedByDescending { it.second }
+            .take(maxDomains)
+            .map { it.first }
+    }
+
+    /**
      * Converts any curated directory entry into a rich WebsiteSearchResult ready for Piva Search Ranker v6.
      */
     fun toWebsiteSearchResult(site: MasterDirectorySite, query: String): WebsiteSearchResult {
@@ -807,10 +849,10 @@ object PivaMasterDirectoryEngine {
             }
         }
 
-        // 2. Stride across all 120 non-muted categories so every industry stays continuously fresh
+        // 2. Stride across all 300+ non-muted categories so every industry stays continuously fresh
         var offset = crawlCursor % sites.size
         var scanned = 0
-        val stride = 103 // co-prime stride across ~12,000 entries -> sweeps all 120 categories evenly
+        val stride = 157 // co-prime stride across 20,000+ entries -> sweeps all 300+ categories evenly
         while (picked.size < safeBatch && scanned < sites.size) {
             val candidate = sites[offset]
             offset = (offset + stride) % sites.size

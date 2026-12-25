@@ -860,14 +860,14 @@ class SearchRepository(
             withContext(Dispatchers.IO) {
                 coroutineScope {
                     val wikidataEntityDeferred = async {
-                        withTimeoutOrNull(750L) {
+                        withTimeoutOrNull(1200L) {
                             com.example.data.remote.PivaWikidataEntityResolver.resolveEntityFromWikidata(coreSubject)
                         }
                     }
                     val liveDeferred = async {
                         val liveBreaker = PivaPipelineCoreAlgorithms.PipelineObservabilityRegistry.breakerFor("LiveInternetNodes")
                         val t0 = System.currentTimeMillis()
-                        val bundles = withTimeoutOrNull(1400L) {
+                        val bundles = withTimeoutOrNull(2450L) {
                             runCatching {
                                 liveEngine.executeFederatedLiveSearch(
                                     rawQuery = effectiveQuery,
@@ -1180,6 +1180,60 @@ class SearchRepository(
                 }
             }
 
+            val wikiSlotUrl = entity?.slots?.wikipedia
+            if (!wikiSlotUrl.isNullOrBlank() && wikiSlotUrl.startsWith("http")) {
+                val baseScore = Bm25RankingEngine.scoreDocument(
+                    rawQuery = effectiveQuery,
+                    title = "$entityDisplayName — Wikipedia",
+                    snippet = "$entityDescription Comprehensive encyclopedic overview of $entityDisplayName on Wikipedia.",
+                    urlOrDomain = wikiSlotUrl,
+                    keywords = "$entityDisplayName wikipedia encyclopedia overview facts",
+                    baseDomainAuthority = 0.99,
+                    nodeWeight = 1.48
+                )
+                add(
+                    WebsiteSearchResult(
+                        id = "official_entity_wiki_${wikiSlotUrl.hashCode()}",
+                        title = "$entityDisplayName — Wikipedia",
+                        url = wikiSlotUrl,
+                        domain = "en.wikipedia.org",
+                        snippet = "$entityDescription Comprehensive encyclopedic reference article covering $entityDisplayName.",
+                        sourceNode = "Official Entity Authority",
+                        faviconUrl = "https://en.wikipedia.org/static/favicon/wikipedia.ico",
+                        thumbnailUrl = entity?.imageUrl ?: entity?.logoUrl,
+                        tags = listOf("Encyclopedia", "Wikipedia", "Verified Authority"),
+                        score = baseScore
+                    )
+                )
+            }
+
+            val britannicaSlotUrl = entity?.slots?.britannica
+            if (!britannicaSlotUrl.isNullOrBlank() && britannicaSlotUrl.startsWith("http")) {
+                val baseScore = Bm25RankingEngine.scoreDocument(
+                    rawQuery = effectiveQuery,
+                    title = "$entityDisplayName | Britannica",
+                    snippet = "$entityDescription Peer-reviewed Encyclopaedia Britannica reference entry on $entityDisplayName.",
+                    urlOrDomain = britannicaSlotUrl,
+                    keywords = "$entityDisplayName britannica encyclopedia reference history facts",
+                    baseDomainAuthority = 0.98,
+                    nodeWeight = 1.44
+                )
+                add(
+                    WebsiteSearchResult(
+                        id = "official_entity_britannica_${britannicaSlotUrl.hashCode()}",
+                        title = "$entityDisplayName | Britannica",
+                        url = britannicaSlotUrl,
+                        domain = "britannica.com",
+                        snippet = "$entityDescription Encyclopaedia Britannica peer-reviewed article covering $entityDisplayName.",
+                        sourceNode = "Official Entity Authority",
+                        faviconUrl = "https://www.britannica.com/favicon.ico",
+                        thumbnailUrl = entity?.imageUrl ?: entity?.logoUrl,
+                        tags = listOf("Encyclopedia", "Britannica", "Verified Authority"),
+                        score = baseScore
+                    )
+                )
+            }
+
             entity?.slots?.socials?.asOrderedPairs()?.forEach { (platform, socialUrl) ->
                 val dom = socialUrl.substringAfter("://").substringBefore("/").removePrefix("www.").lowercase()
                 if (dom.isNotBlank()) {
@@ -1345,9 +1399,61 @@ class SearchRepository(
                     isLiveInternet = true,
                     status = "LIVE"
                 )
+                // Harvest real official social profile links (YouTube, Facebook, Instagram, X, LinkedIn, GitHub, Reddit)
+                // discovered directly on crawled official websites so related social pages appear across ALL topics!
+                val existingUrlsLower = crawlOutcome.first.map { it.url.lowercase().trimEnd('/') }.toHashSet()
+                val harvestedSocials = buildList<WebsiteSearchResult> {
+                    val seenPlatforms = HashSet<String>()
+                    val displaySubject = coreSubject.replaceFirstChar { it.uppercase() }
+                    for (snap in crawledSnapshots.take(5)) {
+                        for ((anchor, href) in snap.outboundUrls) {
+                            val cleanHref = href.trim().trimEnd('/')
+                            if (cleanHref.lowercase() in existingUrlsLower) continue
+                            val host = cleanHref.substringAfter("://").substringBefore("/").removePrefix("www.").lowercase()
+                            val path = cleanHref.substringAfter("://").substringAfter("/", "").trim('/')
+                            if (path.length < 2) continue
+                            val platform = when {
+                                host == "youtube.com" && (path.startsWith("@") || path.startsWith("c/") || path.startsWith("channel/")) -> "YouTube"
+                                host == "facebook.com" && !path.startsWith("sharer") && !path.startsWith("plugins") -> "Facebook"
+                                host == "instagram.com" && !path.startsWith("p/") && !path.startsWith("explore") -> "Instagram"
+                                (host == "x.com" || host == "twitter.com") && !path.startsWith("intent/") && !path.startsWith("share") -> "X"
+                                host == "linkedin.com" && (path.startsWith("company/") || path.startsWith("in/")) -> "LinkedIn"
+                                host == "github.com" && !path.startsWith("features") && !path.startsWith("login") -> "GitHub"
+                                host == "reddit.com" && path.startsWith("r/") -> "Reddit"
+                                else -> null
+                            }
+                            if (platform != null && seenPlatforms.add(platform)) {
+                                existingUrlsLower.add(cleanHref.lowercase())
+                                val socialScore = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = effectiveQuery,
+                                    title = "$displaySubject — $platform",
+                                    snippet = "Official $platform page linked from ${snap.domain} (${anchor.take(60)}).",
+                                    urlOrDomain = cleanHref,
+                                    keywords = "$displaySubject $platform official social profile",
+                                    baseDomainAuthority = 0.92,
+                                    nodeWeight = 1.22
+                                )
+                                add(
+                                    WebsiteSearchResult(
+                                        id = "crawled_social_${platform.lowercase()}_${cleanHref.hashCode()}",
+                                        title = "$displaySubject — $platform",
+                                        url = cleanHref,
+                                        domain = host,
+                                        snippet = "Official $platform page linked directly from ${snap.domain} covering $displaySubject.",
+                                        sourceNode = "Official Entity Social",
+                                        faviconUrl = "https://$host/favicon.ico",
+                                        tags = listOf("Official Social", platform),
+                                        score = socialScore
+                                    )
+                                )
+                            }
+                            if (seenPlatforms.size >= 5) break
+                        }
+                    }
+                }
                 PivaSearchRankerV6.rankCandidates(
                     rawQuery = effectiveQuery,
-                    candidates = crawlOutcome.first,
+                    candidates = crawlOutcome.first + harvestedSocials,
                     detectedLens = detectedQueryLens,
                     domainPreferences = localDomainPrefs,
                     affinityBoostProvider = { site -> getDomainAffinityBoost(site.domain, site.id, site.sourceNode) },
@@ -1482,7 +1588,7 @@ class SearchRepository(
             (listOfNotNull(snap.ogImageUrl) + snap.inlineImageUrls)
                 .filter { it.startsWith("http") }
                 .distinct()
-                .take(3)
+                .take(5)
                 .mapIndexed { idx, imgUrl ->
                     ImageSearchResult(
                         id = "crawl_img_${snap.docId.ifBlank { snap.url.hashCode().toString() }}_$idx",
@@ -1494,14 +1600,15 @@ class SearchRepository(
                         width = 800,
                         height = 600,
                         mimeType = "image/jpeg",
-                        authorOrLicense = "Crawled Media • ${snap.domain}",
-                        sourceNode = "Piva Autonomous Crawler",
-                        score = 92.0 - idx * 1.5
+                        authorOrLicense = "Site Photo • ${snap.domain}",
+                        sourceNode = snap.domain,
+                        score = 94.0 - idx * 1.2
                     )
                 }
         }
 
-        val preBoostedImages = (entityMediaImages + crawledDerivedImages + newsDerivedImages + websiteDerivedImages + liveBundles.flatMap { it.images })
+        val crawled24x7Images = PivaContinuousCrawlerEngine.searchCrawledImagesFast(coreSubject, maxResults = 14)
+        val preBoostedImages = (entityMediaImages + crawledDerivedImages + crawled24x7Images + newsDerivedImages + websiteDerivedImages + liveBundles.flatMap { it.images })
             .map { img ->
                 val boost = getDomainAffinityBoost(img.domain, img.id, img.sourceNode)
                 if (boost > 0.0) img.copy(score = img.score + boost) else img
@@ -1509,8 +1616,8 @@ class SearchRepository(
         val rankedImages = diversifyAndRankImages(
             rawImages = preBoostedImages,
             query = coreSubject,
-            maxPerDomain = 2,
-            maxWikiCombined = 3
+            maxPerDomain = 3,
+            maxWikiCombined = 2
         )
 
         val crawledDerivedVideos = crawledSnapshots.flatMap { snap ->
@@ -1532,7 +1639,8 @@ class SearchRepository(
             }
         }
 
-        val rankedVideos = (liveBundles.flatMap { it.videos } + crawledDerivedVideos)
+        val crawled24x7Videos = PivaContinuousCrawlerEngine.searchCrawledVideosFast(coreSubject, maxResults = 10)
+        val rawRankedVideos = (liveBundles.flatMap { it.videos } + crawledDerivedVideos + crawled24x7Videos)
             .filter { !isSyntheticSearchPortalUrl(it.videoPageUrl) }
             .map { vid ->
                 val creatorDom = vid.creator.substringAfter("(").substringBefore(")").trim()
@@ -1541,6 +1649,27 @@ class SearchRepository(
             }
             .distinctBy { (it.directStreamUrl ?: it.videoPageUrl).lowercase() }
             .sortedByDescending { it.score }
+
+        // Multi-source video diversity: cap Wikimedia videos to max 2 and interleave YouTube, Dailymotion, Web, Archive
+        val rankedVideos = run {
+            val selected = mutableListOf<VideoSearchResult>()
+            val spillover = mutableListOf<VideoSearchResult>()
+            val sourceCounts = HashMap<String, Int>()
+            var wikiCount = 0
+            for (v in rawRankedVideos) {
+                val srcKey = v.sourceNode.lowercase().ifBlank { "web" }
+                val isWiki = srcKey.contains("wikimedia") || srcKey.contains("wikipedia") || v.videoPageUrl.contains("wikimedia.org", true)
+                val cap = if (isWiki) 2 else 5
+                val cur = if (isWiki) wikiCount else (sourceCounts[srcKey] ?: 0)
+                if (cur < cap) {
+                    selected.add(v)
+                    if (isWiki) wikiCount++ else sourceCounts[srcKey] = cur + 1
+                } else {
+                    spillover.add(v)
+                }
+            }
+            selected + spillover.take(6)
+        }
 
         val rankedScholarPapers = liveBundles
             .flatMap { it.scholarPapers }

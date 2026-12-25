@@ -767,13 +767,18 @@ object PivaMultiThreadedFrontierCrawler {
         userId: String
     ): Pair<CloudSearchDocument, List<String>>? {
         return try {
-            val conn = (URL(task.canonicalUrl).openConnection() as HttpURLConnection).apply {
+            val sanitizedTaskUrl = com.example.data.PivaPageGraphAndBrowserCoreEngine
+                .sanitizeNavigationUrl(task.canonicalUrl)
+            val fetchUrl = sanitizedTaskUrl.cleanUrl.ifBlank { task.canonicalUrl }
+            val conn = (URL(fetchUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 4200
                 readTimeout = 4200
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", PivaSearchBotEngine.USER_AGENT)
                 setRequestProperty("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+                setRequestProperty("Sec-GPC", "1")
+                setRequestProperty("DNT", "1")
             }
             if (conn.responseCode !in 200..299) return null
             val contentType = conn.contentType.orEmpty().lowercase()
@@ -781,6 +786,11 @@ object PivaMultiThreadedFrontierCrawler {
                 return null
             }
             val html = conn.inputStream.bufferedReader().use { it.readText().take(95_000) }
+            val pageGraph = com.example.data.PivaPageGraphAndBrowserCoreEngine.analyzeHtmlToPageGraph(
+                pageUrl = fetchUrl,
+                html = html,
+                debouncedHops = sanitizedTaskUrl.debouncedHops
+            )
             val title = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.getOrNull(1)
                 ?.replace(Regex("<[^>]+>"), " ")
@@ -821,7 +831,7 @@ object PivaMultiThreadedFrontierCrawler {
 
             if (snippet.length < 40 || PivaSearchBotEngine.isSoft404OrThinContent(title, snippet)) return null
 
-            val baseUri = runCatching { URI(task.canonicalUrl) }.getOrNull()
+            val baseUri = runCatching { URI(fetchUrl) }.getOrNull()
             val outboundLinks = Regex("<a\\b[^>]+href=[\"']([^\"'#]+)[\"']", RegexOption.IGNORE_CASE)
                 .findAll(html)
                 .mapNotNull { m ->
@@ -833,7 +843,10 @@ object PivaMultiThreadedFrontierCrawler {
                             ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
                     }
                 }
-                .map { PivaSearchBotEngine.normalizeCanonicalUrl(it) }
+                .map {
+                    val clean = com.example.data.PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(it).cleanUrl
+                    PivaSearchBotEngine.normalizeCanonicalUrl(clean)
+                }
                 .distinct()
                 .take(12)
                 .toList()
@@ -841,14 +854,16 @@ object PivaMultiThreadedFrontierCrawler {
             val matchedRule = PivaGlobalAuthorityAndSpiderCatalog.authorityRegistry1000
                 .firstOrNull { task.host.contains(it.domain.substringBefore("/"), ignoreCase = true) }
             val authScore = matchedRule?.baseAuthorityScore ?: if (task.host.endsWith(".gov") || task.host.endsWith(".edu")) 96 else 86
-            val trustScore = matchedRule?.trustTierScore ?: if (task.canonicalUrl.startsWith("https://")) 91 else 78
-            val finalRank = ((authScore * 0.45) + (trustScore * 0.35) + (92 * 0.20)).toInt().coerceIn(70, 99)
+            val trustScore = matchedRule?.trustTierScore ?: if (fetchUrl.startsWith("https://")) 91 else 78
+            val trackerAdjustment = pageGraph.trackerDensityPenalty / 2
+            val finalRank = (((authScore * 0.45) + (trustScore * 0.35) + (92 * 0.20)).toInt() - trackerAdjustment)
+                .coerceIn(68, 99)
 
             val doc = CloudSearchDocument(
-                id = "mt_crawl_${task.canonicalUrl.hashCode()}",
+                id = "mt_crawl_${fetchUrl.hashCode()}",
                 userId = userId,
-                url = task.canonicalUrl,
-                canonicalUrl = task.canonicalUrl,
+                url = fetchUrl,
+                canonicalUrl = fetchUrl,
                 title = title.take(220),
                 snippet = snippet,
                 summaryPoints = (h1s + listOf(

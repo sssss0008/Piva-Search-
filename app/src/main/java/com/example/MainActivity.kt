@@ -30,6 +30,8 @@ class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             PivaSafeImageLoader.clearMemoryCache(applicationContext)
+            runCatching { com.example.data.PivaContinuousCrawlerEngine.trimMemoryForLowRam() }
+            runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
         }
     }
 

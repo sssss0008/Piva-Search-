@@ -430,5 +430,514 @@ class PivaRankerEngineTest {
         assertTrue(diversified.any { it.domain == "nih.gov" })
         assertTrue(diversified.any { it.domain == "britannica.com" })
     }
+
+    @Test
+    fun browserCore_debouncesRedirectsDeAmpsAndStripsTrackingParams() {
+        val bounce = "https://l.facebook.com/l.php?u=https%3A%2F%2Fwww.google.com%2Famp%2Fs%2Fexample.com%2Fnews%3Fid%3D42%26fbclid%3Dabc123%26utm_source%3Dfb"
+        val res = com.example.data.PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(bounce)
+        assertEquals("https://example.com/news?id=42", res.cleanUrl)
+        assertEquals(1, res.debouncedHops)
+        assertTrue(res.deAmped)
+        assertTrue(res.strippedParams.contains("fbclid"))
+        assertTrue(res.strippedParams.contains("utm_source"))
+    }
+
+    @Test
+    fun browserCore_farblingSeedIsDeterministicPerSiteAndDiffersAcrossSites() {
+        val seedA1 = com.example.data.PivaPageGraphAndBrowserCoreEngine.computeSiteFarblingSeed("https://news.example.org/a", "salt1")
+        val seedA2 = com.example.data.PivaPageGraphAndBrowserCoreEngine.computeSiteFarblingSeed("https://blog.example.org/b", "salt1")
+        val seedB = com.example.data.PivaPageGraphAndBrowserCoreEngine.computeSiteFarblingSeed("https://otherdomain.com/a", "salt1")
+        assertEquals("Same eTLD+1 must get identical farbling seed", seedA1, seedA2)
+        assertTrue("Different sites must get distinct farbling seeds", seedA1 != seedB)
+
+        val headers = com.example.data.PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders()
+        assertEquals("1", headers["Sec-GPC"])
+        assertEquals("1", headers["DNT"])
+
+        val js = com.example.data.PivaPageGraphAndBrowserCoreEngine.buildFarblingAndGpcScript("https://example.org")
+        assertTrue(js.contains("globalPrivacyControl"))
+        assertTrue(js.contains("getImageData"))
+        assertTrue(js.contains("getChannelData"))
+    }
+
+    @Test
+    fun browserCore_sugarCoatBuildsInertShimsForTrackerScripts() {
+        val gtmShim = com.example.data.PivaPageGraphAndBrowserCoreEngine.buildTrackerShimJs("https://www.googletagmanager.com/gtag/js?id=G-123")
+        assertTrue(gtmShim != null && gtmShim.contains("window.gtag"))
+
+        val fbShim = com.example.data.PivaPageGraphAndBrowserCoreEngine.buildTrackerShimJs("https://connect.facebook.net/en_US/fbevents.js")
+        assertTrue(fbShim != null && fbShim.contains("window.fbq"))
+    }
+
+    @Test
+    fun pageGraphCrawl_buildsDirectedAttributionGraphAndExportsValidGraphMl() {
+        val sampleHtml = """
+            <html><head>
+              <script src="https://example.org/app.js"></script>
+              <script src="https://www.googletagmanager.com/gtag/js"></script>
+              <script src="https://connect.facebook.net/en_US/fbevents.js"></script>
+            </head><body>
+              <iframe src="https://doubleclick.net/adframe"></iframe>
+              <a href="https://en.wikipedia.org/wiki/Privacy">Wiki</a>
+            </body></html>
+        """.trimIndent()
+
+        val bundle = com.example.data.PivaPageGraphAndBrowserCoreEngine.analyzeHtmlToPageGraph(
+            pageUrl = "https://example.org/article",
+            html = sampleHtml,
+            debouncedHops = 1
+        )
+        assertEquals(2, bundle.thirdPartyScriptCount)
+        assertTrue(bundle.blockedTrackerCount >= 3)
+        assertEquals(1, bundle.iframeCount)
+        assertEquals(1, bundle.outboundLinkCount)
+        assertTrue(bundle.trackerDensityPenalty > 0)
+        assertTrue(bundle.cleanlinessScore < 1.0)
+
+        val graphMl = com.example.data.PivaPageGraphAndBrowserCoreEngine.exportGraphMl(bundle)
+        assertTrue(graphMl.contains("<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\">"))
+        assertTrue(graphMl.contains("BLOCKED_BY_SHIELD"))
+        assertTrue(graphMl.contains("FARBLING_PROTECTED"))
+        assertTrue(graphMl.contains("GPC_SIGNALED"))
+        assertTrue(graphMl.contains("DEBOUNCED_REDIRECT"))
+    }
+
+    @Test
+    fun fitMarkdownEngine_stripsPortalUpdateNoiseAndExtractsSocialsAndImages() {
+        val sampleHtml = """
+            <html>
+              <head>
+                <title>Nepal Overview | Official Guide</title>
+                <meta property="og:image" content="https://cdn.example.org/himalayas.jpg" />
+              </head>
+              <body>
+                <nav><a href="/">Home</a> | <a href="/about">About</a> | <a href="/contact">Contact</a> | <a href="/notices">Notices</a></nav>
+                <div class="alert-banner"><p>Critical portal update: scheduled system maintenance tonight at midnight.</p></div>
+                <main>
+                  <p>Nepal is a landlocked country in South Asia located mainly in the Himalayas with Kathmandu as its capital city.</p>
+                  <p>Mount Everest, the highest mountain on Earth, rises along the northern border of Nepal.</p>
+                  <img src="https://cdn.example.org/kathmandu-durbar.jpg" />
+                </main>
+                <footer>
+                  <a href="https://www.youtube.com/@NepalOfficial">YouTube</a>
+                  <a href="https://www.facebook.com/NepalTourism">Facebook</a>
+                  <a href="https://www.instagram.com/nepalofficial">Instagram</a>
+                  <a href="https://github.com/deepseek-ai/DeepSeek-V3">GitHub</a>
+                </footer>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val cleaned = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.extractCleanFitMarkdown(
+            url = "https://example.org/nepal",
+            html = sampleHtml,
+            rawQuery = "Nepal"
+        )
+        assertFalse(
+            "Fit-Markdown must never contain 'Critical portal update'",
+            cleaned.fitMarkdown.contains("portal update", ignoreCase = true)
+        )
+        assertTrue(
+            "Fit-Markdown must retain factual Nepal prose",
+            cleaned.fitMarkdown.contains("Himalayas", ignoreCase = true) &&
+                cleaned.fitMarkdown.contains("Kathmandu", ignoreCase = true)
+        )
+        assertTrue(cleaned.discoveredImages.contains("https://cdn.example.org/himalayas.jpg"))
+        val platforms = cleaned.discoveredSocialLinks.map { it.first }.toSet()
+        assertTrue("YouTube" in platforms)
+        assertTrue("Facebook" in platforms)
+        assertTrue("Instagram" in platforms)
+        assertTrue("GitHub" in platforms)
+    }
+
+    @Test
+    fun groundedSummaryEngine_rejectsPortalUpdateBannersAcrossAllTopics() {
+        fun makeRankedDoc(url: String, domain: String, title: String, snippet: String, sourceType: String, score: Int): com.example.data.remote.RankedPivaDocument {
+            val doc = com.example.data.remote.CloudSearchDocument(
+                id = url.hashCode().toString(),
+                url = url,
+                canonicalUrl = url,
+                title = title,
+                snippet = snippet,
+                summaryPoints = listOf("Verified fact from $domain covering $title"),
+                sourceType = sourceType,
+                platform = domain,
+                domain = domain
+            )
+            return com.example.data.remote.RankedPivaDocument(
+                document = doc,
+                scores = com.example.data.remote.DocumentScores(
+                    relevance = score,
+                    authority = score,
+                    freshness = 88,
+                    trustScore = 95,
+                    finalRankScore = score
+                ),
+                trustReasons = listOf("Verified source"),
+                whyRankedHigh = listOf("High authority"),
+                trustTierLabel = "Verified"
+            )
+        }
+
+        // Case 1: Nepal with poisoned "Critical portal update" gov notice -> summary must use Wikipedia & Britannica
+        val nepalDocs = listOf(
+            makeRankedDoc(
+                url = "https://nepal.gov.np",
+                domain = "nepal.gov.np",
+                title = "Critical portal update — Government Portal",
+                snippet = "Critical portal update: official portal undergoing scheduled maintenance and circular notice.",
+                sourceType = "web",
+                score = 98
+            ),
+            makeRankedDoc(
+                url = "https://en.wikipedia.org/wiki/Nepal",
+                domain = "en.wikipedia.org",
+                title = "Nepal — Wikipedia",
+                snippet = "Nepal is a landlocked country in South Asia nestled in the Himalayas, bordered by China and India, with Kathmandu as its capital.",
+                sourceType = "encyclopedia",
+                score = 96
+            ),
+            makeRankedDoc(
+                url = "https://www.britannica.com/place/Nepal",
+                domain = "britannica.com",
+                title = "Nepal | Britannica",
+                snippet = "Encyclopaedia Britannica overview of Nepal covering Himalayan geography, history, culture, and federal parliamentary republic.",
+                sourceType = "encyclopedia",
+                score = 94
+            )
+        )
+        val nepalSummary = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.synthesizeGroundedTopSummary(
+            query = "Nepal",
+            rankedResults = nepalDocs
+        )
+        assertFalse(
+            "Summary must never display 'Critical portal update'",
+            nepalSummary.overviewParagraph.contains("portal update", ignoreCase = true)
+        )
+        assertTrue(nepalSummary.overviewParagraph.contains("Himalayas", ignoreCase = true))
+        assertTrue(nepalSummary.overviewParagraph.contains("[1]"))
+
+        // Case 2: DeepSeek -> summary grounds on official site + GitHub repo metadata
+        val deepSeekDocs = listOf(
+            makeRankedDoc(
+                url = "https://github.com/deepseek-ai/DeepSeek-V3",
+                domain = "github.com",
+                title = "deepseek-ai/DeepSeek-V3 — GitHub Repository",
+                snippet = "DeepSeek-V3 is an open-source Mixture-of-Experts large language model with 671B total parameters developed by DeepSeek AI.",
+                sourceType = "web",
+                score = 96
+            ),
+            makeRankedDoc(
+                url = "https://www.deepseek.com",
+                domain = "deepseek.com",
+                title = "DeepSeek — Official Website",
+                snippet = "DeepSeek builds open-weight reasoning and coding AI models including DeepSeek-R1 and DeepSeek-V3.",
+                sourceType = "web",
+                score = 97
+            )
+        )
+        val deepSeekSummary = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.synthesizeGroundedTopSummary(
+            query = "DeepSeek",
+            rankedResults = deepSeekDocs
+        )
+        assertTrue(deepSeekSummary.overviewParagraph.contains("DeepSeek", ignoreCase = true))
+        assertTrue(deepSeekSummary.citations.any { it.domain == "github.com" })
+    }
+
+    @Test
+    fun highAuthorityRanking_placesWikipediaBritannicaAndOfficialHighAcrossTopics() {
+        fun makeSite(id: String, title: String, url: String, domain: String, snippet: String, tags: List<String> = emptyList()): WebsiteSearchResult {
+            val base = Bm25RankingEngine.scoreDocument(
+                rawQuery = "Nepal",
+                title = title,
+                snippet = snippet,
+                urlOrDomain = url,
+                baseDomainAuthority = 0.92,
+                nodeWeight = 1.1
+            )
+            return WebsiteSearchResult(
+                id = id,
+                title = title,
+                url = url,
+                domain = domain,
+                snippet = snippet,
+                sourceNode = domain,
+                faviconUrl = "https://$domain/favicon.ico",
+                tags = tags,
+                score = base
+            )
+        }
+
+        val candidates = listOf(
+            makeSite("blog_1", "My Nepal Trip Blog Post", "https://traveldiary.example.com/nepal", "traveldiary.example.com", "Personal travel diary notes about visiting Nepal in spring with budget tips."),
+            makeSite("wiki_nepal", "Nepal — Wikipedia", "https://en.wikipedia.org/wiki/Nepal", "en.wikipedia.org", "Nepal is a landlocked country in South Asia located in the Himalayas with Kathmandu as its capital city.", listOf("Encyclopedia", "Wikipedia")),
+            makeSite("brit_nepal", "Nepal | Britannica", "https://www.britannica.com/place/Nepal", "britannica.com", "Nepal, country of Asia, lying along the southern slopes of the Himalayan mountain ranges.", listOf("Encyclopedia", "Britannica")),
+            makeSite("yt_nepal", "Nepal — Official YouTube", "https://www.youtube.com/@NepalTourismBoard", "youtube.com", "Official YouTube channel featuring Nepal travel documentaries, heritage, and mountains.", listOf("Official Social", "YouTube"))
+        )
+
+        val ranked = PivaSearchRankerV6.rankCandidates(
+            rawQuery = "Nepal",
+            candidates = candidates,
+            detectedLens = PivaFocusLens.ALL
+        )
+        val top2Domains = ranked.take(2).map { it.domain }.toSet()
+        assertTrue("Wikipedia must rank in top 2", "en.wikipedia.org" in top2Domains)
+        assertTrue("Britannica must rank in top 2", "britannica.com" in top2Domains)
+    }
+
+    @Test
+    fun paginateResults_createsFourPagesForThirtyFourResultsAtTenPerPage() {
+        val items = (1..34).map { "Result #$it" }
+        val p1 = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(items, requestedPage = 1, pageSize = 10)
+        assertEquals(4, p1.totalPages)
+        assertEquals(10, p1.items.size)
+        assertEquals(1, p1.startIndexOneBased)
+        assertEquals(10, p1.endIndexOneBased)
+
+        val p2 = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(items, requestedPage = 2, pageSize = 10)
+        assertEquals(11, p2.startIndexOneBased)
+        assertEquals(20, p2.endIndexOneBased)
+        assertEquals("Result #11", p2.items.first())
+
+        val p4 = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(items, requestedPage = 4, pageSize = 10)
+        assertEquals(4, p4.items.size)
+        assertEquals(31, p4.startIndexOneBased)
+        assertEquals(34, p4.endIndexOneBased)
+
+        val clamped = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(items, requestedPage = 99, pageSize = 10)
+        assertEquals(4, clamped.pageNumber)
+    }
+
+    @Test
+    fun parseBingAndYahooWebImagesHtml_extractsMultiSourceNonWikipediaImages() {
+        val engine = com.example.data.remote.LiveInternetSearchEngine()
+        val bingHtml = """
+            <a class="iusc" m="{&quot;murl&quot;:&quot;https://cdn.britannica.com/nepal-himalayas.jpg&quot;,&quot;turl&quot;:&quot;https://tse1.mm.bing.net/th?id=1&quot;,&quot;purl&quot;:&quot;https://www.britannica.com/place/Nepal&quot;,&quot;t&quot;:&quot;Nepal Himalayas Landscape&quot;}"></a>
+            <a class="iusc" m="{&quot;murl&quot;:&quot;https://ichef.bbci.co.uk/news/kathmandu.jpg&quot;,&quot;turl&quot;:&quot;https://tse2.mm.bing.net/th?id=2&quot;,&quot;purl&quot;:&quot;https://www.bbc.com/news/world-asia-nepal&quot;,&quot;t&quot;:&quot;Kathmandu Valley Sunrise&quot;}"></a>
+            <a class="iusc" m="{&quot;murl&quot;:&quot;https://upload.wikimedia.org/wikipedia/commons/nepal.jpg&quot;,&quot;turl&quot;:&quot;https://tse3.mm.bing.net/th?id=3&quot;,&quot;purl&quot;:&quot;https://en.wikipedia.org/wiki/Nepal&quot;,&quot;t&quot;:&quot;Nepal Wikipedia&quot;}"></a>
+        """.trimIndent()
+
+        val bingImages = engine.parseBingWebImagesHtml(bingHtml, "Nepal", "Nepal", 1.15)
+        assertEquals(2, bingImages.size)
+        assertTrue(bingImages.any { it.domain == "britannica.com" })
+        assertTrue(bingImages.any { it.domain == "bbc.com" })
+        assertTrue(bingImages.none { it.domain.contains("wikipedia.org") || it.domain.contains("wikimedia.org") })
+
+        val yahooHtml = """
+            <li data='{"imgurl":"https://images.nationalgeographic.com/everest.jpg","turl":"https://s.yimg.com/everest_t.jpg","rurl":"https://www.nationalgeographic.com/travel/nepal","tit":"Mount Everest Base Camp"}'></li>
+            <li data='{"imgurl":"https://upload.wikimedia.org/flag.png","turl":"https://s.yimg.com/flag.png","rurl":"https://commons.wikimedia.org/wiki/File:Flag","tit":"Flag"}'></li>
+        """.trimIndent()
+        val yahooImages = engine.parseYahooWebImagesHtml(yahooHtml, "Nepal", "Nepal", 1.1)
+        assertEquals(1, yahooImages.size)
+        assertEquals("nationalgeographic.com", yahooImages.first().domain)
+    }
+
+    @Test
+    fun parseBingWebVideosHtml_extractsMultiSourceVideosWithThumbnails() {
+        val engine = com.example.data.remote.LiveInternetSearchEngine()
+        val html = """
+            <div vrhm="{&quot;murl&quot;:&quot;https://www.youtube.com/watch?v=dQw4w9WgXcQ&quot;,&quot;vt&quot;:&quot;Nepal Himalayas 4K Documentary&quot;,&quot;du&quot;:&quot;12:34&quot;,&quot;pub&quot;:&quot;2026&quot;}"></div>
+            <div vrhm="{&quot;murl&quot;:&quot;https://vimeo.com/123456789&quot;,&quot;vt&quot;:&quot;Trekking Annapurna Circuit&quot;,&quot;th&quot;:&quot;https://i.vimeocdn.com/video/123.jpg&quot;,&quot;du&quot;:&quot;08:15&quot;}"></div>
+        """.trimIndent()
+        val videos = engine.parseBingWebVideosHtml(html, "Nepal", "Nepal", 1.1)
+        assertEquals(2, videos.size)
+        val yt = videos.first { it.sourceNode == "youtube.com" }
+        assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", yt.thumbnailUrl)
+        assertEquals("12:34", yt.durationOrFormat)
+        assertTrue(videos.any { it.sourceNode == "vimeo.com" && it.thumbnailUrl == "https://i.vimeocdn.com/video/123.jpg" })
+    }
+
+    @Test
+    fun isIndexablePostUrl_acceptsRealArticlesAndRejectsUtilityLinks() {
+        assertTrue(com.example.data.PivaContinuousCrawlerEngine.isIndexablePostUrl("https://www.bbc.com/news/articles/nepal-economy-2026"))
+        assertTrue(com.example.data.PivaContinuousCrawlerEngine.isIndexablePostUrl("https://www.mayoclinic.org/diseases-conditions/diabetes/symptoms-causes/syc-20371444"))
+        assertFalse(com.example.data.PivaContinuousCrawlerEngine.isIndexablePostUrl("https://www.bbc.com/login"))
+        assertFalse(com.example.data.PivaContinuousCrawlerEngine.isIndexablePostUrl("https://www.example.com/cart/checkout"))
+        assertFalse(com.example.data.PivaContinuousCrawlerEngine.isIndexablePostUrl("https://www.example.com/assets/logo.png"))
+        assertFalse(com.example.data.PivaContinuousCrawlerEngine.isIndexablePostUrl("https://www.example.com/"))
+    }
+
+    @Test
+    fun diversifyAndRankImages_capsWikipediaAtTwoAndPreservesMultiSourceWebImages() {
+        fun mkImg(id: String, domain: String, score: Double) = com.example.data.ImageSearchResult(
+            id = id,
+            title = "Photo from $domain",
+            imageUrl = "https://$domain/img/$id.jpg",
+            thumbnailUrl = "https://$domain/thumb/$id.jpg",
+            sourcePageUrl = "https://$domain/article/$id",
+            domain = domain,
+            width = 900,
+            height = 600,
+            mimeType = "image/jpeg",
+            authorOrLicense = domain,
+            sourceNode = domain,
+            score = score
+        )
+
+        val raw = listOf(
+            mkImg("w1", "en.wikipedia.org", 100.0),
+            mkImg("w2", "commons.wikimedia.org", 99.0),
+            mkImg("w3", "en.wikipedia.org", 98.0),
+            mkImg("w4", "commons.wikimedia.org", 97.0),
+            mkImg("b1", "britannica.com", 95.0),
+            mkImg("bbc1", "bbc.com", 94.0),
+            mkImg("ng1", "nationalgeographic.com", 93.0),
+            mkImg("r1", "reuters.com", 92.0)
+        )
+        val ranked = com.example.data.SearchRepository.diversifyAndRankImages(
+            rawImages = raw,
+            query = "Nepal",
+            maxPerDomain = 3,
+            maxWikiCombined = 2
+        )
+        val wikiInTop6 = ranked.take(6).count {
+            it.domain.contains("wikipedia.org") || it.domain.contains("wikimedia.org")
+        }
+        assertTrue("Wikipedia/Wikimedia should be capped at <= 2 in top results, found $wikiInTop6", wikiInTop6 <= 2)
+        assertTrue(ranked.take(6).any { it.domain == "britannica.com" })
+        assertTrue(ranked.take(6).any { it.domain == "bbc.com" })
+        assertTrue(ranked.take(6).any { it.domain == "nationalgeographic.com" })
+    }
+
+    @Test
+    fun synthesizeGroundedTopSummary_weavesLatestLiveUpdatesAcrossCategories() {
+        val docs = listOf(
+            com.example.data.remote.RankedPivaDocument(
+                document = com.example.data.remote.CloudSearchDocument(
+                    id = "wiki_nepal_live",
+                    url = "https://en.wikipedia.org/wiki/Nepal",
+                    canonicalUrl = "https://en.wikipedia.org/wiki/Nepal",
+                    title = "Nepal — Wikipedia",
+                    snippet = "Nepal is a landlocked country in South Asia located in the Himalayas with Kathmandu as its capital city.",
+                    summaryPoints = listOf("Capital: Kathmandu"),
+                    sourceType = "encyclopedia",
+                    platform = "en.wikipedia.org",
+                    domain = "en.wikipedia.org"
+                ),
+                scores = com.example.data.remote.DocumentScores(
+                    relevance = 98,
+                    authority = 98,
+                    freshness = 90,
+                    trustScore = 96,
+                    finalRankScore = 98
+                ),
+                trustReasons = listOf("Verified encyclopedia"),
+                whyRankedHigh = listOf("High authority"),
+                trustTierLabel = "Verified"
+            )
+        )
+        val liveNews = listOf(
+            com.example.data.NewsSearchResult(
+                id = "live_1",
+                title = "Nepal unveils 2026 Himalayan eco-tourism and clean hydro grid roadmap",
+                url = "https://www.reuters.com/world/asia-pacific/nepal-hydro-2026",
+                domain = "reuters.com",
+                summary = "Officials in Kathmandu announced new renewable energy and mountain conservation initiatives.",
+                authorOrOutlet = "Reuters",
+                publishedDate = "2h ago",
+                engagementLabel = "Live",
+                sourceNode = "reuters.com",
+                score = 95.0
+            )
+        )
+        val summary = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.synthesizeGroundedTopSummary(
+            query = "Nepal",
+            rankedResults = docs,
+            latestNewsItems = liveNews
+        )
+        assertTrue(
+            "Summary should weave latest live news headline",
+            summary.overviewParagraph.contains("Latest live update from Reuters", ignoreCase = true)
+        )
+        assertTrue(
+            "Key facts should surface live highlight",
+            summary.keyBulletPoints.any { it.startsWith("Live (Reuters") }
+        )
+    }
+
+    @Test
+    fun expandedMediaParsers_extractNewsRssUnsplashYahooAndPeerTubeMedia() {
+        val engine = com.example.data.remote.LiveInternetSearchEngine()
+
+        val rssXml = """
+            <rss><channel>
+              <item>
+                <title>Global AI Breakthrough Announced in 2026</title>
+                <link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fwww.reuters.com%2Ftechnology%2Fai-2026</link>
+                <News:Image>https://www.reuters.com/resizer/ai-photo-2026.jpg</News:Image>
+              </item>
+            </channel></rss>
+        """.trimIndent()
+        val rssImgs = engine.parseNewsRssMediaImages(rssXml, "AI", "AI", 1.1)
+        assertEquals(1, rssImgs.size)
+        assertEquals("reuters.com", rssImgs.first().domain)
+
+        val unsplashHtml = """
+            <img src="https://images.unsplash.com/photo-1544735716-392fe2489ffa?w=800&amp;q=80" />
+            <img src="https://images.unsplash.com/profile-12345?w=32" />
+        """.trimIndent()
+        val unsplashImgs = engine.parseUnsplashPublicImagesHtml(unsplashHtml, "Himalayas", "Himalayas", 1.0)
+        assertEquals(1, unsplashImgs.size)
+        assertEquals("unsplash.com", unsplashImgs.first().domain)
+
+        val yahooVidHtml = """
+            <div data-rurl="https://www.youtube.com/watch?v=abcdefghijk" data-title="Live SpaceX Starship Launch Coverage">
+                <img data-src="https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg" />
+            </div>
+        """.trimIndent()
+        val yahooVids = engine.parseYahooWebVideosHtml(yahooVidHtml, "SpaceX", "SpaceX", 1.1)
+        assertEquals(1, yahooVids.size)
+        assertEquals("youtube.com", yahooVids.first().sourceNode)
+
+        val peerTubeJson = """
+            {"total":1,"data":[{"name":"Open Science Documentary 2026","url":"https://tilvids.com/w/abc123","thumbnailUrl":"https://tilvids.com/thumb.jpg","duration":425}]}
+        """.trimIndent()
+        val ptVids = engine.parseSepiaSearchPeerTubeVideos(peerTubeJson, "Science", "Science", 1.0)
+        assertEquals(1, ptVids.size)
+        assertEquals("tilvids.com", ptVids.first().sourceNode)
+        assertEquals("7:05", ptVids.first().durationOrFormat)
+    }
+
+    @Test
+    fun continuousCrawler_extractsAndIndexesImagesAndVideosFromCrawledPages() {
+        val sampleHtml = """
+            <html><head>
+              <meta property="og:image" content="https://cdn.example.org/photos/everest-2026.jpg" />
+            </head><body>
+              <img src="/media/kathmandu-durbar.jpg" alt="Kathmandu Durbar Square Heritage" />
+              <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>
+              <iframe src="https://player.vimeo.com/video/987654321"></iframe>
+            </body></html>
+        """.trimIndent()
+        val (imgCount, vidCount) = com.example.data.PivaContinuousCrawlerEngine.extractAndIndexMediaFromHtml(
+            pageUrl = "https://www.example.org/articles/nepal-heritage-2026",
+            title = "Nepal Heritage & Mount Everest Guide 2026",
+            domainHost = "example.org",
+            rawHtml = sampleHtml,
+            categoryHint = "NEPAL & HIMALAYAN PORTALS"
+        )
+        assertTrue("Expected >= 2 images indexed", imgCount >= 2)
+        assertTrue("Expected >= 2 videos indexed", vidCount >= 2)
+        val foundImgs = com.example.data.PivaContinuousCrawlerEngine.searchCrawledImagesFast("everest heritage")
+        val foundVids = com.example.data.PivaContinuousCrawlerEngine.searchCrawledVideosFast("nepal heritage")
+        assertTrue(foundImgs.any { it.imageUrl.contains("everest-2026.jpg") })
+        assertTrue(foundVids.any { it.videoPageUrl.contains("youtube.com/watch?v=dQw4w9WgXcQ") })
+    }
+
+    @Test
+    fun masterDirectory_loadsAll265CategoriesIncludingNewGlobalAndRegionalPortals() {
+        val assetFile = java.io.File("src/main/assets/piva_master_web_directory.txt").let {
+            if (it.exists()) it else java.io.File("app/src/main/assets/piva_master_web_directory.txt")
+        }
+        assertTrue("Master directory asset file must exist", assetFile.exists())
+        val count = assetFile.inputStream().use { com.example.data.PivaMasterDirectoryEngine.loadFromStream(it) }
+        assertTrue("Expected >= 265 categories, found ${com.example.data.PivaMasterDirectoryEngine.getAllCategories().size}",
+            com.example.data.PivaMasterDirectoryEngine.getAllCategories().size >= 265)
+        assertTrue("Expected > 5000 indexed sites, found $count", count > 5000)
+        assertTrue(com.example.data.PivaMasterDirectoryEngine.lookupByDomain("deepseek.com") != null)
+        assertTrue(com.example.data.PivaMasterDirectoryEngine.lookupByDomain("espncricinfo.com") != null)
+        assertTrue(com.example.data.PivaMasterDirectoryEngine.lookupByDomain("flightradar24.com") != null)
+    }
 }
+
 

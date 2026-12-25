@@ -2790,10 +2790,12 @@ class PivaCrawlerAndRankerTest {
             com.example.data.PivaMasterDirectoryEngine.loadFromStream(it)
         }
         val categories = com.example.data.PivaMasterDirectoryEngine.getAllCategories()
-        assertEquals("Must parse all 230 industry categories", 230, categories.size)
-        assertTrue("Must parse >= 16,500 curated websites (got $parsedCount)", parsedCount >= 16_500)
+        assertEquals("Must parse all 300 industry categories", 300, categories.size)
+        assertTrue("Must parse >= 18,000 curated websites (got $parsedCount)", parsedCount >= 18_000)
         assertEquals("Category 1 should be FINANCE & INVESTING", "FINANCE & INVESTING", categories.first().name)
-        assertEquals("Category 230 should be CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", "CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", categories.last().name)
+        assertEquals("Category 230 should be CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", "CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", categories.first { it.id == 230 }.name)
+        assertEquals("Category 267 should be GRAPHIC DESIGN, CANVA TEMPLATES, LOGOS, ICONS & VECTOR ART", "GRAPHIC DESIGN, CANVA TEMPLATES, LOGOS, ICONS & VECTOR ART", categories.first { it.id == 267 }.name)
+        assertEquals("Category 300 should be INTERNATIONAL ORGANIZATIONS, HUMANITARIAN AID & GLOBAL DATA", "INTERNATIONAL ORGANIZATIONS, HUMANITARIAN AID & GLOBAL DATA", categories.last().name)
 
         // Verify comma-containing brands, slash aliases, and deep paths parsed intact
         assertNotNull("80,000 Hours brand with comma must be indexed", com.example.data.PivaMasterDirectoryEngine.lookupOfficialBrand("80,000 Hours"))
@@ -2814,13 +2816,20 @@ class PivaCrawlerAndRankerTest {
         assertNotNull("Ollama must exist in Category 183 (Open-Weight Models)", ollama)
         val inaturalist = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(230).firstOrNull { it.domain == "inaturalist.org" }
         assertNotNull("iNaturalist must exist in Category 230 (Citizen Science)", inaturalist)
+        val canva = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(267).firstOrNull { it.domain == "canva.com" }
+        assertNotNull("Canva must exist in Category 267 (Graphic Design, Canva Templates & Logos)", canva)
+        val pexels = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(266).firstOrNull { it.domain == "pexels.com" }
+        assertNotNull("Pexels must exist in Category 266 (Stock Photography)", pexels)
 
-        // Verify curated brands across Batches 1–24 including Nepal and newly added batches (Categories 66–120)
+        // Verify curated brands across Batches 1–24 including Nepal and newly added batches (Categories 66–300)
         val mustFindBrands = listOf(
             "Bloomberg" to "bloomberg.com",
             "Mayo Clinic" to "mayoclinic.org",
             "Hugging Face" to "huggingface.co",
             "Figma" to "figma.com",
+            "Canva" to "canva.com",
+            "Unsplash" to "unsplash.com",
+            "Pexels" to "pexels.com",
             "eSewa" to "esewa.com.np",
             "Foodmandu" to "foodmandu.com",
             "ASML" to "asml.com",
@@ -2850,16 +2859,16 @@ class PivaCrawlerAndRankerTest {
             com.example.data.PivaMasterDirectoryEngine.searchDirectory("retrieval apis", maxResults = 10).any { it.domain == "firecrawl.dev" || it.domain == "tavily.com" || it.domain == "exa.ai" }
         )
 
-        // Verify unified merge with Global Top Sites produces 16,000+ clean indexed sites
+        // Verify unified merge with Global Top Sites exceeds 50,000 clean globally visited indexed sites
         val globalFile = java.io.File("src/main/assets/piva_global_top_sites.tsv")
             .takeIf { it.exists() }
             ?: java.io.File("app/src/main/assets/piva_global_top_sites.tsv")
         val unifiedCount = globalFile.inputStream().use {
             com.example.data.PivaGlobalTopSitesRegistry.loadFromStream(it)
         }
-        assertTrue("Unified global + 120-category master corpus must exceed 16,000 sites (got $unifiedCount)", unifiedCount > 16_000)
+        assertTrue("Unified global + 300-category master corpus must exceed 50,000 sites (got $unifiedCount)", unifiedCount >= 50_000)
 
-        // Verify instant autocomplete surfaces curated brands across all 120 categories
+        // Verify instant autocomplete surfaces curated brands across all 300 categories
         val acFirecrawl = com.example.data.PivaInstantAutocompleteEngine.buildRichSuggestions(
             rawInput = "firecrawl",
             liveQuerySuggestions = emptyList(),
@@ -2869,6 +2878,54 @@ class PivaCrawlerAndRankerTest {
             "Autocomplete for 'firecrawl' must include direct firecrawl.dev shortcut",
             acFirecrawl.any { it.kind == com.example.data.RichAutocompleteKind.DIRECT_SITE && it.domain == "firecrawl.dev" }
         )
+    }
+
+    @Test
+    fun safeImageLoaderAndMultiSourceMediaParsers_normalizeUrlsDetectAvifAndParseUnsplashPexelsCanva() {
+        // 1. Unsplash auto=format normalized to fm=jpg and HTML entities unescaped
+        val normUnsplash = com.example.ui.PivaSafeImageLoader.normalizeImageUrl(
+            "https://images.unsplash.com/photo-1544735716-392fe2489ffa?auto=format&amp;fit=crop&amp;w=800"
+        )
+        assertEquals(
+            "https://images.unsplash.com/photo-1544735716-392fe2489ffa?fm=jpg&fit=crop&w=800",
+            normUnsplash
+        )
+        // Protocol-relative URL upgraded to https
+        assertEquals(
+            "https://images.pexels.com/photos/12345/pexels-photo-12345.jpeg",
+            com.example.ui.PivaSafeImageLoader.normalizeImageUrl("//images.pexels.com/photos/12345/pexels-photo-12345.jpeg")
+        )
+        // AVIF ISO-BMFF header sniffed cleanly as AVIF_OR_HEIF
+        val avifHeader = byteArrayOf(0x00, 0x00, 0x00, 0x1C, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66)
+        assertEquals(
+            com.example.ui.PivaSafeImageLoader.RasterFormat.AVIF_OR_HEIF,
+            com.example.ui.PivaSafeImageLoader.sniffRasterFormat(avifHeader)
+        )
+        // YouTube thumbnail candidate list auto-includes hqdefault + mqdefault fallbacks
+        val ytCandidates = com.example.ui.PivaSafeImageLoader.buildCandidateUrls("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg")
+        assertTrue("Must include hqdefault fallback", ytCandidates.contains("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"))
+        assertTrue("Must include mqdefault fallback", ytCandidates.contains("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"))
+
+        // 2. Unsplash NAPI JSON parser produces fm=jpg URLs
+        val engine = com.example.data.remote.LiveInternetSearchEngine()
+        val unsplashJson = """{"results":[{"alt_description":"Himalayas in Nepal sunrise","urls":{"regular":"https://images.unsplash.com/photo-1544735716-392fe2489ffa"},"links":{"html":"https://unsplash.com/photos/nepal-1"}}]}"""
+        val unsplashParsed = engine.parseUnsplashNapiJson(unsplashJson, "nepal", "nepal", 1.0)
+        assertTrue("Unsplash NAPI parser must return photo", unsplashParsed.isNotEmpty())
+        assertTrue("Unsplash image must force fm=jpg", unsplashParsed.first().imageUrl.contains("fm=jpg"))
+
+        // 3. Pexels image & video HTML parsers
+        val pexelsImgHtml = """<img alt="Kathmandu Durbar Square Nepal" src="https://images.pexels.com/photos/2104882/pexels-photo-2104882.jpeg?auto=compress&cs=tinysrgb&w=600" />"""
+        val pexelsImgs = engine.parsePexelsPublicImagesHtml(pexelsImgHtml, "nepal", "nepal", 1.0)
+        assertEquals("pexels.com", pexelsImgs.firstOrNull()?.domain)
+
+        val pexelsVidHtml = """<img alt="Nepal Mountain Aerial Video" src="https://images.pexels.com/videos/3015510/free-video-3015510.jpg" />"""
+        val pexelsVids = engine.parsePexelsPublicVideosHtml(pexelsVidHtml, "nepal", "nepal", 1.0)
+        assertEquals("pexels.com", pexelsVids.firstOrNull()?.sourceNode)
+
+        // 4. Canva graphics/logos HTML parser
+        val canvaHtml = """<img alt="Modern Mountain Logo Template" src="https://marketplace.canva.com/EAF123abc/1/0/1600w/canva-logo.jpg" />"""
+        val canvaImgs = engine.parseCanvaPublicMediaHtml(canvaHtml, "mountain logo", "mountain logo", 1.0)
+        assertEquals("canva.com", canvaImgs.firstOrNull()?.domain)
     }
 
     @Test

@@ -510,9 +510,10 @@ object PivaLiveWebSearchCrawler {
 
     fun isBoilerplateOrStubSnippet(snippet: String): Boolean {
         val trimmed = snippet.trim()
-        if (trimmed.length < 48) return true
+        if (trimmed.length < 44) return true
         val lower = trimmed.lowercase()
-        return BOILERPLATE_SNIPPET_MARKERS.any { lower.contains(it) }
+        if (BOILERPLATE_SNIPPET_MARKERS.any { lower.contains(it) }) return true
+        return com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.isPortalNoticeOrBoilerplate(trimmed)
     }
 
     fun isBotWallOrGenericTitle(title: String): Boolean {
@@ -2370,12 +2371,25 @@ object PivaLiveWebSearchCrawler {
     ): KnowledgeOverview? {
         val crawledFacts = crawledSnapshots
             .flatMap { snap -> snap.headings.take(2) }
-            .filter { it.length in 8..95 && !it.equals(coreSubject, ignoreCase = true) && !isBoilerplateOrStubSnippet(it) }
+            .filter {
+                it.length in 8..95 &&
+                    !it.equals(coreSubject, ignoreCase = true) &&
+                    !isBoilerplateOrStubSnippet("$it — factual section heading context") &&
+                    !it.contains("portal update", ignoreCase = true) &&
+                    !it.contains("notice", ignoreCase = true)
+            }
             .distinct()
             .take(5)
 
-        if (existingOverview != null && !isBoilerplateOrStubSnippet(existingOverview.encyclopedicSummary)) {
-            val mergedFacts = (existingOverview.keyFacts + crawledFacts).distinct().take(6)
+        if (existingOverview != null &&
+            !isBoilerplateOrStubSnippet(existingOverview.encyclopedicSummary) &&
+            !com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.isPortalNoticeOrBoilerplate(existingOverview.encyclopedicSummary)
+        ) {
+            val cleanExistingFacts = existingOverview.keyFacts.filterNot {
+                it.contains("portal update", ignoreCase = true) ||
+                    it.contains("Top #", ignoreCase = true)
+            }
+            val mergedFacts = (cleanExistingFacts + crawledFacts).distinct().take(6)
             val heroThumb = existingOverview.heroThumbnailUrl
                 ?: crawledSnapshots.firstOrNull { !it.ogImageUrl.isNullOrBlank() }?.ogImageUrl
                 ?: rankedWebsites.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
@@ -2399,6 +2413,8 @@ object PivaLiveWebSearchCrawler {
 
         val realArticleCandidates = rankedWebsites.filter { site ->
             !isBoilerplateOrStubSnippet(site.snippet) &&
+                !com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.isPortalNoticeOrBoilerplate(site.snippet) &&
+                !site.title.contains("portal update", ignoreCase = true) &&
                 !site.id.startsWith("master_dir_") &&
                 !site.id.startsWith("cat_auth_") &&
                 !site.sourceNode.contains("Master Directory", ignoreCase = true) &&
@@ -2411,24 +2427,30 @@ object PivaLiveWebSearchCrawler {
             val snippetLower = site.snippet.lowercase()
             var score = site.score.totalScore
 
-            // Strongly prefer authentic encyclopedic & broad reference authorities for general queries
-            if (domainLower.contains("wikipedia.org") ||
-                domainLower.contains("britannica.com") ||
-                domainLower.contains("cia.gov") ||
+            // Strongly prefer authentic encyclopedic, official, & matched open-source reference authorities
+            if (domainLower.contains("wikipedia.org")) {
+                score += 90.0
+            } else if (domainLower.contains("britannica.com")) {
+                score += 82.0
+            } else if (domainLower == "github.com" && (titleLower.contains(queryLower) || site.url.lowercase().contains(queryLower.replace(" ", "")))) {
+                score += 74.0
+            } else if (domainLower.contains("cia.gov") ||
                 domainLower.contains("worldhistory.org") ||
                 domainLower.contains("nationalgeographic.com") ||
                 domainLower.contains("who.int") ||
                 domainLower.contains("un.org")
             ) {
-                score += 65.0
+                score += 62.0
+            } else if (site.tags.any { it.equals("Official Website", ignoreCase = true) }) {
+                score += 55.0
             }
 
-            // Exact or leading entity title match (e.g. "Nepal - Wikipedia" or "Nepal | Britannica")
+            // Exact or leading entity title match (e.g. "Nepal - Wikipedia" or "DeepSeek | Official")
             val primaryTitleSegment = titleLower.substringBefore(" — ").substringBefore(" - ").substringBefore(" | ").trim()
             if (primaryTitleSegment == queryLower) {
                 score += 50.0
             } else if (queryTokens.isNotEmpty() && queryTokens.all { primaryTitleSegment.contains(it) }) {
-                score += 22.0
+                score += 24.0
             }
 
             // Penalize narrow financial/stock/broker pages when the user did NOT ask a finance query
@@ -2445,8 +2467,8 @@ object PivaLiveWebSearchCrawler {
             }
 
             // Reward rich multi-sentence natural prose in snippet
-            if (site.snippet.length >= 120 && site.snippet.contains(". ")) {
-                score += 15.0
+            if (site.snippet.length >= 110 && site.snippet.contains(". ")) {
+                score += 16.0
             }
             return score
         }
@@ -2456,20 +2478,24 @@ object PivaLiveWebSearchCrawler {
             ?: rankedWebsites.firstOrNull { !isBoilerplateOrStubSnippet(it.snippet) }
             ?: return null
 
-        val secondarySummary = scoredCandidates
-            .drop(1)
-            .firstOrNull { it.domain != bestSite.domain && !isBoilerplateOrStubSnippet(it.snippet) }
-            ?.snippet
-            ?.substringBefore(". ")
-            ?.takeIf { it.length >= 45 }
-            ?.plus(".")
-
-        val combinedSummary = buildString {
-            append(bestSite.snippet)
-            if (!secondarySummary.isNullOrBlank() && !bestSite.snippet.contains(secondarySummary.take(30), true)) {
-                append(" ")
-                append(secondarySummary)
-            }
+        // Use Fit-Markdown BM25 pruner across top authoritative snippets & crawled chunks
+        val candidateBlocks = buildList {
+            scoredCandidates.take(4).forEach { add(it.snippet) }
+            crawledSnapshots
+                .filterNot { it.domain.endsWith(".gov") || it.domain.contains(".gov.") }
+                .take(3)
+                .flatMap { it.chunks.take(2) }
+                .forEach { add(it) }
+        }
+        val fitSentences = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.pruneToFitSentences(
+            query = coreSubject,
+            blocks = candidateBlocks,
+            maxSentences = 3
+        )
+        val combinedSummary = if (fitSentences.isNotEmpty()) {
+            fitSentences.joinToString(" ")
+        } else {
+            bestSite.snippet
         }
 
         val keyFacts = (crawledFacts + scoredCandidates.take(4).map {

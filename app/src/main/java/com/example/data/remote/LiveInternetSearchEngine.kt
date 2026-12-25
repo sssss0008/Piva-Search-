@@ -91,6 +91,648 @@ class LiveInternetSearchEngine {
         }
     }
 
+    private fun getBrowserHtml(url: String): String? {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractJsonField(json: String, key: String): String {
+        val regex = Regex(""""${Regex.escape(key)}"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+        val raw = regex.find(json)?.groupValues?.getOrNull(1) ?: return ""
+        return raw
+            .replace("\\/", "/")
+            .replace("\\\"", "\"")
+            .replace("\\u0026", "&")
+            .replace("\\u003d", "=")
+            .replace("\\\\", "\\")
+            .trim()
+    }
+
+    internal fun parseBingWebImagesHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<ImageSearchResult> {
+        val out = mutableListOf<ImageSearchResult>()
+        val seen = HashSet<String>()
+        val mAttrRegex = Regex("""\bm\s*=\s*["'](\{[^"']*&quot;murl&quot;[^"']*\})["']""", RegexOption.IGNORE_CASE)
+        var idx = 0
+        for (match in mAttrRegex.findAll(html)) {
+            if (out.size >= 24) break
+            val decodedJson = match.groupValues[1]
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&#39;", "'")
+            val murl = extractJsonField(decodedJson, "murl")
+            val turl = extractJsonField(decodedJson, "turl").ifBlank { murl }
+            val purl = extractJsonField(decodedJson, "purl").ifBlank { murl }
+            val title = stripHtml(extractJsonField(decodedJson, "t").ifBlank { extractJsonField(decodedJson, "desc") }).trim().ifBlank { coreSubject }
+            val hostDomain = runCatching {
+                URI(purl).host?.lowercase()?.removePrefix("www.")
+            }.getOrNull().orEmpty().ifBlank { extractDomain(murl) }
+
+            if (!murl.startsWith("http") || hostDomain.contains("bing.com") || hostDomain.contains("wikimedia.org") || hostDomain.contains("wikipedia.org")) {
+                continue
+            }
+            if (!seen.add(murl.lowercase())) continue
+            val curatedBoost = if (com.example.data.PivaMasterDirectoryEngine.lookupByDomain(hostDomain) != null) 4.0 else 0.0
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = title,
+                snippet = "$title $hostDomain $coreSubject",
+                urlOrDomain = purl,
+                baseDomainAuthority = 0.94,
+                nodeWeight = weight
+            )
+            out.add(
+                ImageSearchResult(
+                    id = "bing_web_img_${idx++}_${murl.hashCode()}",
+                    title = title.take(120),
+                    imageUrl = murl,
+                    thumbnailUrl = turl,
+                    sourcePageUrl = purl,
+                    domain = hostDomain,
+                    width = 960,
+                    height = 640,
+                    mimeType = "image/jpeg",
+                    authorOrLicense = "Web Photo • $hostDomain",
+                    sourceNode = hostDomain,
+                    score = score.totalScore + 12.0 + curatedBoost
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseYahooWebImagesHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<ImageSearchResult> {
+        val out = mutableListOf<ImageSearchResult>()
+        val seen = HashSet<String>()
+        val dataRegex = Regex("""data\s*=\s*(?:'(\{[^']*imgurl[^']*\})'|"(\{[^"]*imgurl[^"]*\})")""", RegexOption.IGNORE_CASE)
+        var idx = 0
+        for (match in dataRegex.findAll(html)) {
+            if (out.size >= 16) break
+            val rawGroup = match.groupValues[1].ifBlank { match.groupValues[2] }
+            val decoded = rawGroup
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&")
+            val rawImg = extractJsonField(decoded, "iurl").ifBlank { extractJsonField(decoded, "imgurl") }
+            val fullImg = if (rawImg.startsWith("http")) rawImg else if (rawImg.isNotBlank()) "https://$rawImg" else ""
+            val thumb = extractJsonField(decoded, "turl").ifBlank { fullImg }
+            val pageUrl = extractJsonField(decoded, "rurl").ifBlank { fullImg }
+            val title = stripHtml(extractJsonField(decoded, "tit").ifBlank { extractJsonField(decoded, "alt") }).trim().ifBlank { coreSubject }
+            val hostDomain = runCatching {
+                URI(pageUrl).host?.lowercase()?.removePrefix("www.")
+            }.getOrNull().orEmpty().ifBlank { extractDomain(fullImg) }
+
+            if (!fullImg.startsWith("http") || hostDomain.contains("yahoo.com") || hostDomain.contains("wikimedia.org") || hostDomain.contains("wikipedia.org")) {
+                continue
+            }
+            if (!seen.add(fullImg.lowercase())) continue
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = title,
+                snippet = "$title $hostDomain $coreSubject",
+                urlOrDomain = pageUrl,
+                baseDomainAuthority = 0.92,
+                nodeWeight = weight
+            )
+            out.add(
+                ImageSearchResult(
+                    id = "yahoo_web_img_${idx++}_${fullImg.hashCode()}",
+                    title = title.take(120),
+                    imageUrl = fullImg,
+                    thumbnailUrl = thumb,
+                    sourcePageUrl = pageUrl,
+                    domain = hostDomain,
+                    width = 840,
+                    height = 600,
+                    mimeType = "image/jpeg",
+                    authorOrLicense = "Web Photo • $hostDomain",
+                    sourceNode = hostDomain,
+                    score = score.totalScore + 10.5
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseBingWebVideosHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<VideoSearchResult> {
+        val out = mutableListOf<VideoSearchResult>()
+        val seen = HashSet<String>()
+        val vrhmRegex = Regex("""vrhm\s*=\s*["'](\{[^"']*&quot;murl&quot;[^"']*\})["']""", RegexOption.IGNORE_CASE)
+        var idx = 0
+        for (match in vrhmRegex.findAll(html)) {
+            if (out.size >= 14) break
+            val decoded = match.groupValues[1]
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&#39;", "'")
+            val videoUrl = extractJsonField(decoded, "murl").ifBlank { extractJsonField(decoded, "purl") }
+            val title = stripHtml(extractJsonField(decoded, "vt").ifBlank { extractJsonField(decoded, "t") }).trim()
+            val thumb = extractJsonField(decoded, "th").ifBlank { extractJsonField(decoded, "turl") }
+            val dur = extractJsonField(decoded, "du").ifBlank { "HD Video" }
+            val pub = extractJsonField(decoded, "pub").ifBlank { "Live Video" }
+            val dom = runCatching {
+                URI(videoUrl).host?.lowercase()?.removePrefix("www.")
+            }.getOrNull().orEmpty().ifBlank { "web.video" }
+            if (!videoUrl.startsWith("http") || title.length < 3 || dom.contains("bing.com")) continue
+            if (!seen.add(videoUrl.lowercase())) continue
+            val ytId = if (dom.contains("youtube.com")) {
+                Regex("[?&]v=([A-Za-z0-9_-]{11})").find(videoUrl)?.groupValues?.getOrNull(1)
+            } else null
+            val resolvedThumb = thumb.takeIf { it.startsWith("http") }
+                ?: ytId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                ?: ""
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = title,
+                snippet = "Video on $dom covering $title $coreSubject",
+                urlOrDomain = videoUrl,
+                baseDomainAuthority = 0.93,
+                nodeWeight = weight
+            )
+            out.add(
+                VideoSearchResult(
+                    id = "bing_web_vid_${idx++}_${videoUrl.hashCode()}",
+                    title = title.take(120),
+                    description = "Watch on $dom • $title",
+                    thumbnailUrl = resolvedThumb,
+                    videoPageUrl = videoUrl,
+                    directStreamUrl = null,
+                    creator = dom,
+                    durationOrFormat = dur,
+                    viewsOrDownloads = "Web Video",
+                    publishedDate = pub,
+                    sourceNode = dom,
+                    score = score.totalScore + 11.0
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseNewsRssMediaImages(
+        xml: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<ImageSearchResult> {
+        val out = mutableListOf<ImageSearchResult>()
+        val seen = HashSet<String>()
+        val itemRegex = Regex("""<item\b[^>]*>([\s\S]*?)</item>""", RegexOption.IGNORE_CASE)
+        var idx = 0
+        for (itemMatch in itemRegex.findAll(xml)) {
+            if (out.size >= 14) break
+            val block = itemMatch.groupValues[1]
+            val rawTitle = Regex("""<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</title>""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.let { stripHtml(it) }.orEmpty().trim()
+            val rawLink = Regex("""<link[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</link>""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                .replace("&amp;", "&")
+            val resolvedLink = Regex("""[?&]url=([^&]+)""").find(rawLink)?.groupValues?.getOrNull(1)?.let { enc ->
+                runCatching { java.net.URLDecoder.decode(enc, "UTF-8") }.getOrDefault(rawLink)
+            } ?: rawLink
+            val imgUrl = Regex(
+                """(?:<News:Image[^>]*>(https?://[^<]+)</News:Image>|<(?:media:content|media:thumbnail|enclosure)\b[^>]*url=["'](https?://[^"']+)["'])""",
+                RegexOption.IGNORE_CASE
+            ).find(block)?.let { m ->
+                (m.groupValues[1].ifBlank { m.groupValues[2] }).replace("&amp;", "&").trim()
+            }.orEmpty()
+
+            if (!imgUrl.startsWith("http") || !seen.add(imgUrl.lowercase())) continue
+            val hostDomain = runCatching {
+                URI(resolvedLink).host?.lowercase()?.removePrefix("www.")
+            }.getOrNull().orEmpty().ifBlank { extractDomain(imgUrl) }
+            if (hostDomain.contains("wikipedia.org") || hostDomain.contains("wikimedia.org")) continue
+
+            val title = rawTitle.ifBlank { coreSubject }.take(120)
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = title,
+                snippet = "Live news photo from $hostDomain covering $title $coreSubject",
+                urlOrDomain = resolvedLink.ifBlank { imgUrl },
+                baseDomainAuthority = 0.93,
+                nodeWeight = weight
+            )
+            out.add(
+                ImageSearchResult(
+                    id = "news_media_img_${idx++}_${imgUrl.hashCode()}",
+                    title = title,
+                    imageUrl = imgUrl,
+                    thumbnailUrl = imgUrl,
+                    sourcePageUrl = resolvedLink.ifBlank { imgUrl },
+                    domain = hostDomain,
+                    width = 800,
+                    height = 533,
+                    mimeType = "image/jpeg",
+                    authorOrLicense = "Live News Photo • $hostDomain",
+                    sourceNode = hostDomain,
+                    score = score.totalScore + 11.5
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseUnsplashPublicImagesHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<ImageSearchResult> {
+        val out = mutableListOf<ImageSearchResult>()
+        val seen = HashSet<String>()
+        val imgRegex = Regex(
+            """https://images\.unsplash\.com/photo-[A-Za-z0-9_-]+(?:\?[^"'\s<>]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        var idx = 0
+        for (match in imgRegex.findAll(html)) {
+            if (out.size >= 14) break
+            val rawUrl = match.value.replace("&amp;", "&")
+            if (rawUrl.contains("profile-", true) || rawUrl.contains("w=32", true) || rawUrl.contains("w=64", true)) continue
+            val baseId = rawUrl.substringBefore("?")
+            if (!seen.add(baseId.lowercase())) continue
+            // Force fm=jpg instead of auto=format so Android never gets un-negotiated AVIF
+            val cleanImg = "$baseId?fm=jpg&fit=crop&w=960&q=82"
+            val thumbImg = "$baseId?fm=jpg&fit=crop&w=480&q=78"
+            val slug = coreSubject.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "explore" }
+            val pageUrl = "https://unsplash.com/s/photos/$slug"
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = "$coreSubject Photography — Unsplash",
+                snippet = "High-resolution live editorial photo of $coreSubject on Unsplash",
+                urlOrDomain = pageUrl,
+                baseDomainAuthority = 0.94,
+                nodeWeight = weight
+            )
+            out.add(
+                ImageSearchResult(
+                    id = "unsplash_img_${idx++}_${baseId.hashCode()}",
+                    title = "${coreSubject.replaceFirstChar { it.uppercase() }} — Unsplash Photo #${idx}",
+                    imageUrl = cleanImg,
+                    thumbnailUrl = thumbImg,
+                    sourcePageUrl = pageUrl,
+                    domain = "unsplash.com",
+                    width = 960,
+                    height = 640,
+                    mimeType = "image/jpeg",
+                    authorOrLicense = "Unsplash • High-Res Photo",
+                    sourceNode = "unsplash.com",
+                    score = score.totalScore + 12.2
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseUnsplashNapiJson(
+        jsonBody: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<ImageSearchResult> {
+        val out = mutableListOf<ImageSearchResult>()
+        val seen = HashSet<String>()
+        val itemRegex = Regex("""\{[^{}]*"urls"\s*:\s*\{[^{}]*\}[^{}]*\}""")
+        val photoUrlRegex = Regex("""https://images\.unsplash\.com/photo-[A-Za-z0-9_-]+""", RegexOption.IGNORE_CASE)
+        var idx = 0
+        for (m in photoUrlRegex.findAll(jsonBody)) {
+            if (out.size >= 14) break
+            val baseId = m.value
+            if (!seen.add(baseId.lowercase())) continue
+            val startIdx = (m.range.first - 260).coerceAtLeast(0)
+            val endIdx = (m.range.last + 260).coerceAtMost(jsonBody.length)
+            val window = jsonBody.substring(startIdx, endIdx)
+            val altDesc = extractJsonField(window, "alt_description")
+                .ifBlank { extractJsonField(window, "description") }
+                .ifBlank { "${coreSubject.replaceFirstChar { it.uppercase() }} — Unsplash Photography" }
+            val slug = coreSubject.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "explore" }
+            val htmlLink = extractJsonField(window, "html").takeIf { it.startsWith("https://unsplash.com/") }
+                ?: "https://unsplash.com/s/photos/$slug"
+            val cleanImg = "$baseId?fm=jpg&fit=crop&w=1080&q=82"
+            val thumbImg = "$baseId?fm=jpg&fit=crop&w=480&q=78"
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = altDesc,
+                snippet = "Unsplash high-resolution photography of $coreSubject",
+                urlOrDomain = htmlLink,
+                baseDomainAuthority = 0.95,
+                nodeWeight = weight
+            )
+            out.add(
+                ImageSearchResult(
+                    id = "unsplash_napi_${idx++}_${baseId.hashCode()}",
+                    title = altDesc.take(120),
+                    imageUrl = cleanImg,
+                    thumbnailUrl = thumbImg,
+                    sourcePageUrl = htmlLink,
+                    domain = "unsplash.com",
+                    width = 1080,
+                    height = 720,
+                    mimeType = "image/jpeg",
+                    authorOrLicense = "Unsplash • Free High-Res",
+                    sourceNode = "unsplash.com",
+                    score = score.totalScore + 12.6
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parsePexelsPublicImagesHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<ImageSearchResult> {
+        val out = mutableListOf<ImageSearchResult>()
+        val seen = HashSet<String>()
+        val pexelsRegex = Regex(
+            """https://images\.pexels\.com/photos/(\d+)/pexels-photo-\1\.(?:jpeg|jpg|png|webp)(?:\?[^"'\s<>]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        var idx = 0
+        for (m in pexelsRegex.findAll(html)) {
+            if (out.size >= 14) break
+            val photoId = m.groupValues[1]
+            if (!seen.add(photoId)) continue
+            val fullImg = "https://images.pexels.com/photos/$photoId/pexels-photo-$photoId.jpeg?auto=compress&cs=tinysrgb&w=960"
+            val thumbImg = "https://images.pexels.com/photos/$photoId/pexels-photo-$photoId.jpeg?auto=compress&cs=tinysrgb&w=480"
+            val pageUrl = "https://www.pexels.com/photo/$photoId/"
+            val startIdx = (m.range.first - 180).coerceAtLeast(0)
+            val endIdx = (m.range.last + 180).coerceAtMost(html.length)
+            val window = html.substring(startIdx, endIdx)
+            val altText = Regex("""alt\s*=\s*["']([^"']{4,120})["']""", RegexOption.IGNORE_CASE)
+                .find(window)?.groupValues?.getOrNull(1)?.let { stripHtml(it) }?.trim()
+                .orEmpty().ifBlank { "${coreSubject.replaceFirstChar { it.uppercase() }} — Pexels Photo #${idx + 1}" }
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = altText,
+                snippet = "Pexels stock photography of $coreSubject",
+                urlOrDomain = pageUrl,
+                baseDomainAuthority = 0.94,
+                nodeWeight = weight
+            )
+            out.add(
+                ImageSearchResult(
+                    id = "pexels_img_${idx++}_$photoId",
+                    title = altText.take(120),
+                    imageUrl = fullImg,
+                    thumbnailUrl = thumbImg,
+                    sourcePageUrl = pageUrl,
+                    domain = "pexels.com",
+                    width = 960,
+                    height = 640,
+                    mimeType = "image/jpeg",
+                    authorOrLicense = "Pexels • Free Stock Photo",
+                    sourceNode = "pexels.com",
+                    score = score.totalScore + 12.4
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parsePexelsPublicVideosHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<VideoSearchResult> {
+        val out = mutableListOf<VideoSearchResult>()
+        val seen = HashSet<String>()
+        val vidRegex = Regex(
+            """https://images\.pexels\.com/videos/(\d+)/[^"'\s<>]+\.(?:jpeg|jpg|png|webp)""",
+            RegexOption.IGNORE_CASE
+        )
+        var idx = 0
+        for (m in vidRegex.findAll(html)) {
+            if (out.size >= 10) break
+            val vidId = m.groupValues[1]
+            if (!seen.add(vidId)) continue
+            val thumb = m.value.replace("&amp;", "&")
+            val pageUrl = "https://www.pexels.com/video/$vidId/"
+            val startIdx = (m.range.first - 180).coerceAtLeast(0)
+            val endIdx = (m.range.last + 180).coerceAtMost(html.length)
+            val window = html.substring(startIdx, endIdx)
+            val altText = Regex("""alt\s*=\s*["']([^"']{4,120})["']""", RegexOption.IGNORE_CASE)
+                .find(window)?.groupValues?.getOrNull(1)?.let { stripHtml(it) }?.trim()
+                .orEmpty().ifBlank { "${coreSubject.replaceFirstChar { it.uppercase() }} — Pexels HD Video #${idx + 1}" }
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = altText,
+                snippet = "Pexels stock HD video covering $coreSubject",
+                urlOrDomain = pageUrl,
+                baseDomainAuthority = 0.93,
+                nodeWeight = weight
+            )
+            out.add(
+                VideoSearchResult(
+                    id = "pexels_vid_${idx++}_$vidId",
+                    title = altText.take(120),
+                    description = "HD Stock Video on Pexels • $altText",
+                    thumbnailUrl = thumb,
+                    videoPageUrl = pageUrl,
+                    directStreamUrl = null,
+                    creator = "Pexels Videos (pexels.com)",
+                    durationOrFormat = "HD Video",
+                    viewsOrDownloads = "Free Stock",
+                    publishedDate = "Live",
+                    sourceNode = "pexels.com",
+                    score = score.totalScore + 11.2
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseCanvaPublicMediaHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<ImageSearchResult> {
+        val out = mutableListOf<ImageSearchResult>()
+        val seen = HashSet<String>()
+        val canvaMediaRegex = Regex(
+            """https://(?:marketplace|media-public|template)\.canva\.com/[^"'\s<>]+\.(?:jpg|jpeg|png|webp)(?:\?[^"'\s<>]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        var idx = 0
+        for (m in canvaMediaRegex.findAll(html)) {
+            if (out.size >= 12) break
+            val imgUrl = m.value.replace("&amp;", "&")
+            if (!seen.add(imgUrl.lowercase())) continue
+            val startIdx = (m.range.first - 220).coerceAtLeast(0)
+            val endIdx = (m.range.last + 220).coerceAtMost(html.length)
+            val window = html.substring(startIdx, endIdx)
+            val altText = Regex("""alt\s*=\s*["']([^"']{4,120})["']""", RegexOption.IGNORE_CASE)
+                .find(window)?.groupValues?.getOrNull(1)?.let { stripHtml(it) }?.trim()
+                .orEmpty().ifBlank { "${coreSubject.replaceFirstChar { it.uppercase() }} — Canva Graphic & Logo #${idx + 1}" }
+            val pageUrl = "https://www.canva.com/templates/?query=${encode(coreSubject)}"
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = altText,
+                snippet = "Canva graphics, logos, templates and visual media for $coreSubject",
+                urlOrDomain = pageUrl,
+                baseDomainAuthority = 0.94,
+                nodeWeight = weight
+            )
+            out.add(
+                ImageSearchResult(
+                    id = "canva_img_${idx++}_${imgUrl.hashCode()}",
+                    title = altText.take(120),
+                    imageUrl = imgUrl,
+                    thumbnailUrl = imgUrl,
+                    sourcePageUrl = pageUrl,
+                    domain = "canva.com",
+                    width = 800,
+                    height = 600,
+                    mimeType = "image/jpeg",
+                    authorOrLicense = "Canva • Graphics, Logos & Media",
+                    sourceNode = "canva.com",
+                    score = score.totalScore + 12.1
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseYahooWebVideosHtml(
+        html: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<VideoSearchResult> {
+        val out = mutableListOf<VideoSearchResult>()
+        val seen = HashSet<String>()
+        val blockRegex = Regex(
+            """data-rurl=["'](https?://[^"']+)["'][\s\S]{0,650}?(?:data-title|title)=["']([^"']{4,160})["']""",
+            RegexOption.IGNORE_CASE
+        )
+        val thumbInWindowRegex = Regex("""(?:data-src|src)=["'](https?://[^"']+(?:\.jpg|\.jpeg|\.png|\.webp|yimg\.com|ytimg\.com)[^"']*)["']""", RegexOption.IGNORE_CASE)
+        var idx = 0
+        for (match in blockRegex.findAll(html)) {
+            if (out.size >= 12) break
+            val videoUrl = match.groupValues[1].replace("&amp;", "&").trim()
+            val title = stripHtml(match.groupValues[2]).trim()
+            val dom = runCatching {
+                URI(videoUrl).host?.lowercase()?.removePrefix("www.")
+            }.getOrNull().orEmpty().ifBlank { "web.video" }
+            if (!videoUrl.startsWith("http") || title.length < 4 || dom.contains("yahoo.com")) continue
+            if (!seen.add(videoUrl.lowercase())) continue
+            val ytId = if (dom.contains("youtube.com")) {
+                Regex("[?&]v=([A-Za-z0-9_-]{11})").find(videoUrl)?.groupValues?.getOrNull(1)
+            } else null
+            val windowThumb = thumbInWindowRegex.find(match.value)?.groupValues?.getOrNull(1)?.replace("&amp;", "&")
+            val resolvedThumb = windowThumb?.takeIf { it.startsWith("http") }
+                ?: ytId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                ?: ""
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = title,
+                snippet = "Video on $dom covering $title $coreSubject",
+                urlOrDomain = videoUrl,
+                baseDomainAuthority = 0.91,
+                nodeWeight = weight
+            )
+            out.add(
+                VideoSearchResult(
+                    id = "yahoo_web_vid_${idx++}_${videoUrl.hashCode()}",
+                    title = title.take(120),
+                    description = "Watch on $dom • $title",
+                    thumbnailUrl = resolvedThumb,
+                    videoPageUrl = videoUrl,
+                    directStreamUrl = null,
+                    creator = dom,
+                    durationOrFormat = "HD Video",
+                    viewsOrDownloads = "Web Video",
+                    publishedDate = "Live Video",
+                    sourceNode = dom,
+                    score = score.totalScore + 10.0
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseSepiaSearchPeerTubeVideos(
+        jsonBody: String,
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): List<VideoSearchResult> {
+        val out = mutableListOf<VideoSearchResult>()
+        val seen = HashSet<String>()
+        val itemRegex = Regex("""\{[^{}]*"name"\s*:\s*"((?:[^"\\]|\\.)*)"[^{}]*"url"\s*:\s*"(https?://[^"]+)"[^{}]*\}""")
+        var idx = 0
+        for (match in itemRegex.findAll(jsonBody)) {
+            if (out.size >= 8) break
+            val chunk = match.value
+            val title = extractJsonField(chunk, "name")
+            val videoUrl = extractJsonField(chunk, "url")
+            val thumb = extractJsonField(chunk, "thumbnailUrl").ifBlank { extractJsonField(chunk, "previewUrl") }
+            val durSec = Regex(""""duration"\s*:\s*(\d+)""").find(chunk)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val durLabel = if (durSec > 0) "${durSec / 60}:${String.format("%02d", durSec % 60)}" else "Open Video"
+            val dom = runCatching {
+                URI(videoUrl).host?.lowercase()?.removePrefix("www.")
+            }.getOrNull().orEmpty().ifBlank { "peertube" }
+            if (title.length < 3 || !videoUrl.startsWith("http") || !seen.add(videoUrl.lowercase())) continue
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = title,
+                snippet = "Open federated video on $dom covering $title $coreSubject",
+                urlOrDomain = videoUrl,
+                baseDomainAuthority = 0.87,
+                nodeWeight = weight
+            )
+            out.add(
+                VideoSearchResult(
+                    id = "peertube_vid_${idx++}_${videoUrl.hashCode()}",
+                    title = title.take(120),
+                    description = "Open Web Video ($dom) • $title",
+                    thumbnailUrl = thumb,
+                    videoPageUrl = videoUrl,
+                    directStreamUrl = null,
+                    creator = dom,
+                    durationOrFormat = durLabel,
+                    viewsOrDownloads = "Open Video",
+                    publishedDate = "Live",
+                    sourceNode = dom,
+                    score = score.totalScore + 8.5
+                )
+            )
+        }
+        return out
+    }
+
     data class LiveNodeBundle(
         val websites: List<WebsiteSearchResult> = emptyList(),
         val images: List<ImageSearchResult> = emptyList(),
@@ -1014,56 +1656,73 @@ class LiveInternetSearchEngine {
             localImages
         }
 
-        // 6. Multi-Source Web Image Feed (Health, Finance, Editorial, Britannica, Official Sites)
-        val multiWebImagesDeferred = async(Dispatchers.IO) {
+        // 6. Multi-Source Web Image Crawlers (Bing Web Images HTML + Yahoo Web Images HTML + Reddit Media)
+        val bingWebImagesDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml("https://www.bing.com/images/search?q=${encode(coreSubject)}&first=1&tsc=ImageHoverTitle")
+                if (html != null) parseBingWebImagesHtml(html, rawQuery, coreSubject, weight) else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        val yahooWebImagesDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml("https://images.search.yahoo.com/search/images?p=${encode(coreSubject)}")
+                if (html != null) parseYahooWebImagesHtml(html, rawQuery, coreSubject, weight) else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        val redditImagesDeferred = async(Dispatchers.IO) {
             val localImages = mutableListOf<ImageSearchResult>()
             try {
-                val rssUrl = "https://www.bing.com/images/search?q=${encode(coreSubject)}&format=rss"
-                val xml = getJson(rssUrl)
-                if (xml != null && xml.contains("<item>")) {
-                    val itemBlocks = Regex("<item>([\\s\\S]*?)</item>", RegexOption.IGNORE_CASE)
-                        .findAll(xml)
-                        .take(14)
-                    var idx = 0
-                    for (match in itemBlocks) {
-                        val block = match.groupValues[1]
-                        val title = Regex("<title>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
-                            .find(block)?.groupValues?.get(1)
-                            ?.replace("<![CDATA[", "")?.replace("]]>", "")
-                            ?.let { stripHtml(it) }?.trim().orEmpty()
-                        val pageLink = Regex("<link>([\\s\\S]*?)</link>", RegexOption.IGNORE_CASE)
-                            .find(block)?.groupValues?.get(1)?.trim().orEmpty()
-                        val thumbFromMedia = Regex("url=[\"'](https?://[^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                            .find(block)?.groupValues?.get(1)?.replace("&amp;", "&").orEmpty()
-                        val thumbFromDesc = Regex("src=[\"'](https?://[^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                            .find(block)?.groupValues?.get(1)?.replace("&amp;", "&").orEmpty()
-                        val thumbUrl = thumbFromMedia.ifBlank { thumbFromDesc }
-                        val hostDomain = runCatching {
-                            java.net.URI(pageLink).host?.lowercase()?.removePrefix("www.")
-                        }.getOrNull().orEmpty().ifBlank { "web.media" }
-                        if (thumbUrl.startsWith("http") && title.isNotBlank() && !hostDomain.contains("bing.com")) {
+                val rUrl = "https://www.reddit.com/search.json?q=${encode(coreSubject)}&sort=relevance&limit=14"
+                val body = getJson(rUrl)
+                if (body != null && body.trim().startsWith("{")) {
+                    val children = JSONObject(body).optJSONObject("data")?.optJSONArray("children") ?: JSONArray()
+                    for (i in 0 until children.length()) {
+                        val post = children.optJSONObject(i)?.optJSONObject("data") ?: continue
+                        val title = stripHtml(post.optString("title")).trim()
+                        val permalink = "https://www.reddit.com" + post.optString("permalink")
+                        val sub = post.optString("subreddit_name_prefixed").ifBlank { "Reddit" }
+                        val directDest = post.optString("url_overridden_by_dest").ifBlank { post.optString("url") }
+                        val previewImg = post.optJSONObject("preview")
+                            ?.optJSONArray("images")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("source")
+                            ?.optString("url")
+                            ?.replace("&amp;", "&")
+                            .orEmpty()
+                        val imgUrl = when {
+                            directDest.endsWith(".jpg", true) || directDest.endsWith(".jpeg", true) || directDest.endsWith(".png", true) || directDest.endsWith(".webp", true) -> directDest
+                            previewImg.startsWith("http") -> previewImg
+                            else -> ""
+                        }
+                        if (imgUrl.startsWith("http") && title.isNotBlank()) {
                             val score = Bm25RankingEngine.scoreDocument(
                                 rawQuery = rawQuery,
                                 title = title,
-                                snippet = "$title $hostDomain $coreSubject",
-                                urlOrDomain = pageLink.ifBlank { thumbUrl },
-                                baseDomainAuthority = 0.93,
+                                snippet = "$sub $title $coreSubject",
+                                urlOrDomain = permalink,
+                                baseDomainAuthority = 0.90,
                                 nodeWeight = weight
                             )
                             localImages.add(
                                 ImageSearchResult(
-                                    id = "web_rss_img_${idx++}_${thumbUrl.hashCode()}",
+                                    id = "reddit_img_${i}_${imgUrl.hashCode()}",
                                     title = title.take(120),
-                                    imageUrl = thumbUrl,
-                                    thumbnailUrl = thumbUrl,
-                                    sourcePageUrl = pageLink.ifBlank { thumbUrl },
-                                    domain = hostDomain,
+                                    imageUrl = imgUrl,
+                                    thumbnailUrl = previewImg.ifBlank { imgUrl },
+                                    sourcePageUrl = permalink,
+                                    domain = "reddit.com",
                                     width = 800,
                                     height = 600,
                                     mimeType = "image/jpeg",
-                                    authorOrLicense = "Web Media • $hostDomain",
-                                    sourceNode = hostDomain,
-                                    score = score.totalScore + 9.5
+                                    authorOrLicense = "$sub • reddit.com",
+                                    sourceNode = "reddit.com",
+                                    score = score.totalScore + 9.0
                                 )
                             )
                         }
@@ -1074,16 +1733,122 @@ class LiveInternetSearchEngine {
             localImages
         }
 
+        val newsRssImagesDeferred = async(Dispatchers.IO) {
+            try {
+                val rssXml = getBrowserHtml("https://www.bing.com/news/search?q=${encode(coreSubject)}&format=rss")
+                if (rssXml != null) parseNewsRssMediaImages(rssXml, rawQuery, coreSubject, weight) else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        val unsplashImagesDeferred = async(Dispatchers.IO) {
+            try {
+                val napi = getBrowserHtml("https://unsplash.com/napi/search/photos?query=${encode(coreSubject)}&per_page=14")
+                val fromNapi = if (napi != null && napi.contains("images.unsplash.com")) {
+                    parseUnsplashNapiJson(napi, rawQuery, coreSubject, weight)
+                } else emptyList()
+                if (fromNapi.size >= 6) {
+                    fromNapi
+                } else {
+                    val slug = coreSubject.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "world" }
+                    val html = getBrowserHtml("https://unsplash.com/s/photos/$slug")
+                    val fromHtml = if (html != null) parseUnsplashPublicImagesHtml(html, rawQuery, coreSubject, weight) else emptyList()
+                    val fromBingUnsplash = if (fromNapi.isEmpty() && fromHtml.isEmpty()) {
+                        val bHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:unsplash.com")}&first=1")
+                        if (bHtml != null) parseBingWebImagesHtml(bHtml, rawQuery, coreSubject, weight).take(10) else emptyList()
+                    } else emptyList()
+                    (fromNapi + fromHtml + fromBingUnsplash).distinctBy { it.imageUrl.lowercase() }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 7. Pexels Stock Photos (Direct HTML + Bing site:pexels.com fallback)
+        val pexelsImagesDeferred = async(Dispatchers.IO) {
+            try {
+                val directHtml = getBrowserHtml("https://www.pexels.com/search/${encode(coreSubject)}/")
+                val direct = if (directHtml != null) parsePexelsPublicImagesHtml(directHtml, rawQuery, coreSubject, weight) else emptyList()
+                if (direct.size >= 6) {
+                    direct
+                } else {
+                    val bingPexels = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:pexels.com OR site:pixabay.com")}&first=1")
+                    val viaBing = if (bingPexels != null) parseBingWebImagesHtml(bingPexels, rawQuery, coreSubject, weight).take(12) else emptyList()
+                    (direct + viaBing).distinctBy { it.imageUrl.lowercase() }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 8. Canva Graphics, Logos, Templates & Visual Media (Direct Canva + Bing site:canva.com)
+        val canvaGraphicsDeferred = async(Dispatchers.IO) {
+            try {
+                val directHtml = getBrowserHtml("https://www.canva.com/templates/?query=${encode(coreSubject)}")
+                val direct = if (directHtml != null) parseCanvaPublicMediaHtml(directHtml, rawQuery, coreSubject, weight) else emptyList()
+                val bingCanvaHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:canva.com OR site:freepik.com OR site:dribbble.com")}&first=1")
+                val viaBing = if (bingCanvaHtml != null) {
+                    parseBingWebImagesHtml(bingCanvaHtml, rawQuery, coreSubject, weight)
+                        .take(12)
+                        .map { img ->
+                            if (img.domain.contains("canva", ignoreCase = true)) {
+                                img.copy(authorOrLicense = "Canva • Graphic, Logo & Template", score = img.score + 1.5)
+                            } else {
+                                img.copy(authorOrLicense = "Design & Graphic • ${img.domain}")
+                            }
+                        }
+                } else emptyList()
+                (direct + viaBing).distinctBy { it.imageUrl.lowercase() }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 9. Facebook, YouTube & Social Visuals (Public Photos, Reels Previews & Channel Art)
+        val socialMediaImagesDeferred = async(Dispatchers.IO) {
+            try {
+                val socialHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:facebook.com OR site:youtube.com OR site:instagram.com OR site:pinterest.com")}&first=1")
+                if (socialHtml != null) {
+                    parseBingWebImagesHtml(socialHtml, rawQuery, coreSubject, weight).take(12)
+                } else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
         val (commonsImgs, commonsWebsites) = commonsDeferred.await()
         val wikiImgs = wikiPageImagesDeferred.await()
         val iaImgs = iaImagesDeferred.await()
         val nasaImgs = nasaImagesDeferred.await()
         val openverseImgs = openverseImagesDeferred.await()
-        val multiWebImgs = multiWebImagesDeferred.await()
+        val bingWebImgs = bingWebImagesDeferred.await()
+        val yahooWebImgs = yahooWebImagesDeferred.await()
+        val redditImgs = redditImagesDeferred.await()
+        val newsRssImgs = newsRssImagesDeferred.await()
+        val unsplashImgs = unsplashImagesDeferred.await()
+        val pexelsImgs = pexelsImagesDeferred.await()
+        val canvaImgs = canvaGraphicsDeferred.await()
+        val socialImgs = socialMediaImagesDeferred.await()
 
-        // Cap Wikipedia/Wikimedia here so multi-source web photography, Openverse, NASA, Archive & crawled media shine!
-        val allImages = (multiWebImgs + openverseImgs + iaImgs.take(6) + nasaImgs.take(5) + wikiImgs.take(4) + commonsImgs.take(4))
-            .distinctBy { it.thumbnailUrl }
+        // Multi-source gallery led by Unsplash, Pexels, Canva, Facebook/YouTube, Bing/Yahoo Web, News & Openverse; Wikipedia capped at 2!
+        val allImages = (
+            unsplashImgs.take(12) +
+                pexelsImgs.take(12) +
+                canvaImgs.take(12) +
+                socialImgs.take(10) +
+                bingWebImgs +
+                yahooWebImgs +
+                newsRssImgs +
+                openverseImgs +
+                redditImgs.take(8) +
+                iaImgs.take(6) +
+                nasaImgs.take(5) +
+                wikiImgs.take(1) +
+                commonsImgs.take(1)
+            )
+            .filter { (it.thumbnailUrl.ifBlank { it.imageUrl }).startsWith("http", ignoreCase = true) }
+            .distinctBy { it.imageUrl.lowercase() }
             .sortedByDescending { it.score }
 
         val elapsed = System.currentTimeMillis() - start
@@ -1092,7 +1857,7 @@ class LiveInternetSearchEngine {
             images = allImages,
             telemetry = NodeTelemetry(
                 nodeId = "wikimedia_commons",
-                nodeName = "Multi-Source Web & Open Media Images",
+                nodeName = "Multi-Source Images (Unsplash, Pexels, Canva, YouTube, Facebook & Web)",
                 latencyMs = elapsed,
                 resultCount = allImages.size + commonsWebsites.size,
                 isLiveInternet = true,
@@ -1289,7 +2054,212 @@ class LiveInternetSearchEngine {
             localVideos
         }
 
-        val combinedVideos = (dailymotionVideosDeferred.await() + wmVideosDeferred.await() + iaVideosDeferred.await())
+        // 4. Live YouTube Public Video Search (parses real videoRenderer entries from YouTube HTML ytInitialData)
+        val youtubeVideosDeferred = async(Dispatchers.IO) {
+            val localVideos = mutableListOf<VideoSearchResult>()
+            try {
+                val ytUrl = "https://www.youtube.com/results?search_query=${encode(coreSubject)}"
+                val html = getBrowserHtml(ytUrl)
+                if (html != null && html.contains("\"videoRenderer\"")) {
+                    val rendererRegex = Regex(
+                        """"videoRenderer"\s*:\s*\{\s*"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"([\s\S]{0,1600})"""
+                    )
+                    var count = 0
+                    for (m in rendererRegex.findAll(html)) {
+                        if (count >= 12) break
+                        val vidId = m.groupValues[1]
+                        val chunk = m.groupValues[2]
+                        val title = Regex(""""title"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+                            .find(chunk)?.groupValues?.get(1)
+                            ?.replace("\\u0026", "&")?.replace("\\\"", "\"")?.trim().orEmpty()
+                        val channel = Regex(""""ownerText"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+                            .find(chunk)?.groupValues?.get(1)
+                            ?.replace("\\u0026", "&")?.replace("\\\"", "\"")?.trim()
+                            .orEmpty().ifBlank { "YouTube Channel" }
+                        val dur = Regex(""""lengthText"\s*:\s*\{[^}]*"simpleText"\s*:\s*"([^"]+)"""")
+                            .find(chunk)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { "HD Video" }
+                        val views = Regex(""""viewCountText"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"""")
+                            .find(chunk)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { "YouTube" }
+                        val pub = Regex(""""publishedTimeText"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"""")
+                            .find(chunk)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { "Live Video" }
+
+                        if (title.length >= 4 && localVideos.none { it.id == "yt_vid_$vidId" }) {
+                            val pageUrl = "https://www.youtube.com/watch?v=$vidId"
+                            val thumbUrl = "https://i.ytimg.com/vi/$vidId/hqdefault.jpg"
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = "$channel $coreSubject YouTube video",
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.95,
+                                nodeWeight = weight
+                            )
+                            localVideos.add(
+                                VideoSearchResult(
+                                    id = "yt_vid_$vidId",
+                                    title = title.take(120),
+                                    description = "$channel • $views • $pub",
+                                    thumbnailUrl = thumbUrl,
+                                    videoPageUrl = pageUrl,
+                                    directStreamUrl = null,
+                                    creator = "$channel (youtube.com)",
+                                    durationOrFormat = dur,
+                                    viewsOrDownloads = views,
+                                    publishedDate = pub,
+                                    sourceNode = "youtube.com",
+                                    score = score.totalScore + 12.0
+                                )
+                            )
+                            count++
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            localVideos
+        }
+
+        // 5. Multi-Source Web Videos HTML Parser (YouTube, Vimeo, BBC, ESPN, CNN, Dailymotion, TED, Official Sites)
+        val bingWebVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode(coreSubject)}")
+                if (html != null) parseBingWebVideosHtml(html, rawQuery, coreSubject, weight) else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 6. Reddit Live Video & Linked YouTube/Vimeo Discussions
+        val redditVideosDeferred = async(Dispatchers.IO) {
+            val localVideos = mutableListOf<VideoSearchResult>()
+            try {
+                val rUrl = "https://www.reddit.com/search.json?q=${encode(coreSubject)}&sort=relevance&limit=12"
+                val body = getJson(rUrl)
+                if (body != null && body.trim().startsWith("{")) {
+                    val children = JSONObject(body).optJSONObject("data")?.optJSONArray("children") ?: JSONArray()
+                    for (i in 0 until children.length()) {
+                        val post = children.optJSONObject(i)?.optJSONObject("data") ?: continue
+                        val isVid = post.optBoolean("is_video", false)
+                        val destUrl = post.optString("url_overridden_by_dest").ifBlank { post.optString("url") }
+                        val isLinkedVideo = destUrl.contains("youtube.com/watch", true) ||
+                            destUrl.contains("youtu.be/", true) ||
+                            destUrl.contains("vimeo.com/", true) ||
+                            destUrl.contains("dailymotion.com/video", true)
+                        if (!isVid && !isLinkedVideo) continue
+                        val title = stripHtml(post.optString("title")).trim()
+                        val sub = post.optString("subreddit_name_prefixed").ifBlank { "Reddit" }
+                        val pageUrl = if (isLinkedVideo) destUrl else "https://www.reddit.com" + post.optString("permalink")
+                        val thumb = post.optJSONObject("preview")?.optJSONArray("images")?.optJSONObject(0)
+                            ?.optJSONObject("source")?.optString("url")?.replace("&amp;", "&")
+                            ?: post.optString("thumbnail").takeIf { it.startsWith("http") }.orEmpty()
+                        val dom = extractDomain(pageUrl)
+                        if (title.isNotBlank() && pageUrl.startsWith("http")) {
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = "$sub video covering $title $coreSubject",
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.90,
+                                nodeWeight = weight
+                            )
+                            localVideos.add(
+                                VideoSearchResult(
+                                    id = "reddit_vid_${i}_${pageUrl.hashCode()}",
+                                    title = title.take(120),
+                                    description = "$sub • Shared video on $dom",
+                                    thumbnailUrl = thumb,
+                                    videoPageUrl = pageUrl,
+                                    directStreamUrl = null,
+                                    creator = "$sub ($dom)",
+                                    durationOrFormat = "Video",
+                                    viewsOrDownloads = "${post.optInt("ups", 0)} upvotes",
+                                    publishedDate = "Live",
+                                    sourceNode = dom,
+                                    score = score.totalScore + 8.5
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            localVideos
+        }
+
+        // 7. Yahoo Multi-Source Web Videos HTML Parser
+        val yahooWebVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml("https://video.search.yahoo.com/search/video?p=${encode(coreSubject)}")
+                if (html != null) parseYahooWebVideosHtml(html, rawQuery, coreSubject, weight) else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 8. SepiaSearch / PeerTube Open Federated Video Index API
+        val peertubeVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val json = getJson("https://sepiasearch.org/api/v1/search/videos?search=${encode(coreSubject)}&count=8&nsfw=false")
+                if (json != null) parseSepiaSearchPeerTubeVideos(json, rawQuery, coreSubject, weight) else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 9. Facebook Watch, Reels & Public Videos (via Bing Videos site:facebook.com)
+        val facebookVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:facebook.com")}")
+                if (html != null) {
+                    parseBingWebVideosHtml(html, rawQuery, coreSubject, weight)
+                        .take(10)
+                        .map { v -> v.copy(creator = "Facebook Video (${v.sourceNode})", score = v.score + 1.2) }
+                } else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 10. Pexels & Canva Stock/Design Videos (Direct Pexels HTML + Bing Videos site:pexels.com / site:canva.com)
+        val pexelsCanvaVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val pexelsHtml = getBrowserHtml("https://www.pexels.com/search/videos/${encode(coreSubject)}/")
+                val directPexels = if (pexelsHtml != null) {
+                    parsePexelsPublicVideosHtml(pexelsHtml, rawQuery, coreSubject, weight)
+                } else emptyList()
+                val bingCreativeVids = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:pexels.com OR site:canva.com OR site:vimeo.com")}")
+                val viaBing = if (bingCreativeVids != null) {
+                    parseBingWebVideosHtml(bingCreativeVids, rawQuery, coreSubject, weight).take(10)
+                } else emptyList()
+                (directPexels + viaBing).distinctBy { it.videoPageUrl.lowercase() }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 11. Dedicated YouTube Fallback via Bing Videos if direct YouTube HTML returned sparse items
+        val youtubeResults = youtubeVideosDeferred.await()
+        val youtubeExtra = if (youtubeResults.size < 4) {
+            runCatching {
+                val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:youtube.com")}")
+                if (html != null) parseBingWebVideosHtml(html, rawQuery, coreSubject, weight).take(10) else emptyList()
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        // Blend YouTube + Facebook + Pexels/Canva + Bing/Yahoo Web Videos + Dailymotion + Reddit + PeerTube + Archive + capped Wikimedia
+        val combinedVideos = (
+            youtubeResults +
+                youtubeExtra +
+                facebookVideosDeferred.await() +
+                pexelsCanvaVideosDeferred.await() +
+                bingWebVideosDeferred.await() +
+                yahooWebVideosDeferred.await() +
+                dailymotionVideosDeferred.await() +
+                redditVideosDeferred.await() +
+                peertubeVideosDeferred.await() +
+                iaVideosDeferred.await().take(5) +
+                wmVideosDeferred.await().take(2)
+            )
             .distinctBy { it.videoPageUrl.lowercase() }
             .sortedByDescending { it.score }
 
@@ -1298,11 +2268,76 @@ class LiveInternetSearchEngine {
             videos = combinedVideos,
             telemetry = NodeTelemetry(
                 nodeId = "internet_archive_media",
-                nodeName = "Multi-Source Live Video Index",
+                nodeName = "Multi-Source Videos (YouTube, Facebook, Pexels, Canva, Vimeo, Dailymotion & Web)",
                 latencyMs = elapsed,
                 resultCount = combinedVideos.size,
                 isLiveInternet = true,
                 status = if (combinedVideos.isNotEmpty()) "LIVE" else "STANDBY"
+            )
+        )
+    }
+
+    /**
+     * 5B. Live 230-Category Master Directory Post & Media Indexer:
+     * Identifies the highest-domain-authority curated sites from the user's 230 categories for ANY topic
+     * and fetches real individual posts/articles from those sites ranked by domain authority.
+     */
+    suspend fun fetchMasterDirectory230LivePosts(
+        rawQuery: String,
+        coreSubject: String,
+        regionFilter: com.example.data.SearchRegionFilter,
+        weight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val websites = mutableListOf<WebsiteSearchResult>()
+        try {
+            val matchedSites = com.example.data.PivaMasterDirectoryEngine.findAuthoritativeDomainsForTopic(
+                rawQuery = coreSubject,
+                regionFilter = regionFilter,
+                maxDomains = 6
+            )
+            if (matchedSites.isNotEmpty()) {
+                val siteClause = matchedSites.take(4).joinToString(" OR ") { "site:${it.domain}" }
+                val targetedQuery = "$coreSubject ($siteClause)"
+                val crawled = PivaLiveWebSearchCrawler.searchLiveOpenWeb(
+                    rawQuery = targetedQuery,
+                    coreSubject = coreSubject,
+                    nodeWeight = weight * 1.18,
+                    regionFilter = regionFilter,
+                    timeRange = com.example.data.SearchTimeRange.ANY_TIME
+                )
+                crawled.websites.forEach { site ->
+                    val curated = com.example.data.PivaMasterDirectoryEngine.lookupByDomain(site.domain)
+                    val daBoost = if (curated != null) {
+                        (1.18 - (curated.rankInCategory * 0.002)).coerceIn(1.04, 1.18)
+                    } else 1.0
+                    val updatedScore = site.score.copy(
+                        domainAuthority = maxOf(site.score.domainAuthority, if (curated != null) 0.94 else 0.88),
+                        totalScore = site.score.totalScore * daBoost
+                    )
+                    val extraTag = curated?.let { "230-Cat: ${it.categoryName.take(22)}" } ?: "Authority Post"
+                    websites.add(
+                        site.copy(
+                            id = "cat230_post_${site.url.hashCode()}",
+                            sourceNode = curated?.let { "Live Authority • ${it.categoryName.take(26)}" } ?: site.sourceNode,
+                            tags = (listOf(extraTag, "Live Post") + site.tags).distinct(),
+                            score = updatedScore
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val elapsed = System.currentTimeMillis() - start
+        LiveNodeBundle(
+            websites = websites,
+            telemetry = NodeTelemetry(
+                nodeId = "master_dir_230_posts",
+                nodeName = "230-Category Authority Posts",
+                latencyMs = elapsed,
+                resultCount = websites.size,
+                isLiveInternet = true,
+                status = if (websites.isNotEmpty()) "LIVE" else "STANDBY"
             )
         )
     }
@@ -1425,6 +2460,8 @@ class LiveInternetSearchEngine {
 
     /**
      * 7. GitHub Public Repositories & Open-Source Code Search API
+     * Also extracts each matched repository's official `homepage` website and promotes
+     * high-relevance repositories (e.g. DeepSeek, Firecrawl, Crawl4AI, Vane) into main web results.
      */
     suspend fun fetchGitHubOpenSourceRepos(
         rawQuery: String,
@@ -1433,17 +2470,28 @@ class LiveInternetSearchEngine {
     ): LiveNodeBundle = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val repos = mutableListOf<CodeRepoSearchResult>()
+        val repoWebsites = mutableListOf<WebsiteSearchResult>()
+        val queryLower = coreSubject.trim().lowercase()
+        val compactQuery = queryLower.replace(Regex("[^a-z0-9]"), "")
+        val queryTokens = queryLower.split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }
 
         try {
-            val url = "https://api.github.com/search/repositories?q=${encode(coreSubject)}&sort=stars&order=desc&per_page=12"
+            val url = "https://api.github.com/search/repositories?q=${encode(coreSubject)}&sort=stars&order=desc&per_page=10"
             val body = getJson(url)
             if (body != null) {
                 val items = JSONObject(body).optJSONArray("items") ?: JSONArray()
+                val seenHomepages = HashSet<String>()
                 for (i in 0 until items.length()) {
                     val repo = items.getJSONObject(i)
                     val id = repo.optLong("id", i.toLong()).toString()
                     val fullName = repo.optString("full_name")
+                    val repoName = repo.optString("name").ifBlank { fullName.substringAfter("/") }
+                    val ownerLogin = repo.optJSONObject("owner")?.optString("login").orEmpty()
+                    val ownerAvatar = repo.optJSONObject("owner")?.optString("avatar_url").orEmpty()
                     val htmlUrl = repo.optString("html_url")
+                    val rawHomepage = repo.optString("homepage")
+                        .takeIf { it.isNotBlank() && it != "null" && it.startsWith("http", ignoreCase = true) }
+                        ?.trim()
                     val description = repo.optString("description")
                         .takeIf { it.isNotBlank() && it != "null" }
                         ?: "Open-source software repository on GitHub matching '$coreSubject'."
@@ -1459,7 +2507,7 @@ class LiveInternetSearchEngine {
 
                     val topicsArr = repo.optJSONArray("topics") ?: JSONArray()
                     val topics = mutableListOf<String>()
-                    for (t in 0 until minOf(4, topicsArr.length())) {
+                    for (t in 0 until minOf(5, topicsArr.length())) {
                         topics.add(topicsArr.optString(t))
                     }
 
@@ -1469,7 +2517,7 @@ class LiveInternetSearchEngine {
                             title = fullName,
                             snippet = "$description ${topics.joinToString(" ")}",
                             urlOrDomain = htmlUrl,
-                            baseDomainAuthority = 0.93,
+                            baseDomainAuthority = 0.94,
                             nodeWeight = weight
                         )
                         repos.add(
@@ -1488,6 +2536,87 @@ class LiveInternetSearchEngine {
                                 score = score.totalScore
                             )
                         )
+
+                        // Check if this repo is an authentic direct match to the query (e.g., deepseek-ai/DeepSeek-V3)
+                        val compactFull = fullName.lowercase().replace(Regex("[^a-z0-9]"), "")
+                        val compactOwner = ownerLogin.lowercase().replace(Regex("[^a-z0-9]"), "")
+                        val compactRepo = repoName.lowercase().replace(Regex("[^a-z0-9]"), "")
+                        val isStrongRepoMatch = (compactQuery.length >= 3 && (
+                            compactOwner.contains(compactQuery) ||
+                                compactRepo.contains(compactQuery) ||
+                                compactFull.contains(compactQuery)
+                            )) || (queryTokens.isNotEmpty() && queryTokens.all { tok ->
+                            fullName.lowercase().contains(tok) || description.lowercase().contains(tok)
+                        } && stars >= 500)
+
+                        if (isStrongRepoMatch && repoWebsites.size < 5) {
+                            val starLabel = if (stars >= 1000) "${String.format("%.1f", stars / 1000.0)}k" else "$stars"
+                            val topicsSuffix = if (topics.isNotEmpty()) " • Topics: ${topics.take(3).joinToString(", ")}" else ""
+                            val webScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = "$fullName — GitHub",
+                                snippet = "$description ($language • ★ $starLabel stars • $forks forks • $licenseName$topicsSuffix)",
+                                urlOrDomain = htmlUrl,
+                                keywords = "$ownerLogin $repoName github open source ${topics.joinToString(" ")}",
+                                baseDomainAuthority = 0.95,
+                                nodeWeight = weight * 1.15
+                            )
+                            repoWebsites.add(
+                                WebsiteSearchResult(
+                                    id = "gh_web_$id",
+                                    title = "$fullName — GitHub Repository",
+                                    url = htmlUrl,
+                                    domain = "github.com",
+                                    snippet = "$description • ★ $starLabel stars • $forks forks • $language • $licenseName$topicsSuffix",
+                                    sourceNode = "GitHub Open Source",
+                                    faviconUrl = "https://github.com/favicon.ico",
+                                    thumbnailUrl = ownerAvatar.takeIf { it.startsWith("http") },
+                                    tags = (listOf("GitHub", "Official Social", language) + topics.take(2)).distinct().filter { it.isNotBlank() },
+                                    publishedHint = updatedAt,
+                                    score = webScore
+                                )
+                            )
+                        }
+
+                        // Promote the repository's official project homepage (e.g. https://www.deepseek.com)
+                        if (isStrongRepoMatch && !rawHomepage.isNullOrBlank()) {
+                            val homeDomain = runCatching {
+                                java.net.URI(rawHomepage).host?.lowercase()?.removePrefix("www.")
+                            }.getOrNull().orEmpty()
+                            if (homeDomain.isNotBlank() &&
+                                !homeDomain.contains("github.com") &&
+                                !homeDomain.contains("twitter.com") &&
+                                !homeDomain.contains("x.com") &&
+                                !homeDomain.contains("discord.") &&
+                                seenHomepages.add(homeDomain)
+                            ) {
+                                val displayName = ownerLogin.ifBlank { repoName }.replaceFirstChar { it.uppercase() }
+                                val homeScore = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = "$displayName — Official Website",
+                                    snippet = "$description Official project website ($homeDomain).",
+                                    urlOrDomain = rawHomepage,
+                                    keywords = "$ownerLogin $repoName official website homepage $homeDomain",
+                                    baseDomainAuthority = 0.98,
+                                    nodeWeight = weight * 1.30
+                                )
+                                repoWebsites.add(
+                                    WebsiteSearchResult(
+                                        id = "gh_official_home_${homeDomain.hashCode()}",
+                                        title = "$displayName — Official Website",
+                                        url = rawHomepage,
+                                        domain = homeDomain,
+                                        snippet = "$description • Official website ($homeDomain).",
+                                        sourceNode = "Official Entity Authority",
+                                        faviconUrl = "https://$homeDomain/favicon.ico",
+                                        thumbnailUrl = ownerAvatar.takeIf { it.startsWith("http") },
+                                        tags = listOf("Official Website", "Verified Entity"),
+                                        publishedHint = updatedAt,
+                                        score = homeScore
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1496,14 +2625,112 @@ class LiveInternetSearchEngine {
 
         val elapsed = System.currentTimeMillis() - start
         LiveNodeBundle(
+            websites = repoWebsites,
             codeRepos = repos.sortedByDescending { it.score },
             telemetry = NodeTelemetry(
                 nodeId = "github_open_source",
                 nodeName = "GitHub Open-Source Repositories",
                 latencyMs = elapsed,
-                resultCount = repos.size,
+                resultCount = repos.size + repoWebsites.size,
                 isLiveInternet = true,
                 status = if (repos.isNotEmpty()) "LIVE" else "STANDBY"
+            )
+        )
+    }
+
+    /**
+     * 7B. Live Encyclopaedia Britannica Lookup (Typeahead API + Live Article Metadata)
+     * Ensures Britannica appears alongside Wikipedia across countries, science, history, people, and topics.
+     */
+    suspend fun fetchBritannicaLive(
+        rawQuery: String,
+        coreSubject: String,
+        weight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val websites = mutableListOf<WebsiteSearchResult>()
+        val images = mutableListOf<ImageSearchResult>()
+        try {
+            val apiUrl = "https://www.britannica.com/api/search/typeahead?q=${encode(coreSubject)}"
+            val body = getJson(apiUrl)
+            if (body != null && (body.trim().startsWith("[") || body.trim().startsWith("{"))) {
+                val arr = if (body.trim().startsWith("[")) {
+                    JSONArray(body)
+                } else {
+                    val obj = JSONObject(body)
+                    obj.optJSONArray("results") ?: obj.optJSONArray("items") ?: JSONArray()
+                }
+                for (i in 0 until minOf(3, arr.length())) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val title = stripHtml(item.optString("title").ifBlank { item.optString("label") }).trim()
+                    val rawPath = item.optString("url").ifBlank { item.optString("href") }.trim()
+                    val desc = stripHtml(item.optString("description").ifBlank { item.optString("snippet") }).trim()
+                    val thumb = item.optString("image").ifBlank { item.optString("thumbnail") }.trim()
+                    val fullUrl = when {
+                        rawPath.startsWith("http", ignoreCase = true) -> rawPath
+                        rawPath.startsWith("/") -> "https://www.britannica.com$rawPath"
+                        else -> ""
+                    }
+                    if (title.isNotBlank() && fullUrl.startsWith("https://www.britannica.com/") && !fullUrl.contains("/search?")) {
+                        val snippetText = desc.takeIf { it.length >= 42 }
+                            ?: "Encyclopaedia Britannica peer-reviewed reference entry on $title covering history, facts, geography, and key concepts."
+                        val score = Bm25RankingEngine.scoreDocument(
+                            rawQuery = rawQuery,
+                            title = "$title | Britannica",
+                            snippet = snippetText,
+                            urlOrDomain = fullUrl,
+                            keywords = "$title encyclopedia britannica reference facts overview",
+                            baseDomainAuthority = 0.98,
+                            nodeWeight = weight * 1.25
+                        )
+                        websites.add(
+                            WebsiteSearchResult(
+                                id = "britannica_live_${fullUrl.hashCode()}",
+                                title = "$title | Britannica",
+                                url = fullUrl,
+                                domain = "britannica.com",
+                                snippet = snippetText,
+                                sourceNode = "britannica.com",
+                                faviconUrl = "https://www.britannica.com/favicon.ico",
+                                thumbnailUrl = thumb.takeIf { it.startsWith("http") },
+                                tags = listOf("Encyclopedia", "Britannica", "Verified Authority"),
+                                score = score
+                            )
+                        )
+                        if (thumb.startsWith("http")) {
+                            images.add(
+                                ImageSearchResult(
+                                    id = "britannica_img_${thumb.hashCode()}",
+                                    title = "$title — Britannica",
+                                    imageUrl = thumb,
+                                    thumbnailUrl = thumb,
+                                    sourcePageUrl = fullUrl,
+                                    domain = "britannica.com",
+                                    width = 800,
+                                    height = 600,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "Encyclopaedia Britannica",
+                                    sourceNode = "britannica.com",
+                                    score = score.totalScore + 11.0
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val elapsed = System.currentTimeMillis() - start
+        LiveNodeBundle(
+            websites = websites,
+            images = images,
+            telemetry = NodeTelemetry(
+                nodeId = "britannica_live",
+                nodeName = "Encyclopaedia Britannica Live",
+                latencyMs = elapsed,
+                resultCount = websites.size,
+                isLiveInternet = true,
+                status = if (websites.isNotEmpty()) "LIVE" else "STANDBY"
             )
         )
     }
@@ -3623,18 +4850,31 @@ class LiveInternetSearchEngine {
         val totalWebsitesFound = java.util.concurrent.atomic.AtomicInteger(0)
         val completedNodes = java.util.concurrent.atomic.AtomicInteger(0)
         val coreWebDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        val imagesNodeDone = java.util.concurrent.atomic.AtomicBoolean(!isEnabled("wikimedia_commons"))
+        val videosNodeDone = java.util.concurrent.atomic.AtomicBoolean(!isEnabled("internet_archive_media"))
         var expectedNodes = 0
 
-        fun launchNode(timeoutMs: Long, isCore: Boolean = false, block: suspend () -> LiveNodeBundle?) = launch {
+        fun launchNode(
+            timeoutMs: Long,
+            isCore: Boolean = false,
+            isImagesNode: Boolean = false,
+            isVideosNode: Boolean = false,
+            block: suspend () -> LiveNodeBundle?
+        ) = launch {
             try {
                 val res = withTimeoutOrNull(timeoutMs) { runCatching { block() }.getOrNull() }
                 if (res != null) {
                     collected.add(res)
                     val totalWeb = totalWebsitesFound.addAndGet(res.websites.size + res.newsItems.size)
                     if (isCore && res.websites.isNotEmpty()) coreWebDone.set(true)
-                    if ((coreWebDone.get() && totalWeb >= 18) || totalWeb >= 28) {
+                    if (isImagesNode) imagesNodeDone.set(true)
+                    if (isVideosNode) videosNodeDone.set(true)
+                    if (coreWebDone.get() && imagesNodeDone.get() && videosNodeDone.get() && totalWeb >= 18) {
                         quorumReady.complete(Unit)
                     }
+                } else {
+                    if (isImagesNode) imagesNodeDone.set(true)
+                    if (isVideosNode) videosNodeDone.set(true)
                 }
             } finally {
                 val done = completedNodes.incrementAndGet()
@@ -3647,7 +4887,7 @@ class LiveInternetSearchEngine {
         val jobs = buildList {
             // 1. Primary General Open-Web, 22-Vertical Authority & Geo-News Live Crawler
             if (isEnabled("live_general_web_crawl")) {
-                add(launchNode(1220L, isCore = true) {
+                add(launchNode(1650L, isCore = true) {
                     PivaLiveWebSearchCrawler.searchLiveOpenWeb(
                         rawQuery = rawQuery,
                         coreSubject = coreSubject,
@@ -3657,68 +4897,85 @@ class LiveInternetSearchEngine {
                     )
                 })
             }
+            // 1B. Live 230-Category Master Directory Posts across matching high-authority sites
+            add(launchNode(1650L, isCore = false) {
+                fetchMasterDirectory230LivePosts(
+                    rawQuery = rawQuery,
+                    coreSubject = coreSubject,
+                    regionFilter = regionFilter,
+                    weight = 1.22
+                )
+            })
             // 2. Dedicated Live Medical & Clinical Authority APIs (NIH MedlinePlus + PubMed) for Health queries
             if (isHealthQuery) {
-                add(launchNode(1200L, isCore = true) {
+                add(launchNode(1400L, isCore = true) {
                     fetchLiveMedicalAndHealthAuthority(rawQuery, coreSubject, 1.35)
                 })
             }
-            // 3. Universal open-knowledge & instant web nodes
+            // 3. Universal open-knowledge & high-authority encyclopedia nodes (Wikipedia + Britannica)
             if (isEnabled("mediawiki_live")) {
-                add(launchNode(1050L, isCore = true) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) })
+                add(launchNode(1400L, isCore = true) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) })
             }
+            add(launchNode(1450L, isCore = false) { fetchBritannicaLive(rawQuery, coreSubject, 1.25) })
             if (isEnabled("duckduckgo_instant")) {
-                add(launchNode(950L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) })
+                add(launchNode(1100L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) })
             }
-            // 4. STRICTLY INTENT-GATED Coding/Developer Nodes (Stack Overflow, GitHub, Hacker News)
+            // 4. Developer, AI Model & Open-Source GitHub Nodes (also active for AI/tech/brand/entity lookups like DeepSeek)
+            val lowerQ = coreSubject.lowercase()
+            val wordCountQ = lowerQ.split(Regex("\\s+")).count { it.isNotBlank() }
+            val allowGitHubEntityProbe = allowCodingNodes ||
+                lowerQ.contains("github") || lowerQ.contains("repo") || lowerQ.contains("open source") ||
+                lowerQ.contains("deepseek") || lowerQ.contains("ai") || lowerQ.contains("llm") ||
+                lowerQ.contains("crawl") || lowerQ.contains("model") || lowerQ.contains("app") ||
+                (!isHealthQuery && wordCountQ in 1..2 && nlpAnalysis.vertical != com.example.data.PivaNlpVertical.SPORTS_LIVE)
             if (allowCodingNodes && isEnabled("stackoverflow_technical")) {
-                add(launchNode(1000L, isCore = true) { fetchStackExchangeTechnicalQnA(rawQuery, coreSubject, weightOf("stackoverflow_technical")) })
+                add(launchNode(1200L, isCore = true) { fetchStackExchangeTechnicalQnA(rawQuery, coreSubject, weightOf("stackoverflow_technical")) })
             }
-            if (allowCodingNodes && isEnabled("github_open_source")) {
-                add(launchNode(1050L) { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) })
+            if (allowGitHubEntityProbe && isEnabled("github_open_source")) {
+                add(launchNode(1450L) { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) })
             }
             if ((allowCodingNodes || nlpAnalysis.vertical == com.example.data.PivaNlpVertical.CAREER_BUSINESS) && isEnabled("algolia_hn_web")) {
-                add(launchNode(950L) { fetchAlgoliaWebIndex(rawQuery, coreSubject, weightOf("algolia_hn_web")) })
+                add(launchNode(1100L) { fetchAlgoliaWebIndex(rawQuery, coreSubject, weightOf("algolia_hn_web")) })
             }
             // 5. Academic & Peer-Reviewed Research Nodes (gated to Science, Health, Education, Coding)
             if (isAcademicOrScience && isEnabled("arxiv_academic_preprints")) {
-                add(launchNode(1050L) { fetchArxivAcademicPreprints(rawQuery, coreSubject, weightOf("arxiv_academic_preprints")) })
+                add(launchNode(1200L) { fetchArxivAcademicPreprints(rawQuery, coreSubject, weightOf("arxiv_academic_preprints")) })
             }
             if (isAcademicOrScience && isEnabled("crossref_scholar_api")) {
-                add(launchNode(1050L) { fetchCrossrefScholarPapers(rawQuery, coreSubject, weightOf("crossref_scholar_api")) })
+                add(launchNode(1200L) { fetchCrossrefScholarPapers(rawQuery, coreSubject, weightOf("crossref_scholar_api")) })
             }
             if (isAcademicOrScience && isEnabled("openalex_academic_graph")) {
-                add(launchNode(1050L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) })
+                add(launchNode(1200L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) })
             }
-            // 6. Visual Media, Live News, Lexicon & Community
+            // 6. Visual Media (Multi-Source Images & Videos — NEVER cancelled prematurely!), Live News, Lexicon & Community
             if (isEnabled("wikimedia_commons")) {
-                add(launchNode(1050L) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
+                add(launchNode(1950L, isImagesNode = true) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
             }
             if (isEnabled("internet_archive_media")) {
-                add(launchNode(1000L) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
+                add(launchNode(1950L, isVideosNode = true) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
             }
             if (isEnabled("live_news_feed")) {
-                add(launchNode(1100L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
+                add(launchNode(1350L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
             }
             if (isEnabled("open_knowledge_lexicon")) {
-                add(launchNode(950L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) })
+                add(launchNode(1050L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) })
             }
             if (isEnabled("reddit_community_web") && !isHealthQuery) {
-                add(launchNode(1000L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
+                add(launchNode(1350L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
             }
         }
 
         expectedNodes = jobs.size
         if (completedNodes.get() >= expectedNodes) quorumReady.complete(Unit)
 
-        // Adaptive Quorum Early-Flush: returns as soon as primary live nodes deliver rich results (~450-700ms)
-        // with a short 150ms grace window for peers; hard ceiling 1250ms (down from 1850ms).
-        val hitQuorumEarly = withTimeoutOrNull(1250L) {
+        // Adaptive Quorum Early-Flush: waits until web + multi-source images + multi-source videos are ready
+        // (up to 2100ms ceiling) so Bing/Yahoo/Openverse/Reddit images & YouTube/Web/Dailymotion videos always land!
+        val hitQuorumEarly = withTimeoutOrNull(2100L) {
             quorumReady.await()
             true
         } ?: false
         if (hitQuorumEarly && jobs.any { it.isActive }) {
-            val remainingBudget = (1250L - (System.currentTimeMillis() - startTs)).coerceIn(0L, 150L)
+            val remainingBudget = (2100L - (System.currentTimeMillis() - startTs)).coerceIn(0L, 180L)
             if (remainingBudget > 15L) delay(remainingBudget)
         }
         jobs.forEach { if (it.isActive) it.cancel() }

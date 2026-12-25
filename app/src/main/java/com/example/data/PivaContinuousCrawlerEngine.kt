@@ -133,6 +133,10 @@ object PivaContinuousCrawlerEngine {
     private val inMemoryQueue = ConcurrentHashMap<String, CrawlQueueEntity>()
     private val inMemoryPages = ConcurrentHashMap<String, CrawledPageEntity>()
     private val crawledTokenIndex = ConcurrentHashMap<String, MutableSet<String>>()
+    private val inMemoryCrawledImages = ConcurrentHashMap<String, ImageSearchResult>()
+    private val crawledImageTokenIndex = ConcurrentHashMap<String, MutableSet<String>>()
+    private val inMemoryCrawledVideos = ConcurrentHashMap<String, VideoSearchResult>()
+    private val crawledVideoTokenIndex = ConcurrentHashMap<String, MutableSet<String>>()
     private val seenContentHashes = ConcurrentHashMap.newKeySet<String>()
     private val seenSimHashes = java.util.concurrent.CopyOnWriteArrayList<Long>()
     private val crawlTimestampsWindow = java.util.concurrent.CopyOnWriteArrayList<Long>()
@@ -205,6 +209,190 @@ object PivaContinuousCrawlerEngine {
         for (tok in tokens) {
             crawledTokenIndex.computeIfAbsent(tok) { ConcurrentHashMap.newKeySet() }.add(page.canonicalUrl)
         }
+    }
+
+    /**
+     * Extracts high-signal images (og:image, twitter:image, inline <img>) and embedded videos
+     * (YouTube, Vimeo, Dailymotion, og:video, <video>) from any crawled HTML page and indexes them
+     * into the 24/7 media index so Searches immediately return rich multi-source media from all categories.
+     */
+    internal fun extractAndIndexMediaFromHtml(
+        pageUrl: String,
+        title: String,
+        domainHost: String,
+        rawHtml: String,
+        categoryHint: String = ""
+    ): Pair<Int, Int> {
+        val cleanDomain = domainHost.lowercase(Locale.US).removePrefix("www.")
+        if (cleanDomain.isBlank()) return 0 to 0
+        val metaTokens = "$title $cleanDomain $categoryHint"
+            .lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 2 }
+            .distinct()
+
+        var imagesAdded = 0
+        var videosAdded = 0
+        val seenImgs = HashSet<String>()
+        val seenVids = HashSet<String>()
+        val skipImgMarkers = listOf(
+            "favicon", "sprite", "pixel", "spacer", "1x1", "blank.gif",
+            "doubleclick", "adservice", "gravatar", "emoji", ".svg", "data:image"
+        )
+
+        fun recordImage(rawImgUrl: String, altText: String, baseScore: Double) {
+            if (imagesAdded >= 6 || inMemoryCrawledImages.size >= 1200) return
+            val resolved = resolveHref(pageUrl, rawImgUrl) ?: return
+            val lower = resolved.lowercase(Locale.US)
+            if (!lower.startsWith("https://") && !lower.startsWith("http://")) return
+            if (skipImgMarkers.any { lower.contains(it) }) return
+            if (!seenImgs.add(lower)) return
+            val imgTitle = altText.takeIf { it.length >= 6 } ?: title.ifBlank { cleanDomain }
+            val item = ImageSearchResult(
+                id = "c247_img_${resolved.hashCode()}",
+                title = imgTitle.take(120),
+                imageUrl = resolved,
+                thumbnailUrl = resolved,
+                sourcePageUrl = pageUrl,
+                domain = cleanDomain,
+                width = 860,
+                height = 580,
+                mimeType = "image/jpeg",
+                authorOrLicense = if (categoryHint.isNotBlank()) "24/7 Indexed • $cleanDomain ($categoryHint)" else "24/7 Indexed • $cleanDomain",
+                sourceNode = cleanDomain,
+                score = baseScore
+            )
+            inMemoryCrawledImages[lower] = item
+            val tokSet = (metaTokens + imgTitle.lowercase(Locale.US).split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }).distinct()
+            for (t in tokSet) {
+                crawledImageTokenIndex.computeIfAbsent(t) { ConcurrentHashMap.newKeySet() }.add(lower)
+            }
+            imagesAdded++
+        }
+
+        // 1. OpenGraph & Twitter card hero images
+        val metaImgRegex = Regex(
+            """<meta\b[^>]+(?:property|name)=["'](?:og:image|twitter:image|og:image:secure_url)["'][^>]+content=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in metaImgRegex.findAll(rawHtml)) {
+            recordImage(m.groupValues[1], title, 94.0)
+        }
+        // 2. Content <img> tags
+        val imgTagRegex = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val srcAttrRegex = Regex("""(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val altAttrRegex = Regex("""alt=["']([^"']{4,120})["']""", RegexOption.IGNORE_CASE)
+        for (m in imgTagRegex.findAll(rawHtml)) {
+            if (imagesAdded >= 6) break
+            val tag = m.value
+            val src = srcAttrRegex.find(tag)?.groupValues?.getOrNull(1) ?: continue
+            val alt = altAttrRegex.find(tag)?.groupValues?.getOrNull(1)?.let { cleanText(it) }.orEmpty()
+            recordImage(src, alt, 88.0 - imagesAdded * 1.2)
+        }
+
+        fun recordVideo(videoUrl: String, thumbUrl: String, creator: String, format: String, baseScore: Double) {
+            if (videosAdded >= 4 || inMemoryCrawledVideos.size >= 500) return
+            val lower = videoUrl.lowercase(Locale.US)
+            if (!lower.startsWith("http") || !seenVids.add(lower)) return
+            val item = VideoSearchResult(
+                id = "c247_vid_${videoUrl.hashCode()}",
+                title = title.ifBlank { cleanDomain }.take(120),
+                description = "Indexed from $cleanDomain • $title",
+                thumbnailUrl = thumbUrl,
+                videoPageUrl = videoUrl,
+                directStreamUrl = null,
+                creator = creator,
+                durationOrFormat = format,
+                viewsOrDownloads = "24/7 Indexed",
+                publishedDate = "Live",
+                sourceNode = extractHost(videoUrl).ifBlank { cleanDomain },
+                score = baseScore
+            )
+            inMemoryCrawledVideos[lower] = item
+            for (t in metaTokens) {
+                crawledVideoTokenIndex.computeIfAbsent(t) { ConcurrentHashMap.newKeySet() }.add(lower)
+            }
+            videosAdded++
+        }
+
+        val heroThumb = inMemoryCrawledImages.values.firstOrNull { it.sourcePageUrl == pageUrl }?.thumbnailUrl.orEmpty()
+        // 3. Embedded YouTube videos
+        val ytRegex = Regex("""(?:youtube\.com/(?:embed/|watch\?v=)|youtu\.be/)([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+        for (m in ytRegex.findAll(rawHtml)) {
+            if (videosAdded >= 4) break
+            val ytId = m.groupValues[1]
+            recordVideo(
+                videoUrl = "https://www.youtube.com/watch?v=$ytId",
+                thumbUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
+                creator = "$cleanDomain (youtube.com)",
+                format = "YouTube Video",
+                baseScore = 93.0
+            )
+        }
+        // 4. Embedded Vimeo videos
+        val vimeoRegex = Regex("""(?:player\.vimeo\.com/video/|vimeo\.com/)(\d{6,12})""", RegexOption.IGNORE_CASE)
+        for (m in vimeoRegex.findAll(rawHtml)) {
+            if (videosAdded >= 4) break
+            val vidId = m.groupValues[1]
+            recordVideo(
+                videoUrl = "https://vimeo.com/$vidId",
+                thumbUrl = heroThumb,
+                creator = "$cleanDomain (vimeo.com)",
+                format = "Vimeo Video",
+                baseScore = 90.0
+            )
+        }
+        // 5. OpenGraph og:video / HTML5 <video src>
+        val ogVidRegex = Regex(
+            """<meta\b[^>]+property=["']og:video(?::url|:secure_url)?["'][^>]+content=["'](https?://[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        for (m in ogVidRegex.findAll(rawHtml)) {
+            if (videosAdded >= 4) break
+            recordVideo(m.groupValues[1], heroThumb, cleanDomain, "Embedded Video", 87.0)
+        }
+
+        return imagesAdded to videosAdded
+    }
+
+    fun searchCrawledImagesFast(rawQuery: String, maxResults: Int = 14): List<ImageSearchResult> {
+        if (inMemoryCrawledImages.isEmpty()) return emptyList()
+        val qTokens = rawQuery.trim().lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 2 }
+            .distinct()
+        if (qTokens.isEmpty()) return emptyList()
+        val keys = LinkedHashSet<String>(48)
+        for (tok in qTokens) {
+            crawledImageTokenIndex[tok]?.let { keys.addAll(it) }
+        }
+        return keys.mapNotNull { key ->
+            val img = inMemoryCrawledImages[key] ?: return@mapNotNull null
+            val text = "${img.title} ${img.domain} ${img.authorOrLicense}".lowercase(Locale.US)
+            val hits = qTokens.count { text.contains(it) }
+            if (hits == 0) return@mapNotNull null
+            img.copy(score = img.score + hits * 8.0)
+        }.sortedByDescending { it.score }.take(maxResults)
+    }
+
+    fun searchCrawledVideosFast(rawQuery: String, maxResults: Int = 10): List<VideoSearchResult> {
+        if (inMemoryCrawledVideos.isEmpty()) return emptyList()
+        val qTokens = rawQuery.trim().lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 2 }
+            .distinct()
+        if (qTokens.isEmpty()) return emptyList()
+        val keys = LinkedHashSet<String>(32)
+        for (tok in qTokens) {
+            crawledVideoTokenIndex[tok]?.let { keys.addAll(it) }
+        }
+        return keys.mapNotNull { key ->
+            val vid = inMemoryCrawledVideos[key] ?: return@mapNotNull null
+            val text = "${vid.title} ${vid.description} ${vid.creator}".lowercase(Locale.US)
+            val hits = qTokens.count { text.contains(it) }
+            if (hits == 0) return@mapNotNull null
+            vid.copy(score = vid.score + hits * 8.0)
+        }.sortedByDescending { it.score }.take(maxResults)
     }
 
     /**
@@ -404,11 +592,25 @@ object PivaContinuousCrawlerEngine {
         if (loopJob?.isActive == true) return
         _telemetry.update { it.copy(isRunning = true) }
         loopJob = scope.launch {
-            delay(2_500L)
+            delay(8_000L)
             while (isActive) {
-                runCatching { runSingleCrawlCycle(maxBatchSize = 8) }
-                delay(22_000L)
+                if (!com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) {
+                    runCatching { runSingleCrawlCycle(maxBatchSize = 6) }
+                }
+                delay(20_000L)
             }
+        }
+    }
+
+    fun trimMemoryForLowRam() {
+        robotsCache.clear()
+        if (inMemoryCrawledImages.size > 400) {
+            inMemoryCrawledImages.clear()
+            crawledImageTokenIndex.clear()
+        }
+        if (inMemoryCrawledVideos.size > 200) {
+            inMemoryCrawledVideos.clear()
+            crawledVideoTokenIndex.clear()
         }
     }
 
@@ -677,6 +879,9 @@ object PivaContinuousCrawlerEngine {
             .trim()
 
     suspend fun runSingleCrawlCycle(maxBatchSize: Int = 8): Int = withContext(Dispatchers.IO) {
+        if (com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) {
+            return@withContext 0
+        }
         val now = System.currentTimeMillis()
         var dueTasks = inMemoryQueue.values
             .filter { it.status == "pending" && it.nextCrawlAt <= now + 3_000L }
@@ -684,9 +889,9 @@ object PivaContinuousCrawlerEngine {
             .distinctBy { it.domainHost }
             .take(maxBatchSize)
 
-        // Automatically replenish queue from all 120 Master Web Directory categories + global top sites
+        // Automatically replenish queue from all Master Web Directory categories + global top sites
         if (dueTasks.size < maxBatchSize && (PivaMasterDirectoryEngine.totalEntriesCount() > 0 || PivaGlobalTopSitesRegistry.totalIndexedSiteCount() > 0)) {
-            enqueueNextGlobalTopSitesBatch(batchSize = 20, crawlImmediately = false)
+            enqueueNextGlobalTopSitesBatch(batchSize = 16, crawlImmediately = false)
             dueTasks = inMemoryQueue.values
                 .filter { it.status == "pending" && it.nextCrawlAt <= System.currentTimeMillis() + 8_000L }
                 .sortedWith(compareByDescending<CrawlQueueEntity> { it.priorityScore }.thenBy { it.nextCrawlAt })
@@ -699,9 +904,10 @@ object PivaContinuousCrawlerEngine {
             return@withContext 0
         }
 
-        // Crawl up to 4 distinct hosts concurrently while preserving strict per-host politeness & robots.txt
+        // Crawl up to 2 distinct hosts concurrently while keeping memory pressure low and respecting robots.txt
         var crawledCount = 0
-        for (chunk in dueTasks.chunked(4)) {
+        for (chunk in dueTasks.chunked(2)) {
+            if (com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) break
             val chunkResults = coroutineScope {
                 chunk.map { task ->
                     async { crawlSingleTask(task) }
@@ -797,7 +1003,21 @@ object PivaContinuousCrawlerEngine {
         indexCrawledPageTokens(pageEntity)
         dao?.upsertPage(pageEntity)
 
-        // Also index straight into the main SearchIndexDao so Room BM25 index stays synced
+        // Also index straight into the main SearchIndexDao + 24/7 media index so Room BM25 & media stay live-synced
+        val curatedSite = PivaMasterDirectoryEngine.lookupByDomain(pageEntity.domainHost)
+        val totalCats = PivaMasterDirectoryEngine.getAllCategories().size.coerceAtLeast(230)
+        val curatedDa = if (curatedSite != null) {
+            (0.96 - (curatedSite.rankInCategory * 0.002)).coerceIn(0.84, 0.97)
+        } else {
+            (0.78 + (existingInbound * 0.01)).coerceIn(0.75, 0.96)
+        }
+        extractAndIndexMediaFromHtml(
+            pageUrl = pageEntity.canonicalUrl,
+            title = pageEntity.title,
+            domainHost = pageEntity.domainHost,
+            rawHtml = html,
+            categoryHint = curatedSite?.categoryName.orEmpty()
+        )
         appContext?.let { ctx ->
             val searchDao = SearchIndexDatabase.getInstance(ctx).searchIndexDao()
             searchDao.upsertDocument(
@@ -806,15 +1026,16 @@ object PivaContinuousCrawlerEngine {
                     title = pageEntity.title,
                     domain = pageEntity.domainHost,
                     snippet = pageEntity.metaDescription.ifBlank { pageEntity.bodyText.take(240) },
-                    keywords = extracted.headingsH1H3.take(5).joinToString(", "),
+                    keywords = (listOfNotNull(curatedSite?.categoryName) + extracted.headingsH1H3.take(5)).joinToString(", "),
                     category = "WEBSITE",
-                    sourceNode = "Piva 24/7 Local Crawler",
-                    domainAuthority = (0.78 + (existingInbound * 0.01)).coerceIn(0.75, 0.98)
+                    sourceNode = curatedSite?.let { "$totalCats-Cat Live Post • ${it.categoryName}" } ?: "Piva 24/7 Local Crawler",
+                    domainAuthority = curatedDa
                 )
             )
         }
 
-        // Record outbound links into `link_graph` & increment target inbound counts
+        // Record outbound links into `link_graph`, increment target inbound counts,
+        // and enqueue up to 4 same-domain article/post URLs so posts from all 230-category sites get indexed!
         val linkEdges = extracted.outboundLinks.map { (targetUrl, anchor) ->
             LinkGraphEntity(
                 sourceUrl = pageEntity.canonicalUrl,
@@ -825,9 +1046,32 @@ object PivaContinuousCrawlerEngine {
         }
         if (linkEdges.isNotEmpty()) {
             dao?.insertLinkEdges(linkEdges)
+            var enqueuedPosts = 0
+            val postNow = System.currentTimeMillis()
             linkEdges.forEach { edge ->
                 dao?.incrementPageInboundLinks(edge.targetUrl)
                 dao?.incrementDomainInboundLinks(edge.targetDomain)
+                if (enqueuedPosts < 4 &&
+                    edge.targetDomain == pageEntity.domainHost &&
+                    isIndexablePostUrl(edge.targetUrl)
+                ) {
+                    val normPost = normalizeUrl(edge.targetUrl)
+                    if (normPost != null && !inMemoryQueue.containsKey(normPost) && inMemoryQueue.size < 4000) {
+                        val postTask = CrawlQueueEntity(
+                            url = normPost,
+                            priorityScore = (curatedDa * 90.0).coerceIn(70.0, 92.0),
+                            domainHost = edge.targetDomain,
+                            lastCrawledAt = 0L,
+                            nextCrawlAt = postNow + ((enqueuedPosts + 1) * 1500L),
+                            status = "pending",
+                            retryCount = 0,
+                            recrawlIntervalHours = task.recrawlIntervalHours
+                        )
+                        inMemoryQueue[normPost] = postTask
+                        dao?.upsertCrawlQueueItem(postTask)
+                        enqueuedPosts++
+                    }
+                }
             }
         }
 
@@ -845,6 +1089,20 @@ object PivaContinuousCrawlerEngine {
         crawlTimestampsWindow.add(System.currentTimeMillis())
         appendLog("Indexed: ${pageEntity.title.take(42)} (${pageEntity.domainHost})")
         return true
+    }
+
+    internal fun isIndexablePostUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.lowercase(Locale.US)
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false
+        val path = runCatching { URI(rawUrl).rawPath.orEmpty().trim('/') }.getOrDefault("")
+        if (path.length < 4 || !path.contains("/") && path.length < 8) return false
+        val skipMarkers = listOf(
+            "/login", "/signin", "/sign-in", "/signup", "/register", "/cart", "/checkout",
+            "/account", "/privacy", "/terms", "/cookie", "/contact", "/about-us",
+            "/search", "/subscribe", "/newsletter", "/wp-admin", "/feed",
+            ".pdf", ".zip", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".mp4", ".mp3", ".css", ".js"
+        )
+        return skipMarkers.none { lower.contains(it) }
     }
 
     private suspend fun fetchOrLoadRobotsPolicy(domainHost: String): CrawlerRobotsPolicy {
@@ -1032,9 +1290,12 @@ class PivaContinuousCrawlerWorker(
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
+        if (com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) {
+            return Result.success()
+        }
         PivaContinuousCrawlerEngine.initialize(applicationContext)
         return runCatching {
-            PivaContinuousCrawlerEngine.runSingleCrawlCycle(maxBatchSize = 5)
+            PivaContinuousCrawlerEngine.runSingleCrawlCycle(maxBatchSize = 6)
             Result.success()
         }.getOrElse {
             Result.retry()
