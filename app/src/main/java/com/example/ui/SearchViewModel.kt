@@ -18,6 +18,7 @@ import com.example.data.FederatedSearchResponse
 import com.example.data.FirefoxBrowserFeaturesEngine
 import com.example.data.ImageSearchResult
 import com.example.data.InstantToolsAndOperatorsEngine
+import com.example.data.KnowledgeOverview
 import com.example.data.PrimaryResultFilter
 import com.example.data.QueryVertical
 import com.example.data.ResultSortOrder
@@ -983,9 +984,14 @@ class SearchViewModel(
             _controls.update { it.copy(queryInput = newQuery, autocompleteSuggestions = emptyList()) }
             return
         }
-        // 1. Instant 0ms local dictionary + Trie + Room history + n-gram fuzzy suggestions
+        // 1. Instant 0ms local dictionary + 490-Category Directory + Trie + Room history suggestions
         val localDocPairs = indexedDocuments.value.map { it.title to it.keywords }
-        val instantLocalSuggestions = repository.getInstantLocalAutocomplete(trimmed, localDocPairs)
+        val dirSuggestions = com.example.data.PivaMasterDirectoryEngine
+            .searchDirectory(trimmed, maxResults = 4)
+            .map { it.brandName }
+        val instantLocalSuggestions = (
+            repository.getInstantLocalAutocomplete(trimmed, localDocPairs) + dirSuggestions
+            ).distinctBy { it.lowercase() }.take(8)
         _controls.update {
             it.copy(
                 queryInput = newQuery,
@@ -993,9 +999,9 @@ class SearchViewModel(
             )
         }
 
-        // 2. Asynchronously enrich with live internet autocomplete API suggestions
+        // 2. Asynchronously enrich with live internet autocomplete API suggestions (ultra-fast 60ms debounce)
         autocompleteJob = viewModelScope.launch {
-            delay(110)
+            delay(60)
             val mergedSuggestions = repository.fetchAutocompleteSuggestions(trimmed)
             _controls.update { state ->
                 if (state.queryInput.trim() == trimmed && mergedSuggestions.isNotEmpty()) {
@@ -1083,7 +1089,8 @@ class SearchViewModel(
      */
     fun applyMultiWeightedViewModelRanking(
         response: FederatedSearchResponse,
-        aiPriorityUrlOrder: List<String> = emptyList()
+        aiPriorityUrlOrder: List<String> = emptyList(),
+        extraSemanticBoostTerms: List<String> = emptyList()
     ): FederatedSearchResponse {
         val localDomainPrefs = com.example.data.PivaBrowserEcosystemStore.getDomainPreferencesMap()
         val filter = _controls.value.searchFilters
@@ -1091,7 +1098,8 @@ class SearchViewModel(
             val hostKey = com.example.data.PivaBrowserEcosystemStore.normalizeDomainHost(site.domain)
             val pref = localDomainPrefs.entries.firstOrNull { hostKey == it.key || hostKey.endsWith(".${it.key}") }?.value
             val isLocallyBlocked = pref?.action == "BLOCK"
-            val isLiveGeneralWeb = site.sourceNode.contains("Live Web Search", ignoreCase = true) ||
+            val isLiveGeneralWeb = site.sourceNode.contains("Official Entity", ignoreCase = true) ||
+                site.sourceNode.contains("Live Web Search", ignoreCase = true) ||
                 site.sourceNode.contains("Live Authority", ignoreCase = true) ||
                 site.sourceNode.contains("Live Medical", ignoreCase = true) ||
                 site.sourceNode.contains("Category Authority", ignoreCase = true) ||
@@ -1099,7 +1107,10 @@ class SearchViewModel(
                 site.sourceNode.contains("Live Shopping Crawl", ignoreCase = true) ||
                 site.sourceNode.contains("Social Connector", ignoreCase = true) ||
                 site.sourceNode.contains("Live News", ignoreCase = true) ||
-                site.sourceNode.contains("Publisher RSS", ignoreCase = true)
+                site.sourceNode.contains("Publisher RSS", ignoreCase = true) ||
+                site.sourceNode.contains("Live RSS Post", ignoreCase = true) ||
+                site.sourceNode.contains("Live Sitemap Post", ignoreCase = true) ||
+                site.sourceNode.contains("24/7", ignoreCase = true)
             !isLocallyBlocked &&
                 !SearchRepository.isSyntheticSearchPortalUrl(site.url) &&
                 !PivaPrivacyTelemetryStore.isSponsoredOrAdSearchResult(site.url, site.title, site.snippet) &&
@@ -1112,9 +1123,36 @@ class SearchViewModel(
                 ))
         }
 
+        val effectiveQuery = response.correctedOrNormalizedQuery.ifBlank { response.query }
+
+        // Inject 1 official government portal when query relates to a country, province, state, or gov topic,
+        // and inject official verified social pages (X, YouTube, Instagram, Facebook) for searched companies/brands/people.
+        val officialGovResult = com.example.data.PivaMasterDirectoryEngine.findOfficialGovPortalForQuery(
+            rawQuery = effectiveQuery,
+            regionFilter = filter.region
+        )
+        val companySocialResults = com.example.data.PivaMasterDirectoryEngine.findCompanyOrBrandSocialResults(
+            rawQuery = effectiveQuery,
+            maxProfiles = 3
+        )
+        val augmentedCandidates = buildList {
+            addAll(cleanedCandidates)
+            if (officialGovResult != null && cleanedCandidates.none {
+                    it.domain.equals(officialGovResult.domain, ignoreCase = true)
+                }
+            ) {
+                add(officialGovResult)
+            }
+            companySocialResults.forEach { socialItem ->
+                if (cleanedCandidates.none { it.url.equals(socialItem.url, ignoreCase = true) }) {
+                    add(socialItem)
+                }
+            }
+        }
+
         val rankedByV6 = com.example.data.PivaSearchRankerV6.rankCandidates(
-            rawQuery = response.correctedOrNormalizedQuery.ifBlank { response.query },
-            candidates = cleanedCandidates,
+            rawQuery = effectiveQuery,
+            candidates = augmentedCandidates,
             detectedLens = SearchRepository.detectPrimaryQueryLens(response.query),
             domainPreferences = localDomainPrefs,
             affinityBoostProvider = { site ->
@@ -1168,11 +1206,40 @@ class SearchViewModel(
         val personalizedAdjusted = com.example.data.PivaPersonalizedRankingEngine.applyPersonalizedAffinityToWebsites(
             websites = domainRuleAdjusted,
             activeTopic = routedForRanking.primaryVertical?.id
-        ).mapIndexed { idx, site ->
-            site.copy(score = site.score.copy(rankPosition = idx + 1))
+        )
+
+        // Enforce structured result hierarchy:
+        // Positions 1-3 High-DA Websites -> Official Gov Site (if related) -> Latest Posts -> Latest News -> Company/Person Social Pages
+        val structuredOrdered = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering(
+            rawQuery = effectiveQuery,
+            rankedWebsites = personalizedAdjusted
+        )
+
+        // Open-Source 256-dim AI semantic reranking for Images & Videos (boosted with Gemini terms when available)
+        val aiRankedImages = if (response.images.size > 1) {
+            com.example.data.PivaOpenSourceAiSearchEngine.rerankImagesWithOpenSourceAi(
+                rawQuery = effectiveQuery,
+                images = response.images,
+                extraSemanticBoostTerms = extraSemanticBoostTerms
+            )
+        } else {
+            response.images
+        }
+        val aiRankedVideos = if (response.videos.size > 1) {
+            com.example.data.PivaOpenSourceAiSearchEngine.rerankVideosWithOpenSourceAi(
+                rawQuery = effectiveQuery,
+                videos = response.videos,
+                extraSemanticBoostTerms = extraSemanticBoostTerms
+            )
+        } else {
+            response.videos
         }
 
-        val withMultiWeights = response.copy(websites = personalizedAdjusted)
+        val withMultiWeights = response.copy(
+            websites = structuredOrdered,
+            images = aiRankedImages,
+            videos = aiRankedVideos
+        )
         return repository.applyClickAffinityReRanking(withMultiWeights)
     }
 
@@ -2140,8 +2207,21 @@ class SearchViewModel(
                     it.copy(
                         isRefreshingLiveNodes = false,
                         isProgressiveCrawlingTopPages = true,
-                        progressiveCrawlStatusText = "Live results ready (${rankedFastLive.websites.size} sources) • Enriching top pages…"
+                        progressiveCrawlStatusText = "Live results ready (${rankedFastLive.websites.size} sources) • Crawling sitemaps & fresh posts…"
                     )
+                }
+
+                // Feed top discovered websites into the 24/7 continuous crawler so sitemaps, today's posts,
+                // social links, images, and videos for searched topics are indexed continuously around the clock.
+                launch(Dispatchers.IO) {
+                    rankedFastLive.websites.take(6).forEach { site ->
+                        runCatching {
+                            com.example.data.PivaContinuousCrawlerEngine.submitUrlToCrawl(
+                                rawUrl = site.url,
+                                priorityScore = 96.0
+                            )
+                        }
+                    }
                 }
 
                 // Non-blocking background cloud telemetry recording (strictly skipped in Private Incognito tabs)
@@ -2164,16 +2244,16 @@ class SearchViewModel(
                     }
                 }
 
-                // STAGE 3 (Non-blocking Live Deep Crawl + Gemini AI Semantic Rerank + Offline Fast Reader Auto-Cache)
+                // STAGE 3 (Non-blocking Live Deep Crawl + Gemini AI Multimodal Rerank + Offline Fast Reader Auto-Cache)
                 launch(Dispatchers.IO) {
-                    val aiRerankDeferred = async {
+                    val aiMultimodalDeferred = async {
                         runCatching {
-                            PivaAiAssistantAndResearchEngine.rerankTopCandidatesWithGeminiAi(
+                            PivaAiAssistantAndResearchEngine.analyzeAndRerankMultimodalSearchWithGemini(
                                 rawQuery = raw,
                                 verticalBadge = nlpAnalysis.vertical.badgeLabel,
                                 candidates = rankedFastLive.websites
                             )
-                        }.getOrNull().orEmpty()
+                        }.getOrNull()
                     }
                     val (upgradedResponse, crawledSnapshots) = repository.upgradeResponseWithLivePageDeepCrawl(
                         baseResponse = rankedFastLive,
@@ -2181,12 +2261,56 @@ class SearchViewModel(
                         timeRange = activeFilters.timeRange,
                         autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb
                     )
-                    val aiPriorityUrls = aiRerankDeferred.await()
+                    val multimodalAi = aiMultimodalDeferred.await()
+                    val aiPriorityUrls = multimodalAi?.rankedUrls.orEmpty()
+                    val aiMediaBoostTerms = multimodalAi?.mediaBoostTerms.orEmpty()
 
-                    if (crawledSnapshots.isNotEmpty() || aiPriorityUrls.isNotEmpty()) {
+                    if (crawledSnapshots.isNotEmpty() || aiPriorityUrls.isNotEmpty() || aiMediaBoostTerms.isNotEmpty()) {
                         val baseToRank = if (crawledSnapshots.isNotEmpty()) upgradedResponse else rankedFastLive
+                        val mergedSemanticTerms = (
+                            aiMediaBoostTerms +
+                                multimodalAi?.relatedQueries.orEmpty() +
+                                baseToRank.accuracyConsensus?.expandedSemanticTerms.orEmpty()
+                            ).distinct().take(12)
+                        val aiOverviewSummary = multimodalAi?.intentSummary?.trim()?.takeIf { it.length >= 45 }
+                        val existingOverview = baseToRank.knowledgeOverview
+                        val upgradedOverview = when {
+                            existingOverview != null && existingOverview.encyclopedicSummary.length >= 60 -> existingOverview
+                            aiOverviewSummary != null -> {
+                                val topUrl = baseToRank.websites.firstOrNull()?.url.orEmpty()
+                                val topThumb = existingOverview?.heroThumbnailUrl
+                                    ?: baseToRank.websites.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+                                existingOverview?.copy(
+                                    encyclopedicSummary = aiOverviewSummary,
+                                    primaryDefinition = existingOverview.primaryDefinition.ifBlank { aiOverviewSummary.substringBefore(". ").plus(".") }
+                                ) ?: KnowledgeOverview(
+                                    term = baseToRank.correctedOrNormalizedQuery.ifBlank { raw }.replaceFirstChar { it.uppercase() },
+                                    phonetic = null,
+                                    partOfSpeech = "Live Verified Summary",
+                                    primaryDefinition = aiOverviewSummary.substringBefore(". ").plus("."),
+                                    encyclopedicSummary = aiOverviewSummary,
+                                    primarySourceUrl = topUrl,
+                                    heroThumbnailUrl = topThumb,
+                                    keyFacts = baseToRank.websites.take(4).map {
+                                        "${it.domain}: ${it.title.substringBefore(" — ").substringBefore(" - ").take(65)}"
+                                    },
+                                    relatedQueries = multimodalAi.relatedQueries.take(5)
+                                )
+                            }
+                            else -> existingOverview
+                        }
+                        val withAiSignals = baseToRank.copy(
+                            knowledgeOverview = upgradedOverview,
+                            accuracyConsensus = baseToRank.accuracyConsensus?.copy(
+                                expandedSemanticTerms = mergedSemanticTerms
+                            )
+                        )
                         val finalRanked = withContext(Dispatchers.Default) {
-                            applyMultiWeightedViewModelRanking(baseToRank, aiPriorityUrlOrder = aiPriorityUrls)
+                            applyMultiWeightedViewModelRanking(
+                                response = withAiSignals,
+                                aiPriorityUrlOrder = aiPriorityUrls,
+                                extraSemanticBoostTerms = aiMediaBoostTerms
+                            )
                         }
                         _uiState.value = SearchUiState.Results(finalRanked)
 
@@ -2218,9 +2342,9 @@ class SearchViewModel(
                             if (crawledSnapshots.isNotEmpty()) {
                                 append("Upgraded with ${crawledSnapshots.size} live-crawled pages")
                             }
-                            if (aiPriorityUrls.isNotEmpty()) {
+                            if (aiPriorityUrls.isNotEmpty() || aiMediaBoostTerms.isNotEmpty()) {
                                 if (isNotEmpty()) append(" • ")
-                                append("AI semantic intent reranked (${nlpAnalysis.vertical.badgeLabel})")
+                                append("AI multimodal reranked Web, Images & Videos (${nlpAnalysis.vertical.badgeLabel})")
                             }
                         }
                         _controls.update {

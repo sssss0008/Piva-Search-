@@ -1139,7 +1139,11 @@ private fun SplitSerpAndCleanReaderTab(
                                     }
                                 },
                                 update = { view -> (view as? WebView)?.let { SafeWebViewSupport.loadUrlIfChanged(it, doc.canonicalUrl) } },
-                                onRelease = { view -> (view as? WebView)?.let { SafeWebViewSupport.destroySafely(it) } }
+                                onRelease = { view ->
+                                    (view as? WebView)?.let {
+                                        SafeWebViewSupport.destroySafely(it, rendererAlreadyGone = SafeWebViewSupport.isWebViewRendererUnsafe() || renderCrashed)
+                                    }
+                                }
                             )
                         }
                     }

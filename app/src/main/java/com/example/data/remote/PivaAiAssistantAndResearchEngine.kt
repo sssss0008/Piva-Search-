@@ -7,6 +7,7 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
@@ -192,6 +193,13 @@ data class LiveWeatherForecast(
     val humidityEstimatePercent: Int
 )
 
+data class GeminiMultimodalRerankResult(
+    val rankedUrls: List<String> = emptyList(),
+    val mediaBoostTerms: List<String> = emptyList(),
+    val relatedQueries: List<String> = emptyList(),
+    val intentSummary: String = ""
+)
+
 object PivaAiAssistantAndResearchEngine {
 
     private const val TAG = "PivaAiEngine"
@@ -222,6 +230,45 @@ object PivaAiAssistantAndResearchEngine {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = FALLBACK_MODEL_NAME,
             generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            }
+        )
+    }
+
+    private val multimodalRerankSchema: Schema by lazy {
+        Schema.obj(
+            mapOf(
+                "ranked_indices" to Schema.array(Schema.integer()),
+                "media_boost_terms" to Schema.array(Schema.string()),
+                "related_queries" to Schema.array(Schema.string()),
+                "intent_summary" to Schema.string()
+            )
+        )
+    }
+
+    private val primaryMultimodalRerankModel by lazy {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = PRIMARY_MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = multimodalRerankSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            }
+        )
+    }
+
+    private val fallbackMultimodalRerankModel by lazy {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = FALLBACK_MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = multimodalRerankSchema
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
@@ -1150,6 +1197,7 @@ object PivaAiAssistantAndResearchEngine {
     }
 
     private val aiRerankCache = ConcurrentHashMap<String, List<String>>()
+    private val aiMultimodalRerankCache = ConcurrentHashMap<String, GeminiMultimodalRerankResult>()
 
     /**
      * Parses a Gemini JSON array of 0-based candidate indices (e.g. "[2, 0, 4, 1]") safely,
@@ -1170,62 +1218,207 @@ object PivaAiAssistantAndResearchEngine {
     }
 
     /**
-     * Fast, non-blocking Gemini AI semantic reranker powered by Firebase AI Logic (gemini-3.5-flash-lite).
-     * Runs strictly in Stage 3 background after instant results are already displayed so search latency is never impacted.
-     * Prioritizes authoritative category-matched sites (Medical for Health, Investopedia/Finance for Finance,
-     * Photography sites for Photography, etc.) and demotes off-topic Q&A/developer sites on non-coding queries.
+     * Pure parser for structured Gemini multimodal rerank JSON output.
+     * Uses Android JSONObject when available and falls back to pure-Kotlin extraction for
+     * partial streams or plain JVM unit-test environments where org.json is stubbed.
+     */
+    fun parseGeminiMultimodalRerankJson(
+        rawJson: String,
+        candidates: List<com.example.data.WebsiteSearchResult>
+    ): GeminiMultimodalRerankResult? {
+        if (rawJson.isBlank() || candidates.isEmpty()) return null
+        val trimmed = rawJson.trim()
+        val startIdx = trimmed.indexOf('{')
+        val endIdx = trimmed.lastIndexOf('}')
+        val jsonStr = if (startIdx >= 0 && endIdx > startIdx) trimmed.substring(startIdx, endIdx + 1) else trimmed
+
+        var rankedUrls: List<String> = emptyList()
+        var mediaBoostTerms: List<String> = emptyList()
+        var relatedQueries: List<String> = emptyList()
+        var intentSummary = ""
+
+        runCatching {
+            val obj = JSONObject(jsonStr)
+            val indicesArr = obj.optJSONArray("ranked_indices")
+            if (indicesArr != null) {
+                val seen = HashSet<Int>()
+                val urls = ArrayList<String>()
+                for (i in 0 until indicesArr.length()) {
+                    val idx = indicesArr.optInt(i, -1)
+                    if (idx in candidates.indices && seen.add(idx)) {
+                        urls.add(candidates[idx].url)
+                    }
+                }
+                rankedUrls = urls
+            }
+            val boostArr = obj.optJSONArray("media_boost_terms")
+            if (boostArr != null) {
+                mediaBoostTerms = buildList {
+                    for (i in 0 until boostArr.length()) {
+                        val term = boostArr.optString(i).trim()
+                        if (term.length in 2..40) add(term)
+                    }
+                }.distinct().take(12)
+            }
+            val relatedArr = obj.optJSONArray("related_queries")
+            if (relatedArr != null) {
+                relatedQueries = buildList {
+                    for (i in 0 until relatedArr.length()) {
+                        val q = relatedArr.optString(i).trim()
+                        if (q.length in 3..80) add(q)
+                    }
+                }.distinct().take(6)
+            }
+            intentSummary = obj.optString("intent_summary").orEmpty().trim().take(160)
+        }
+
+        // Pure-Kotlin fallback (handles stubbed org.json in local JVM tests & truncated JSON streams)
+        if (rankedUrls.isEmpty()) {
+            val rawIndices = Regex(""""ranked_indices"\s*:\s*(\[[\s\d,]*\])""")
+                .find(jsonStr)?.groupValues?.getOrNull(1).orEmpty()
+            val parsedIdx = parseAiRerankJsonIndices(rawIndices, candidates.size)
+            if (parsedIdx.isNotEmpty()) {
+                rankedUrls = parsedIdx.map { candidates[it].url }
+            }
+        }
+        fun extractStringArrayField(fieldName: String, minLen: Int, maxLen: Int, limit: Int): List<String> {
+            val arrBody = Regex(""""$fieldName"\s*:\s*\[([\s\S]*?)]""")
+                .find(jsonStr)?.groupValues?.getOrNull(1) ?: return emptyList()
+            return Regex(""""((?:[^"\\]|\\.)*)"""")
+                .findAll(arrBody)
+                .map { m -> m.groupValues[1].replace("\\\"", "\"").replace("\\n", " ").trim() }
+                .filter { it.length in minLen..maxLen }
+                .distinct()
+                .take(limit)
+                .toList()
+        }
+        if (mediaBoostTerms.isEmpty()) {
+            mediaBoostTerms = extractStringArrayField("media_boost_terms", 2, 40, 12)
+        }
+        if (relatedQueries.isEmpty()) {
+            relatedQueries = extractStringArrayField("related_queries", 3, 80, 6)
+        }
+        if (intentSummary.isBlank()) {
+            intentSummary = Regex(""""intent_summary"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+                .find(jsonStr)?.groupValues?.getOrNull(1)
+                ?.replace("\\\"", "\"")
+                ?.replace("\\n", " ")
+                ?.trim()
+                ?.take(160)
+                .orEmpty()
+        }
+
+        return if (rankedUrls.isEmpty() && mediaBoostTerms.isEmpty()) {
+            null
+        } else {
+            GeminiMultimodalRerankResult(
+                rankedUrls = rankedUrls,
+                mediaBoostTerms = mediaBoostTerms,
+                relatedQueries = relatedQueries,
+                intentSummary = intentSummary
+            )
+        }
+    }
+
+    /**
+     * Structured-JSON Gemini AI Multimodal Search Ranker powered by Firebase AI Logic
+     * (`gemini-4-hydrogen` with automatic failover to `gemini-3.5-flash-lite` via streaming).
+     * Jointly reranks up to 24 Web/Post results (preferring authoritative articles/posts over bare
+     * homepages) AND emits semantic `media_boost_terms` to improve Image & Video ranking in Stage 3.
+     */
+    suspend fun analyzeAndRerankMultimodalSearchWithGemini(
+        rawQuery: String,
+        verticalBadge: String,
+        candidates: List<com.example.data.WebsiteSearchResult>
+    ): GeminiMultimodalRerankResult? = withContext(Dispatchers.IO) {
+        val cleanQuery = rawQuery.trim()
+        if (cleanQuery.length < 2 || candidates.size < 3) return@withContext null
+
+        val topSlice = candidates.take(24)
+        val cacheKey = "${cleanQuery.lowercase()}|${verticalBadge.lowercase()}|${topSlice.size}|${topSlice.take(10).joinToString(",") { it.domain.lowercase() }}"
+        aiMultimodalRerankCache[cacheKey]?.let { return@withContext it }
+
+        val candidateLines = topSlice.mapIndexed { idx, site ->
+            val pathPart = site.url.substringAfter("://").substringAfter("/", "").take(48)
+            "$idx | ${site.domain}/$pathPart | ${site.title.take(78)} | ${site.snippet.take(100)}"
+        }.joinToString("\n")
+
+        val prompt = """
+            You are Piva Search's multimodal semantic search ranker.
+            User query: "$cleanQuery"
+            Detected topic: $verticalBadge
+
+            Tasks:
+            1. `ranked_indices`: Reorder the numbered candidates (0 to ${topSlice.lastIndex}) from MOST authoritative, specific, and relevant to LEAST relevant.
+               - Prefer high-domain-authority encyclopedias (Wikipedia, Britannica), official portals, and specific deep articles/posts matching the query over generic homepages or off-topic sites.
+               - Match topic authorities (medical authorities for health, financial authorities for finance, academic/official docs for science & tech, travel/official portals for countries & places).
+               - Demote off-topic developer/Q&A sites unless the query is explicitly about programming.
+            2. `media_boost_terms`: Provide 6-10 concise visual/semantic keywords (entities, landmarks, scenes, formats) that best describe authentic high-quality IMAGES and VIDEOS for "$cleanQuery".
+            3. `related_queries`: Provide 3-5 useful follow-up search queries.
+            4. `intent_summary`: 1 short sentence describing the user's core intent.
+
+            Candidates:
+            $candidateLines
+        """.trimIndent()
+
+        suspend fun streamStructured(model: GenerativeModel): GeminiMultimodalRerankResult? {
+            val sb = StringBuilder()
+            model.generateContentStream(content { text(prompt) }).collect { chunk ->
+                chunk.text?.let { sb.append(it) }
+            }
+            return parseGeminiMultimodalRerankJson(sb.toString(), topSlice)
+        }
+
+        val result: GeminiMultimodalRerankResult? = try {
+            withTimeout(5_500L) {
+                streamStructured(primaryMultimodalRerankModel)
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Multimodal rerank primary timed out; failing over to $FALLBACK_MODEL_NAME")
+            withTimeoutOrNull(4_500L) {
+                runCatching { streamStructured(fallbackMultimodalRerankModel) }.getOrNull()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isTransientAiFailure(e)) {
+                Log.w(TAG, "Multimodal rerank transient error; failing over to $FALLBACK_MODEL_NAME", e)
+                withTimeoutOrNull(4_500L) {
+                    runCatching { streamStructured(fallbackMultimodalRerankModel) }.getOrNull()
+                }
+            } else {
+                Log.w(TAG, "Multimodal rerank failed: ${e.message}")
+                null
+            }
+        }
+
+        if (result != null) {
+            if (aiMultimodalRerankCache.size >= 48) {
+                aiMultimodalRerankCache.clear()
+            }
+            aiMultimodalRerankCache[cacheKey] = result
+            if (result.rankedUrls.isNotEmpty()) {
+                aiRerankCache[cacheKey] = result.rankedUrls
+            }
+        }
+        result
+    }
+
+    /**
+     * Fast, non-blocking Gemini AI semantic reranker powered by Firebase AI Logic.
+     * Delegates to [analyzeAndRerankMultimodalSearchWithGemini] for structured ranking with failover.
      */
     suspend fun rerankTopCandidatesWithGeminiAi(
         rawQuery: String,
         verticalBadge: String,
         candidates: List<com.example.data.WebsiteSearchResult>
     ): List<String>? = withContext(Dispatchers.IO) {
-        val cleanQuery = rawQuery.trim()
-        if (cleanQuery.length < 2 || candidates.size < 3) return@withContext null
-
-        val topSlice = candidates.take(12)
-        val cacheKey = "${cleanQuery.lowercase()}|${verticalBadge.lowercase()}|${topSlice.joinToString(",") { it.domain.lowercase() }}"
-        aiRerankCache[cacheKey]?.let { return@withContext it }
-
-        val candidateLines = topSlice.mapIndexed { idx, site ->
-            "$idx | ${site.domain} | ${site.title.take(72)} | ${site.snippet.take(90)}"
-        }.joinToString("\n")
-
-        val prompt = """
-            You are Piva Search's semantic search ranking engine.
-            User query: "$cleanQuery"
-            Detected category: $verticalBadge
-            Task: Reorder the numbered search results below from MOST authoritative and relevant to LEAST relevant for the user's true intent.
-            Strict rules:
-            - For Health/Medical queries (diseases, symptoms, treatments), put trusted medical authorities first (Mayo Clinic, NIH MedlinePlus, PubMed, CDC, WHO, Cleveland Clinic, WebMD, Healthline) and push coding/Q&A sites (Stack Overflow, GitHub) to the bottom.
-            - For Finance/Investing queries (assets, debt, stocks, investing, taxes, loans), put authoritative finance sites first (Investopedia, Bloomberg, Reuters, Yahoo Finance, Morningstar, SEC, NerdWallet) and push coding sites to the bottom.
-            - For every other category (Photography, Food, Travel, Science, Law, Design, Gaming, Education, News, Shopping), put category-specific authoritative sites first and demote off-topic developer/Q&A sites unless the user is explicitly asking about programming.
-            - Return ONLY a JSON array of the integer indices (0 to ${topSlice.lastIndex}), e.g. [2,0,4,1,3]. No explanation.
-
-            Candidates:
-            $candidateLines
-        """.trimIndent()
-
-        val orderedUrls = withTimeoutOrNull(1800L) {
-            runCatching {
-                val response = fallbackModel.generateContent(prompt)
-                val rawText = response.text.orEmpty()
-                val indices = parseAiRerankJsonIndices(rawText, topSlice.size)
-                if (indices.size >= 2) {
-                    indices.map { topSlice[it].url }
-                } else {
-                    null
-                }
-            }.getOrNull()
-        }
-
-        if (!orderedUrls.isNullOrEmpty()) {
-            if (aiRerankCache.size >= 48) {
-                aiRerankCache.clear()
-            }
-            aiRerankCache[cacheKey] = orderedUrls
-        }
-        orderedUrls
+        analyzeAndRerankMultimodalSearchWithGemini(
+            rawQuery = rawQuery,
+            verticalBadge = verticalBadge,
+            candidates = candidates
+        )?.rankedUrls?.takeIf { it.isNotEmpty() }
     }
 
     fun extractCodeBlocksFromMarkdown(markdown: String): List<ExtractedCodeBlock> {

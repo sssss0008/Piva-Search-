@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -4469,6 +4470,7 @@ private fun WebsitesResultsList(
         // 2A. Top Instant Answer / Synthesized Summary Card (respects Search Customization toggle)
         if (ecoState.settings.instantAnswersEnabled) {
             item(key = "piva_synthesized_top_summary_card") {
+                val activeQueryForSummary = response.correctedOrNormalizedQuery.ifBlank { response.query }
                 PivaSynthesizedSummaryTopCard(
                     summary = synthesizedTopSummary,
                     totalRankedCount = displayedWebsites.size + extraCloudRankedDocs.size,
@@ -4485,9 +4487,10 @@ private fun WebsitesResultsList(
                     aiVerificationReport = controls.aiVerificationReport,
                     isGeneratingAiSummary = controls.isGeneratingAiSearchSummary,
                     onRequestAiEnhancedSummary = {
-                        onGenerateAiEnhancedSummary(response.correctedOrNormalizedQuery.ifBlank { response.query })
+                        onGenerateAiEnhancedSummary(activeQueryForSummary)
                     },
-                    websitesForFollowUp = displayedWebsites
+                    websitesForFollowUp = displayedWebsites,
+                    summaryImages = response.images.take(6)
                 )
             }
         }
@@ -4997,6 +5000,171 @@ private fun WebsitesResultsList(
                                 }
                                 if (rowItems.size == 1) {
                                     Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 9. Latest News & Related Articles (Shown at Bottom of Search Results)
+        val fromNewsBottom = response.newsItems
+            .filter { it.title.length >= 10 && it.url.startsWith("http") }
+            .distinctBy { it.url.lowercase() }
+            .take(6)
+        val bottomNewsArticles = if (fromNewsBottom.size >= 3) {
+            fromNewsBottom
+        } else {
+            val seenUrls = fromNewsBottom.map { it.url.lowercase() }.toMutableSet()
+            val supplementalPosts = displayedWebsites
+                .filter { site ->
+                    val lowerUrl = site.url.lowercase()
+                    val pubHint = site.publishedHint.orEmpty()
+                    val isRecentOrPost = pubHint.contains("Today", ignoreCase = true) ||
+                        pubHint.contains("2026", ignoreCase = true) ||
+                        site.sourceNode.contains("Post", ignoreCase = true) ||
+                        site.sourceNode.contains("News", ignoreCase = true) ||
+                        site.tags.any { it.contains("Post", ignoreCase = true) || it.contains("News", ignoreCase = true) }
+                    isRecentOrPost && seenUrls.add(lowerUrl)
+                }
+                .take(6 - fromNewsBottom.size)
+                .map { site ->
+                    NewsSearchResult(
+                        id = "bottom_article_${site.id}",
+                        title = site.title,
+                        url = site.url,
+                        domain = site.domain,
+                        summary = site.snippet,
+                        authorOrOutlet = site.domain,
+                        publishedDate = site.publishedHint.orEmpty().ifBlank { "Latest Post" },
+                        engagementLabel = "Latest Article",
+                        sourceNode = site.sourceNode,
+                        score = site.score.totalScore,
+                        imageUrl = site.thumbnailUrl
+                    )
+                }
+            (fromNewsBottom + supplementalPosts).take(6)
+        }
+        if (bottomNewsArticles.isNotEmpty()) {
+            item(key = "bottom_latest_news_and_articles_section") {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bottom_latest_news_articles_section")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Newspaper,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Latest News & Related Articles",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = { onQuickJumpSection(SearchSection.NEWS) },
+                                modifier = Modifier.testTag("bottom_latest_news_view_all_button")
+                            ) {
+                                Text("More News →")
+                            }
+                        }
+
+                        bottomNewsArticles.forEachIndexed { idx, article ->
+                            Surface(
+                                onClick = {
+                                    onOpenFullBrowser(article.title, article.url, article.domain)
+                                },
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .testTag("bottom_news_article_card_$idx")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = listOfNotNull(
+                                                article.authorOrOutlet.ifBlank { article.domain },
+                                                article.publishedDate.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = article.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (article.summary.isNotBlank()) {
+                                            Text(
+                                                text = article.summary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    val thumb = article.imageUrl?.takeIf { it.startsWith("http") }
+                                    if (thumb != null) {
+                                        PivaResilientImage(
+                                            primaryUrl = thumb,
+                                            contentDescription = article.title,
+                                            placeholderDomain = article.domain,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(72.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -6456,7 +6624,9 @@ private fun InteractiveOpenStreetMapAtlasCard(
                             (view as? WebView)?.let { SafeWebViewSupport.loadUrlIfChanged(it, embedOsmUrl) }
                         },
                         onRelease = { view ->
-                            (view as? WebView)?.let { SafeWebViewSupport.destroySafely(it) }
+                            (view as? WebView)?.let {
+                                SafeWebViewSupport.destroySafely(it, rendererAlreadyGone = SafeWebViewSupport.isWebViewRendererUnsafe())
+                            }
                         }
                     )
                 } else {

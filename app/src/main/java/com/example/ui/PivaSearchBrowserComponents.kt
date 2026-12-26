@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -521,6 +523,9 @@ fun PivaSynthesizedSummaryTopCard(
     isGeneratingAiSummary: Boolean = false,
     onRequestAiEnhancedSummary: (() -> Unit)? = null,
     websitesForFollowUp: List<com.example.data.WebsiteSearchResult> = emptyList(),
+    summaryImages: List<com.example.data.ImageSearchResult> = emptyList(),
+    latestNewsItems: List<com.example.data.NewsSearchResult> = emptyList(),
+    verifiedNewsrooms: List<com.example.data.MasterDirectorySite> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     var expanded by remember(summary.query) { mutableStateOf(false) }
@@ -534,6 +539,50 @@ fun PivaSynthesizedSummaryTopCard(
     }
     val followUpScope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
+    val summaryContext = LocalContext.current
+    val openLiveDestination = onOpenSourceInFullBrowser ?: onOpenSourceInReader
+
+    val galleryVisuals = remember(summaryImages, latestNewsItems, websitesForFollowUp) {
+        val seen = LinkedHashSet<String>()
+        buildList {
+            summaryImages.forEach { img ->
+                val thumb = img.thumbnailUrl.ifBlank { img.imageUrl }
+                if (thumb.startsWith("http") && seen.add(thumb.lowercase())) {
+                    add(
+                        Triple(
+                            thumb,
+                            img.title.ifBlank { img.domain },
+                            Triple(img.title.ifBlank { img.domain }, img.sourcePageUrl.ifBlank { img.imageUrl }, img.domain)
+                        )
+                    )
+                }
+            }
+            latestNewsItems.forEach { news ->
+                val thumb = news.imageUrl.orEmpty()
+                if (thumb.startsWith("http") && seen.add(thumb.lowercase())) {
+                    add(
+                        Triple(
+                            thumb,
+                            news.authorOrOutlet.ifBlank { news.domain },
+                            Triple(news.title, news.url, news.domain)
+                        )
+                    )
+                }
+            }
+            websitesForFollowUp.forEach { site ->
+                val thumb = site.thumbnailUrl.orEmpty()
+                if (thumb.startsWith("http") && seen.add(thumb.lowercase())) {
+                    add(
+                        Triple(
+                            thumb,
+                            site.domain,
+                            Triple(site.title, site.url, site.domain)
+                        )
+                    )
+                }
+            }
+        }.take(6)
+    }
 
     Card(
         colors = CardDefaults.cardColors(
@@ -709,12 +758,74 @@ fun PivaSynthesizedSummaryTopCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Main Synthesized Overview Paragraph
+            // Live Visual Gallery Strip (Images from Live Media, Newsrooms & Crawled Pages)
+            if (galleryVisuals.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("summary_visual_gallery_strip"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    galleryVisuals.forEachIndexed { idx, (thumbUrl, label, target) ->
+                        Surface(
+                            onClick = { openLiveDestination(target.first, target.second, target.third) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .width(116.dp)
+                                .height(76.dp)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .testTag("summary_visual_thumb_$idx")
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(summaryContext)
+                                        .data(thumbUrl)
+                                        .crossfade(true)
+                                        .setHeader("User-Agent", PivaSearchBotEngine.USER_AGENT)
+                                        .build(),
+                                    contentDescription = target.first,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                                            )
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Synthesized Overview Paragraph (richer default depth for immediate readability)
             Text(
                 text = summary.overviewParagraph,
                 style = MaterialTheme.typography.bodyMedium,
+                lineHeight = 20.sp,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (expanded) 20 else 4,
+                maxLines = if (expanded) 26 else 7,
                 overflow = TextOverflow.Ellipsis
             )
 

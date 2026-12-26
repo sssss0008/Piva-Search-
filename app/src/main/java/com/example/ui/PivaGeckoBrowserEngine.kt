@@ -10,6 +10,7 @@ import android.os.Message
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -20,25 +21,36 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,10 +59,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.PivaBrowserEcosystemStore
@@ -460,13 +475,15 @@ fun PivaGeckoWebPane(
     var consecutiveRendererCrashes by remember { mutableIntStateOf(0) }
     var awaitingManualReload by remember { mutableStateOf(false) }
 
-    val defaultMobileUa = remember(context) {
-        runCatching {
-            val raw = WebSettings.getDefaultUserAgent(context)
-            raw.replace("; wv)", ")")
-        }.getOrDefault(
-            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-        )
+    val rendererCrashTick by SafeWebViewSupport.rendererCrashCountFlow.collectAsState()
+    val rendererStateVersion by SafeWebViewSupport.rendererStateVersionFlow.collectAsState()
+    val rendererUnsafe = remember(rendererCrashTick, rendererStateVersion) {
+        SafeWebViewSupport.isWebViewRendererUnsafe()
+    }
+
+    // Use a clean standard mobile Chrome UA without prematurely spinning up Chromium native internals
+    val defaultMobileUa = remember {
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 
     val controller = remember(defaultMobileUa) {
@@ -499,7 +516,7 @@ fun PivaGeckoWebPane(
             lastLoadedTargetUrl = sanitized
             currentKnownUrl = sanitized
             currentUrlAtomic.set(sanitized)
-            if (webViewRef != null) {
+            if (webViewRef != null || nativeActionsRef != null) {
                 controller.loadUrl(sanitized)
             }
         }
@@ -518,14 +535,20 @@ fun PivaGeckoWebPane(
         }
     }
 
-    DisposableEffect(Unit) {
-        SafeWebViewSupport.onLiveBrowserOpened(context)
+    val liveBrowserSlotAcquired = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+
+    DisposableEffect(rendererUnsafe) {
+        if (!rendererUnsafe && liveBrowserSlotAcquired.compareAndSet(false, true)) {
+            SafeWebViewSupport.onLiveBrowserOpened(context)
+        }
         onDispose {
             pendingRecoveryRunnable.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
-            SafeWebViewSupport.onLiveBrowserClosed()
+            if (liveBrowserSlotAcquired.compareAndSet(true, false)) {
+                SafeWebViewSupport.onLiveBrowserClosed()
+            }
             onControllerReady?.invoke(null)
             webViewRef?.let { wv ->
-                if (usePrivateMode) {
+                if (usePrivateMode && !SafeWebViewSupport.isWebViewRendererUnsafe()) {
                     runCatching { wv.clearCache(true) }
                     runCatching { wv.clearHistory() }
                 }
@@ -533,43 +556,34 @@ fun PivaGeckoWebPane(
         }
     }
 
-    // If Android LMK kills the renderer repeatedly on the same heavy page, pause cleanly instead of
-    // crash-looping every few seconds — and keep the user in control of the real live website.
-    if (awaitingManualReload) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
+    // Whenever Chromium's sandboxed renderer crashes (aw_browser_terminator code -1), latch immediately
+    // into our crash-free native page renderer so the user keeps browsing smoothly with zero crash loops.
+    if (rendererUnsafe || awaitingManualReload) {
+        Column(modifier = modifier.fillMaxSize()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Page paused to free memory",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
+                        text = "Crash-safe live page engine active",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        text = currentKnownUrl.ifBlank { url },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Button(
+                    TextButton(
                         onClick = {
                             PivaSafeImageLoader.clearMemoryCache(context)
                             consecutiveRendererCrashes = 0
                             awaitingManualReload = false
+                            SafeWebViewSupport.resetRendererCrashLatch()
                             recoveryGeneration += 1
                         },
                         modifier = Modifier.testTag("reload_live_page_button")
@@ -577,80 +591,140 @@ fun PivaGeckoWebPane(
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Reload Live Page")
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Retry Browser", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
+            CrashFreeNativeWebPane(
+                url = currentKnownUrl.ifBlank { url },
+                forceDark = isDarkTheme,
+                reloadSignal = reloadSignal + recoveryGeneration,
+                onUrlChanged = { nextUrl ->
+                    currentKnownUrl = nextUrl
+                    currentUrlAtomic.set(nextUrl)
+                    onUrlChanged?.invoke(nextUrl)
+                },
+                onTitleChanged = onTitleChanged,
+                onProgressChanged = onProgressChanged,
+                onHistoryStateChanged = onHistoryStateChanged,
+                onSecurityChanged = onSecurityChanged,
+                onFindMatchesChanged = { count -> controller.notifyNativeFindMatches(count) },
+                onNativeActionsReady = { actions -> nativeActionsRef = actions },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
         }
         return
     }
 
-    key(recoveryGeneration) {
-        AndroidView(
-            modifier = modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        // waivedWhenNotVisible = false prevents Android LMK from killing the renderer with code -1
-                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+    val surfaceBgColor = MaterialTheme.colorScheme.surface
+    val surfaceBgArgb = surfaceBgColor.toArgb()
+    var hasPaintedFirstFrame by remember(recoveryGeneration) { mutableStateOf(false) }
+
+    // Safety timeout so even slow-hydrating pages always reveal cleanly without lingering overlay
+    LaunchedEffect(currentKnownUrl, recoveryGeneration) {
+        if (!hasPaintedFirstFrame) {
+            kotlinx.coroutines.delay(1_150L)
+            hasPaintedFirstFrame = true
+        }
+    }
+
+    val loadingHostLabel = remember(currentKnownUrl, url) {
+        val rawTarget = currentKnownUrl.ifBlank { url }
+        runCatching { java.net.URI(rawTarget).host.orEmpty().removePrefix("www.") }
+            .getOrDefault("")
+            .ifBlank { rawTarget.removePrefix("https://").removePrefix("http://").substringBefore("/") }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(surfaceBgColor)
+    ) {
+        key(recoveryGeneration) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    // Pause background 24/7 crawler & trim caches SYNCHRONOUSLY before WebView forks a renderer
+                    if (liveBrowserSlotAcquired.compareAndSet(false, true)) {
+                        SafeWebViewSupport.onLiveBrowserOpened(ctx)
+                    } else {
+                        PivaSafeImageLoader.clearMemoryCache(ctx)
+                        runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory() }
                     }
                     runCatching {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(!usePrivateMode)
-                        cm.setAcceptThirdPartyCookies(this, false)
-                    }
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            // Never let Chromium paint an uninitialized opaque black (#000000) surface
+                            setBackgroundColor(surfaceBgArgb)
+                            val isEmulatorEnv = SafeWebViewSupport.shouldUseSoftwareLayer()
+                            // Keep default tiled compositing — never force LAYER_TYPE_SOFTWARE, which allocates
+                            // uncompressed full-viewport CPU bitmaps and triggers Chromium renderer OOM crashes (code -1).
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                // waivedWhenNotVisible = false prevents Android LMK from killing the renderer with code -1
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                            }
+                            runCatching {
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(!usePrivateMode)
+                                cm.setAcceptThirdPartyCookies(this, false)
+                            }
 
-                    val ecoSettings = PivaBrowserEcosystemStore.state.value.settings
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = !usePrivateMode
-                        databaseEnabled = false
-                        setGeolocationEnabled(false)
-                        cacheMode = if (usePrivateMode || consecutiveRendererCrashes > 0) {
-                            WebSettings.LOAD_NO_CACHE
-                        } else {
-                            WebSettings.LOAD_DEFAULT
-                        }
-                        loadsImagesAutomatically = !ecoSettings.imageDataSaverEnabled
-                        blockNetworkImage = ecoSettings.imageDataSaverEnabled
-                        useWideViewPort = true
-                        loadWithOverviewMode = true
-                        allowFileAccess = false
-                        allowContentAccess = false
-                        javaScriptCanOpenWindowsAutomatically = false
-                        setSupportMultipleWindows(false)
-                        mediaPlaybackRequiresUserGesture = true
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            offscreenPreRaster = false
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            safeBrowsingEnabled = false
-                        }
-                        setSupportZoom(true)
-                        builtInZoomControls = true
-                        displayZoomControls = false
-                        userAgentString = defaultMobileUa
-                    }
+                            val ecoSettings = PivaBrowserEcosystemStore.state.value.settings
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = !usePrivateMode
+                                databaseEnabled = false
+                                setGeolocationEnabled(false)
+                                cacheMode = if (usePrivateMode || isEmulatorEnv || consecutiveRendererCrashes > 0) {
+                                    WebSettings.LOAD_NO_CACHE
+                                } else {
+                                    WebSettings.LOAD_DEFAULT
+                                }
+                                loadsImagesAutomatically = !ecoSettings.imageDataSaverEnabled
+                                blockNetworkImage = ecoSettings.imageDataSaverEnabled
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                javaScriptCanOpenWindowsAutomatically = false
+                                setSupportMultipleWindows(false)
+                                mediaPlaybackRequiresUserGesture = true
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    offscreenPreRaster = false
+                                }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    safeBrowsingEnabled = false
+                                }
+                                setSupportZoom(true)
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                                userAgentString = defaultMobileUa
+                            }
 
-                    controller.attachFindListener(this)
+                        controller.attachFindListener(this)
 
-                    // Prevent download intents from escaping to Chrome or external apps
-                    setDownloadListener { _, _, _, _, _ ->
-                        // Keep strictly contained inside Piva Search
-                    }
-
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            onProgressChanged?.invoke(newProgress.coerceIn(0, 100))
+                        // Prevent download intents from escaping to Chrome or external apps
+                        setDownloadListener { _, _, _, _, _ ->
+                            // Keep strictly contained inside Piva Search
                         }
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                val pct = newProgress.coerceIn(0, 100)
+                                if (pct >= 30 && !hasPaintedFirstFrame) {
+                                    hasPaintedFirstFrame = true
+                                }
+                                onProgressChanged?.invoke(pct)
+                            }
 
                         override fun onReceivedTitle(view: WebView?, title: String?) {
                             val cleanTitle = title?.trim().orEmpty()
@@ -712,6 +786,10 @@ fun PivaGeckoWebPane(
                             }
                             val reqUrl = request?.url?.toString()
                                 ?: return super.shouldInterceptRequest(view, request)
+                            val lowerReq = reqUrl.lowercase()
+                            if (lowerReq.endsWith(".js.map") || lowerReq.endsWith(".css.map")) {
+                                return PivaPageGraphAndBrowserCoreEngine.createBlockedWebResourceResponse(reqUrl)
+                            }
                             // Thread-safe read from AtomicReference (never touch Compose state on Chromium IO thread)
                             val siteKey = currentUrlAtomic.get().orEmpty().ifBlank { reqUrl }
                             if (!PivaPersonalizedRankingEngine.isShieldEnabledForUrl(siteKey)) {
@@ -827,8 +905,14 @@ fun PivaGeckoWebPane(
                             onProgressChanged?.invoke(15)
                         }
 
+                        override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
+                            super.onPageCommitVisible(view, pageUrl)
+                            hasPaintedFirstFrame = true
+                        }
+
                         override fun onPageFinished(view: WebView?, pageUrl: String?) {
                             super.onPageFinished(view, pageUrl)
+                            hasPaintedFirstFrame = true
                             val clean = pageUrl?.trim().orEmpty().ifBlank { currentKnownUrl }
                             if (clean.startsWith("http", ignoreCase = true)) {
                                 currentKnownUrl = clean
@@ -839,12 +923,14 @@ fun PivaGeckoWebPane(
                             onHistoryStateChanged?.invoke(view?.canGoBack() == true, view?.canGoForward() == true)
                             onProgressChanged?.invoke(100)
 
+                            if (SafeWebViewSupport.isWebViewRendererUnsafe()) return
                             runCatching { view?.evaluateJavascript(PIVA_IN_APP_WINDOW_OPEN_GUARD_JS, null) }
                             val settingsSnapshot = PivaBrowserEcosystemStore.state.value.settings
                             val shieldOn = trackingFlag.get() && PivaPersonalizedRankingEngine.isShieldEnabledForUrl(clean)
                             val cookieRejectOn = PivaPersonalizedRankingEngine.isCookieAutoRejectForUrl(clean)
+                            val isEmulatorEnv = SafeWebViewSupport.shouldUseSoftwareLayer()
                             if (shieldOn) {
-                                if (!SafeWebViewSupport.shouldUseSoftwareLayer()) {
+                                if (!isEmulatorEnv) {
                                     runCatching {
                                         view?.evaluateJavascript(
                                             PivaPageGraphAndBrowserCoreEngine.buildFarblingAndGpcScript(clean),
@@ -854,11 +940,11 @@ fun PivaGeckoWebPane(
                                 }
                                 runCatching { view?.evaluateJavascript(PIVA_COSMETIC_AD_BLOCK_JS, null) }
                             }
-                            if (cookieRejectOn) {
+                            if (cookieRejectOn && !isEmulatorEnv) {
                                 runCatching { view?.evaluateJavascript(PIVA_COOKIE_AUTO_REJECT_JS, null) }
                                 PivaBrowserEcosystemStore.recordShieldEvent(cookieBannersDelta = 1L)
                             }
-                            if (settingsSnapshot.forceDarkModeWebEnabled) {
+                            if (settingsSnapshot.forceDarkModeWebEnabled && !isEmulatorEnv) {
                                 runCatching { view?.evaluateJavascript(PIVA_FORCE_DARK_JS, null) }
                             }
                         }
@@ -872,29 +958,17 @@ fun PivaGeckoWebPane(
                             } else {
                                 true
                             }
-                            Log.w("PivaBrowserPane", "Renderer process terminated (didCrash=$didCrash); reclaiming memory cleanly.")
+                            Log.w("PivaBrowserPane", "Renderer process terminated (didCrash=$didCrash); latching crash-free native engine.")
+                            // Immediately engage global safety latch so no secondary WebView crash loop occurs
+                            SafeWebViewSupport.recordRendererCrash()
                             PivaSafeImageLoader.clearMemoryCache(context)
-                            runCatching { com.example.data.PivaContinuousCrawlerEngine.trimMemoryForLowRam() }
+                            runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory() }
                             runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
                             val handleGone: () -> Unit = {
-                                view?.let { SafeWebViewSupport.destroySafely(it) }
+                                view?.let { SafeWebViewSupport.destroySafely(it, rendererAlreadyGone = true) }
                                 if (webViewRef === view) webViewRef = null
-                                val nextCrashCount = consecutiveRendererCrashes + 1
-                                consecutiveRendererCrashes = nextCrashCount
-                                if (nextCrashCount >= 2) {
-                                    // Stop automatic respawn loop; let user tap Reload Live Page once ready
-                                    awaitingManualReload = true
-                                } else {
-                                    // Calm 850ms backoff so OS reclaims renderer memory before 1 clean recovery
-                                    val recoverTask = Runnable {
-                                        pendingRecoveryRunnable.set(null)
-                                        recoveryGeneration += 1
-                                    }
-                                    pendingRecoveryRunnable.getAndSet(recoverTask)?.let {
-                                        mainHandler.removeCallbacks(it)
-                                    }
-                                    mainHandler.postDelayed(recoverTask, 850L)
-                                }
+                                consecutiveRendererCrashes += 1
+                                awaitingManualReload = true
                             }
                             if (Looper.myLooper() == Looper.getMainLooper()) {
                                 handleGone()
@@ -917,12 +991,110 @@ fun PivaGeckoWebPane(
                         currentUrlAtomic.set(sanitizedInitial)
                         controller.loadUrl(sanitizedInitial)
                     }
+                    }
+                }.getOrElse {
+                    SafeWebViewSupport.recordRendererCrash()
+                    View(ctx)
                 }
             },
             onRelease = { view ->
                 if (webViewRef === view) webViewRef = null
-                SafeWebViewSupport.destroySafely(view)
+                (view as? WebView)?.let {
+                    SafeWebViewSupport.destroySafely(it, rendererAlreadyGone = SafeWebViewSupport.isWebViewRendererUnsafe())
+                }
             }
         )
+        }
+
+        // Instant themed loading surface prevents any opaque black flash before Chromium paints frame 1
+        AnimatedVisibility(
+            visible = !hasPaintedFirstFrame,
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Surface(
+                color = surfaceBgColor,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("webview_instant_loading_surface")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(
+                                modifier = Modifier.size(40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Language,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (loadingHostLabel.isNotBlank()) "Opening $loadingHostLabel" else "Opening live page",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Zero-Trace Shield active • Loading live page…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    // Clean lightweight page skeleton lines
+                    val skeletonTint = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.85f)
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(skeletonTint)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(skeletonTint.copy(alpha = 0.45f))
+                    )
+                    repeat(4) { idx ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(if (idx == 3) 0.62f else 1f)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(skeletonTint.copy(alpha = 0.55f))
+                        )
+                    }
+                }
+            }
+        }
     }
 }

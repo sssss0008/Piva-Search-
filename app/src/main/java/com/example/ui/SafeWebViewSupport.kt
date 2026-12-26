@@ -107,7 +107,7 @@ object SafeWebViewSupport {
     fun onLiveBrowserOpened(context: Context?) {
         activeLiveWebViewCount.incrementAndGet()
         PivaSafeImageLoader.clearMemoryCache(context)
-        runCatching { com.example.data.PivaContinuousCrawlerEngine.trimMemoryForLowRam() }
+        runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory() }
         runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
     }
 
@@ -254,6 +254,13 @@ object SafeWebViewSupport {
         useWideViewport: Boolean = true
     ) {
         runCatching {
+            val isEmulatorEnv = shouldUseSoftwareLayer()
+            val darkPref = com.example.data.PivaBrowserEcosystemStore.state.value.settings.forceDarkModeWebEnabled
+            webView.setBackgroundColor(
+                if (darkPref) android.graphics.Color.parseColor("#111827") else android.graphics.Color.WHITE
+            )
+            // Keep default tiled compositing (never force LAYER_TYPE_SOFTWARE, which allocates huge
+            // uncompressed full-viewport CPU bitmaps and causes Chromium renderer OOM crashes code -1).
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 // waivedWhenNotVisible = false prevents Android LMK from killing the renderer with code -1
                 webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -269,7 +276,11 @@ object SafeWebViewSupport {
                 domStorageEnabled = true
                 databaseEnabled = false
                 setGeolocationEnabled(false)
-                cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+                cacheMode = if (isEmulatorEnv) {
+                    android.webkit.WebSettings.LOAD_NO_CACHE
+                } else {
+                    android.webkit.WebSettings.LOAD_DEFAULT
+                }
                 loadsImagesAutomatically = !ecoSettings.imageDataSaverEnabled
                 blockNetworkImage = ecoSettings.imageDataSaverEnabled
                 useWideViewPort = useWideViewport
@@ -405,7 +416,7 @@ object SafeWebViewSupport {
                         detail: RenderProcessGoneDetail?
                     ): Boolean {
                         recordRendererCrash()
-                        view?.let { destroySafely(it) }
+                        view?.let { destroySafely(it, rendererAlreadyGone = true) }
                         return true
                     }
                 }
@@ -467,6 +478,10 @@ object SafeWebViewSupport {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
+                val lowerReq = reqUrl.lowercase()
+                if (lowerReq.endsWith(".js.map") || lowerReq.endsWith(".css.map")) {
+                    return com.example.data.PivaPageGraphAndBrowserCoreEngine.createBlockedWebResourceResponse(reqUrl)
+                }
                 val siteKey = currentPageUrl.ifBlank { reqUrl }
                 if (!com.example.data.PivaPersonalizedRankingEngine.isShieldEnabledForUrl(siteKey)) {
                     return super.shouldInterceptRequest(view, request)
@@ -548,8 +563,9 @@ object SafeWebViewSupport {
                 val ecoSettings = com.example.data.PivaBrowserEcosystemStore.state.value.settings
                 val shieldOn = com.example.data.PivaPersonalizedRankingEngine.isShieldEnabledForUrl(activeUrl)
                 val cookieRejectOn = com.example.data.PivaPersonalizedRankingEngine.isCookieAutoRejectForUrl(activeUrl)
+                val isEmulatorEnv = shouldUseSoftwareLayer()
                 if (shieldOn) {
-                    if (!shouldUseSoftwareLayer()) {
+                    if (!isEmulatorEnv) {
                         runCatching {
                             view?.evaluateJavascript(
                                 com.example.data.PivaPageGraphAndBrowserCoreEngine.buildFarblingAndGpcScript(activeUrl),
@@ -559,11 +575,11 @@ object SafeWebViewSupport {
                     }
                     runCatching { view?.evaluateJavascript(ZERO_AD_COSMETIC_JS, null) }
                 }
-                if (cookieRejectOn) {
+                if (cookieRejectOn && !isEmulatorEnv) {
                     runCatching { view?.evaluateJavascript(COOKIE_POPUP_AUTO_REJECT_JS, null) }
                     com.example.data.PivaBrowserEcosystemStore.recordShieldEvent(cookieBannersDelta = 1L)
                 }
-                if (ecoSettings.forceDarkModeWebEnabled) {
+                if (ecoSettings.forceDarkModeWebEnabled && !isEmulatorEnv) {
                     runCatching { view?.evaluateJavascript(FORCE_DARK_MODE_JS, null) }
                 }
             }
@@ -580,7 +596,7 @@ object SafeWebViewSupport {
                 }
                 Log.w(TAG, "WebView renderer process terminated (didCrash=$didCrash). Latching crash-free native renderer.")
                 val cleanup = {
-                    view?.let { destroySafely(it) }
+                    view?.let { destroySafely(it, rendererAlreadyGone = true) }
                     onRendererProcessGone()
                 }
                 if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -616,17 +632,16 @@ object SafeWebViewSupport {
         java.util.Collections.newSetFromMap(java.util.WeakHashMap<WebView, Boolean>())
     )
 
-    fun destroySafely(webView: WebView) {
+    fun destroySafely(webView: WebView, rendererAlreadyGone: Boolean = false) {
         if (!destroyedWebViews.add(webView)) return
         runCatching {
             (webView.parent as? ViewGroup)?.removeView(webView)
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
+            if (!rendererAlreadyGone) {
+                webView.stopLoading()
+                webView.onPause()
+            }
             webView.webChromeClient = null
             webView.webViewClient = WebViewClient()
-            webView.onPause()
-            webView.clearCache(false)
-            webView.clearHistory()
             webView.removeAllViews()
             webView.destroy()
         }

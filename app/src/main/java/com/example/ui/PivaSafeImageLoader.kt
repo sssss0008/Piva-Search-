@@ -109,13 +109,13 @@ object PivaSafeImageLoader {
             .okHttpClient(imageOkHttp)
             .memoryCache {
                 MemoryCache.Builder(appContext)
-                    .maxSizePercent(0.08)
+                    .maxSizePercent(0.05)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(appContext.cacheDir, "piva_image_cache"))
-                    .maxSizeBytes(48L * 1024L * 1024L)
+                    .maxSizeBytes(24L * 1024L * 1024L)
                     .build()
             }
             .components {

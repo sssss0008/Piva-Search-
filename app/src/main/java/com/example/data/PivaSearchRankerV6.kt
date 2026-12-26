@@ -210,8 +210,10 @@ object PivaSearchRankerV6 {
             }
         }
 
-        // 5. Collapse near-duplicate titles (keep highest-scoring version)
-        val seenTitleSignatures = HashSet<String>()
+        // 5. Collapse near-duplicate titles on the SAME domain (and verbatim syndicated wire reprints on non-primary domains),
+        // while preserving distinct authoritative sources (Wikipedia, Britannica, Official Website, .gov/.edu) that share a topic title.
+        val seenDomainTitleSignatures = HashSet<String>()
+        val seenSyndicatedLongTitles = HashSet<String>()
         val deduped = scoredByCanonicalUrl.values
             .sortedWith(
                 compareByDescending<WebsiteSearchResult> { it.score.totalScore }
@@ -220,7 +222,20 @@ object PivaSearchRankerV6 {
             )
             .filter { site ->
                 val sig = SearchRepository.normalizedTitleSignature(site.title)
-                if (sig.length >= 16) seenTitleSignatures.add(sig) else true
+                if (sig.length < 16) return@filter true
+                val hostKey = normalizeHost(site.domain)
+                if (!seenDomainTitleSignatures.add("$hostKey|$sig")) return@filter false
+                val isPrimaryAuthority = hostKey.endsWith("wikipedia.org") ||
+                    hostKey.endsWith("britannica.com") ||
+                    hostKey.endsWith(".gov") ||
+                    hostKey.endsWith(".edu") ||
+                    HIGH_AUTHORITY_DOMAINS.any { hostKey == it || hostKey.endsWith(".$it") } ||
+                    site.tags.any { it.equals("Official Website", true) }
+                if (!isPrimaryAuthority && sig.length >= 42) {
+                    seenSyndicatedLongTitles.add(sig)
+                } else {
+                    true
+                }
             }
 
         if (deduped.size <= 1) {
@@ -293,9 +308,9 @@ object PivaSearchRankerV6 {
         val rrfScoreMap = PivaRrfCrossEncoderMmrEngine.reciprocalRankFusion(rrfLists, k = 60.0)
         val maxRrf = rrfScoreMap.values.maxOrNull()?.coerceAtLeast(1e-6) ?: 1.0
 
-        // 7. Pairwise Cross-Encoder Reranking on Top 64 Candidates (Spec Section 11) + Optional Gemini AI Semantic Rerank
-        val topPool = deduped.take(64)
-        val tailPool = deduped.drop(64)
+        // 7. Pairwise Cross-Encoder Reranking on Top 120 Candidates (High Search Capacity) + Optional Gemini AI Semantic Rerank
+        val topPool = deduped.take(120)
+        val tailPool = deduped.drop(120)
         val crossScores = PivaRrfCrossEncoderMmrEngine.PivaCrossEncoderReranker.scorePairs(
             topPool.map { site ->
                 PivaRrfCrossEncoderMmrEngine.CrossEncoderPair(
@@ -567,12 +582,17 @@ object PivaSearchRankerV6 {
             tags = site.tags
         )
         val isOffVerticalDemoted = verticalMult < 0.50
+        val isOfficialWebsiteTag = site.tags.any { it.equals("Official Website", true) }
+        val isLiveSitemapOrRssPost = site.sourceNode.contains("Live Sitemap Post", true) ||
+            site.sourceNode.contains("Live RSS Post", true) ||
+            site.tags.any { it.equals("Live Post", true) || it.equals("Sitemap Post", true) }
         val baseTrustMult = when {
             isOffVerticalDemoted -> 0.62
-            host.endsWith("wikipedia.org") || host.endsWith("britannica.com") -> 1.24
-            host in HIGH_AUTHORITY_DOMAINS || host.endsWith(".gov") || host.endsWith(".edu") -> 1.14
-            allowCodingAuthority && host in CODING_HIGH_AUTHORITY_DOMAINS -> 1.14
-            site.url.startsWith("https://", ignoreCase = true) -> 1.02
+            isOfficialWebsiteTag -> 1.32
+            host.endsWith("wikipedia.org") || host.endsWith("britannica.com") -> 1.30
+            host in HIGH_AUTHORITY_DOMAINS || host.endsWith(".gov") || host.endsWith(".edu") || host.contains(".gov.") -> 1.22
+            allowCodingAuthority && host in CODING_HIGH_AUTHORITY_DOMAINS -> 1.20
+            site.url.startsWith("https://", ignoreCase = true) -> 1.03
             else -> 0.94
         }
         val lensMult = SearchRepository.computeLensAuthorityMultiplier(detectedLens, site.domain, site.sourceNode, site.tags)
@@ -584,18 +604,23 @@ object PivaSearchRankerV6 {
         )
         val globalTrafficBoost = if (isOffVerticalDemoted) 0.0 else PivaGlobalTopSitesRegistry.computeGlobalTrafficAuthorityBoost(host)
         val curatedDirectoryBoost = if (isOffVerticalDemoted) 0.0 else PivaMasterDirectoryEngine.computeCuratedAuthorityAndTopicBoost(host, queryTokens)
-        val crawled24x7Lift = if (!isOffVerticalDemoted && site.tags.any { it.equals("24/7 Live Crawled", true) }) 1.12 else 1.0
+        val crawled24x7Lift = when {
+            isOffVerticalDemoted -> 1.0
+            site.tags.any { it.equals("24/7 Live Crawled", true) } -> 1.12
+            isLiveSitemapOrRssPost -> 1.10
+            else -> 1.0
+        }
         val authorityMult = if (isOffVerticalDemoted) {
             0.55
         } else {
-            ((baseTrustMult + globalTrafficBoost * 0.55 + curatedDirectoryBoost * 0.72) * (0.70 + 0.30 * lensMult) * crawled24x7Lift).coerceIn(0.88, 1.62)
+            ((baseTrustMult + globalTrafficBoost * 0.68 + curatedDirectoryBoost * 0.85) * (0.72 + 0.28 * lensMult) * crawled24x7Lift).coerceIn(0.88, 1.82)
         }
 
         // 7. Freshness Multiplier (important for news/current-year queries)
         val freshnessMult = computeFreshnessMultiplier(rawQuery, detectedLens, site.publishedHint, site.title, site.snippet)
 
         // 8. Multi-Engine Consensus (independent confirmation across live sources)
-        val consensusMult = (1.0 + ((agreeingEngineCount - 1).coerceAtLeast(0) * 0.08)).coerceAtMost(1.24)
+        val consensusMult = (1.0 + ((agreeingEngineCount - 1).coerceAtLeast(0) * 0.09)).coerceAtMost(1.28)
 
         // 9. Calibrated Semantic Cosine Similarity + User Boost + Click Affinity
         val docVec = PivaHybridLinkRanker.embedText128("${site.title} ${site.title} ${site.snippet}")
@@ -905,4 +930,146 @@ object PivaSearchRankerV6 {
 
     private fun normalizeHost(domain: String): String =
         domain.trim().lowercase().removePrefix("www.").removePrefix("m.")
+
+    private val SOCIAL_PROFILE_HOSTS = setOf(
+        "x.com", "twitter.com", "facebook.com", "instagram.com",
+        "youtube.com", "linkedin.com", "reddit.com", "tiktok.com", "threads.net"
+    )
+
+    private fun isSocialSite(site: WebsiteSearchResult): Boolean {
+        val h = normalizeHost(site.domain)
+        return SOCIAL_PROFILE_HOSTS.any { h == it || h.endsWith(".$it") } ||
+            site.tags.any { it.equals("Social Page", true) || it.equals("Official Social", true) } ||
+            site.sourceNode.contains("Official Social", ignoreCase = true)
+    }
+
+    private fun isGovPortalSite(site: WebsiteSearchResult): Boolean {
+        val h = normalizeHost(site.domain)
+        return h.endsWith(".gov") ||
+            h.contains(".gov.") ||
+            h.endsWith(".mil") ||
+            h.endsWith(".europa.eu") ||
+            h.endsWith(".go.jp") ||
+            h == "canada.ca" ||
+            h == "ontario.ca" ||
+            h == "service-public.fr" ||
+            h == "bundesregierung.de" ||
+            h == "u.ae" ||
+            site.tags.any { it.equals("Official Gov", true) || it.equals("Government", true) } ||
+            site.sourceNode.contains("Official Government", ignoreCase = true)
+    }
+
+    private fun isLatestNewsSite(site: WebsiteSearchResult): Boolean {
+        val h = normalizeHost(site.domain)
+        val catId = PivaMasterDirectoryEngine.lookupByDomain(h)?.categoryId ?: 0
+        return site.sourceNode.contains("Newsroom", ignoreCase = true) ||
+            site.sourceNode.contains("Live News", ignoreCase = true) ||
+            site.tags.any { it.contains("News", ignoreCase = true) } ||
+            catId in 421..490
+    }
+
+    private fun isLatestPostSite(site: WebsiteSearchResult): Boolean {
+        val hint = site.publishedHint.orEmpty().lowercase()
+        val src = site.sourceNode.lowercase()
+        val hasDeepArticlePath = site.url.substringAfter("://").substringAfter("/", "").length >= 12
+        return hint.contains("today") ||
+            hint.contains("hour") ||
+            hint.contains("min") ||
+            hint.contains("2026") ||
+            src.contains("live post") ||
+            src.contains("rss post") ||
+            src.contains("sitemap post") ||
+            src.contains("24/7") ||
+            site.tags.any { it.equals("Live Post", true) || it.equals("Today's Post", true) } ||
+            (hasDeepArticlePath && !isSocialSite(site) && !isGovPortalSite(site))
+    }
+
+    /**
+     * Enforces the structured search result ordering requested by the user:
+     *  - Positions 1, 2, 3: Top High-Domain-Authority websites (Official Website / Encyclopedia / Top Authority)
+     *  - Position 4 (if query matches a country, province, state, or gov topic): 1 verified Official .gov website
+     *  - Next Positions (up to 4): Latest Posts & Today's Posts (deep articles, RSS & sitemap posts)
+     *  - Next Positions (up to 3): Latest News articles related to the topic
+     *  - Next Positions (up to 3): Official Social Media pages/posts for searched companies, brands, or people
+     *  - Remainder: All remaining ranked web results in score order.
+     */
+    fun applyStructuredTierOrdering(
+        rawQuery: String,
+        rankedWebsites: List<WebsiteSearchResult>
+    ): List<WebsiteSearchResult> {
+        if (rankedWebsites.size <= 3) {
+            return rankedWebsites.mapIndexed { idx, s -> s.copy(score = s.score.copy(rankPosition = idx + 1)) }
+        }
+        val ordered = ArrayList<WebsiteSearchResult>(rankedWebsites.size)
+        val usedUrls = HashSet<String>(rankedWebsites.size * 2)
+
+        fun tryAdd(site: WebsiteSearchResult): Boolean {
+            val key = SearchRepository.canonicalizeUrlKey(site.url)
+            if (!usedUrls.add(key)) return false
+            ordered.add(site)
+            return true
+        }
+
+        // 1. Positions 1, 2, 3: Top High-Domain-Authority primary websites (Wikipedia, Official Sites, High-DA Hubs)
+        val primaryHighDaCandidates = rankedWebsites.filter { site ->
+            !isSocialSite(site) &&
+                !isGovPortalSite(site) &&
+                !isLatestNewsSite(site) &&
+                !(site.publishedHint.orEmpty().contains("today", ignoreCase = true) ||
+                    site.sourceNode.contains("Today's Post", ignoreCase = true) ||
+                    site.tags.any { it.equals("Today's Post", true) })
+        }
+        for (site in primaryHighDaCandidates) {
+            if (ordered.size >= 3) break
+            tryAdd(site)
+        }
+        if (ordered.size < 3) {
+            for (site in rankedWebsites.filterNot { isSocialSite(it) || isGovPortalSite(it) }) {
+                if (ordered.size >= 3) break
+                tryAdd(site)
+            }
+        }
+
+        // 2. Position 4: Official Government portal if a verified gov site is in the candidate pool and not already in top 3
+        val alreadyHasGovInTop3 = ordered.any { isGovPortalSite(it) }
+        if (!alreadyHasGovInTop3) {
+            rankedWebsites.firstOrNull { isGovPortalSite(it) }?.let { tryAdd(it) }
+        }
+
+        // 3. Next Tier: Latest Posts & Today's Posts (freshly crawled pages, RSS & Sitemap posts)
+        var latestPostsAdded = 0
+        for (site in rankedWebsites) {
+            if (latestPostsAdded >= 4) break
+            if (!isSocialSite(site) && !isGovPortalSite(site) && !isLatestNewsSite(site) && isLatestPostSite(site)) {
+                if (tryAdd(site)) latestPostsAdded++
+            }
+        }
+
+        // 4. Next Tier: Latest News articles
+        var latestNewsAdded = 0
+        for (site in rankedWebsites) {
+            if (latestNewsAdded >= 3) break
+            if (!isSocialSite(site) && !isGovPortalSite(site) && isLatestNewsSite(site)) {
+                if (tryAdd(site)) latestNewsAdded++
+            }
+        }
+
+        // 5. Next Tier: Official Social Pages & Social Media Posts (for searched companies, brands, and people)
+        var socialAdded = 0
+        for (site in rankedWebsites) {
+            if (socialAdded >= 3) break
+            if (isSocialSite(site)) {
+                if (tryAdd(site)) socialAdded++
+            }
+        }
+
+        // 6. Remainder: Preserve all remaining ranked web results
+        for (site in rankedWebsites) {
+            tryAdd(site)
+        }
+
+        return ordered.mapIndexed { idx, site ->
+            site.copy(score = site.score.copy(rankPosition = idx + 1))
+        }
+    }
 }

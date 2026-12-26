@@ -385,12 +385,15 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
             .takeUnless {
                 isPortalNoticeOrBoilerplate(it) || PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(it)
             }.orEmpty()
+        val rawPrimaryDef = knowledgeOverview?.primaryDefinition?.trim().orEmpty()
+            .takeUnless { isPortalNoticeOrBoilerplate(it) }
+            .orEmpty()
 
         val groundedSentences = mutableListOf<String>()
 
-        if (rawLiveOverview.length >= 50) {
+        if (rawLiveOverview.length >= 36) {
             val overviewSentences = splitCleanSentences(rawLiveOverview)
-                .filter { !isPortalNoticeOrBoilerplate(it) && it.length >= 36 }
+                .filter { !isPortalNoticeOrBoilerplate(it) && it.length >= 28 }
                 .take(3)
             overviewSentences.forEachIndexed { i, sent ->
                 val cleanSent = ensureSentenceEndsCleanly(sent)
@@ -400,29 +403,58 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
                     groundedSentences.add(cleanSent)
                 }
             }
+        } else if (rawPrimaryDef.length >= 28) {
+            groundedSentences.add(
+                if (topCitedDocs.isNotEmpty()) "${ensureSentenceEndsCleanly(rawPrimaryDef)} [1]"
+                else ensureSentenceEndsCleanly(rawPrimaryDef)
+            )
         }
 
         // Enrich with corroborating non-duplicate Fit-Markdown sentences from top authoritative live sources
-        for ((idx, rankedItem) in topCitedDocs.take(4).withIndex()) {
-            if (groundedSentences.size >= 4) break
+        // AND any cached live-crawled passages / <meta name="description"> extracted for those URLs!
+        for ((idx, rankedItem) in topCitedDocs.take(6).withIndex()) {
+            if (groundedSentences.size >= 5) break
             val doc = rankedItem.document
             val docDom = doc.domain.lowercase()
+            val docUrl = doc.canonicalUrl.ifBlank { doc.url }
+            val cachedSnap = PivaLiveWebSearchCrawler.getCachedSnapshot(docUrl)
+            val cachedMeta = PivaLiveWebSearchCrawler.getCachedHeadMetadata(docUrl)
+
+            val candidateTextBlocks = buildList {
+                if (doc.snippet.isNotBlank()) add(doc.snippet)
+                cachedSnap?.bestQueryPassage?.takeIf { it.length >= 42 }?.let { add(it) }
+                cachedSnap?.metaDescription?.takeIf { it.length >= 42 }?.let { add(it) }
+                cachedSnap?.chunks?.take(3)?.forEach { ch -> if (ch.length >= 42) add(ch) }
+                cachedMeta?.metaDescription?.takeIf { it.length >= 42 }?.let { add(it) }
+            }
+            if (candidateTextBlocks.isEmpty()) continue
+
             if ((docDom.endsWith(".gov") || docDom.contains(".gov.")) &&
-                !doc.snippet.lowercase().contains(" is ") &&
-                !doc.snippet.lowercase().contains("capital") &&
-                !doc.snippet.lowercase().contains("ministry")
+                candidateTextBlocks.none { b ->
+                    val l = b.lowercase()
+                    l.contains(" is ") || l.contains("capital") || l.contains("ministry") ||
+                        l.contains("official") || l.contains("government") || l.contains(qLower)
+                }
             ) {
                 continue
             }
+
             val fitFromDoc = pruneToFitSentences(
                 query = coreSubject,
-                blocks = listOf(doc.snippet),
+                blocks = candidateTextBlocks,
                 maxSentences = 1
-            ).firstOrNull() ?: continue
+            ).firstOrNull()
+                ?: candidateTextBlocks
+                    .flatMap { splitCleanSentences(it) }
+                    .map { it.trim() }
+                    .firstOrNull { s ->
+                        s.length in 32..320 && !isPortalNoticeOrBoilerplate(s)
+                    }
+                ?: continue
 
             val alreadyCovered = groundedSentences.any { existing ->
-                PivaRanker.jaccardSimilarity(existing, fitFromDoc) > 0.52 ||
-                    existing.contains(fitFromDoc.take(32), ignoreCase = true)
+                PivaRanker.jaccardSimilarity(existing, fitFromDoc) > 0.48 ||
+                    existing.contains(fitFromDoc.take(28), ignoreCase = true)
             }
             if (!alreadyCovered) {
                 val citationNum = idx + 1
@@ -430,7 +462,7 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
             }
         }
 
-        // Weave latest live news/update for the query across ALL categories when relevant & clean
+        // Weave latest live news/updates for the query across ALL categories when relevant & clean
         val relevantLatestNews = latestNewsItems
             .filter { n ->
                 val combined = "${n.title} ${n.summary}".lowercase()
@@ -439,14 +471,23 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
                     !isPortalNoticeOrBoilerplate(n.summary) &&
                     (qTokens.isEmpty() || qTokens.any { combined.contains(it) })
             }
-            .take(3)
+            .distinctBy { it.title.lowercase().take(48) }
+            .take(4)
 
         val leadLatestNews = relevantLatestNews.firstOrNull()
-        if (leadLatestNews != null && groundedSentences.size < 5) {
+        if (leadLatestNews != null && groundedSentences.size < 6) {
             val outlet = leadLatestNews.authorOrOutlet.ifBlank { leadLatestNews.sourceNode }.take(34)
             val dateLabel = leadLatestNews.publishedDate.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             val cleanTitle = leadLatestNews.title.trim().removeSuffix(".")
-            val liveUpdateSentence = "Latest live update from $outlet$dateLabel: $cleanTitle."
+            val newsExcerpt = leadLatestNews.summary
+                .takeIf {
+                    it.length in 40..170 &&
+                        !isPortalNoticeOrBoilerplate(it) &&
+                        !it.equals(cleanTitle, ignoreCase = true)
+                }
+                ?.let { " — ${ensureSentenceEndsCleanly(it.substringBefore(". "))}" }
+                ?: "."
+            val liveUpdateSentence = "Latest live update from $outlet$dateLabel: $cleanTitle$newsExcerpt"
             if (groundedSentences.none { it.contains(cleanTitle.take(28), ignoreCase = true) }) {
                 groundedSentences.add(liveUpdateSentence)
             }
@@ -455,11 +496,20 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
         val overviewParagraph = if (groundedSentences.isNotEmpty()) {
             groundedSentences.joinToString(" ")
         } else {
-            val fallbackSnip = primaryDoc?.snippet?.takeUnless { isPortalNoticeOrBoilerplate(it) }
-            if (!fallbackSnip.isNullOrBlank()) {
-                "${ensureSentenceEndsCleanly(fallbackSnip)} [1]"
+            val bestFallback = topCitedDocs.firstNotNullOfOrNull { item ->
+                val snip = item.document.snippet.trim()
+                if (snip.length >= 24 && !isPortalNoticeOrBoilerplate(snip)) snip else null
+            } ?: rankedResults.firstNotNullOfOrNull { item ->
+                val snip = item.document.snippet.trim()
+                if (snip.length >= 24 && !isPortalNoticeOrBoilerplate(snip)) snip else null
+            }
+            if (!bestFallback.isNullOrBlank()) {
+                "${ensureSentenceEndsCleanly(bestFallback)} [1]"
+            } else if (topCitedDocs.isNotEmpty()) {
+                val topSourcesList = topCitedDocs.take(3).joinToString(", ") { it.document.domain }
+                "$headline — verified live sources include $topSourcesList covering ${topCitedDocs.first().document.title.substringBefore(" — ").take(90)}."
             } else {
-                "$headline — live overview compiled from ${topCitedDocs.size.coerceAtLeast(1)} authoritative web and reference sources."
+                "$headline — live overview compiled from authoritative web and reference sources."
             }
         }
 

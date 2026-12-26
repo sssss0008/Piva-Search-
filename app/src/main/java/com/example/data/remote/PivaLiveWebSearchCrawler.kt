@@ -5,13 +5,17 @@ import com.example.data.HyperlinkAnchor
 import com.example.data.KnowledgeOverview
 import com.example.data.NodeTelemetry
 import com.example.data.NewsSearchResult
+import com.example.data.PivaContinuousCrawlerEngine
 import com.example.data.PivaNlpIntentAndGeoEngine
 import com.example.data.PivaNlpQueryAnalysis
+import com.example.data.PivaOpenSourceAiSearchEngine
 import com.example.data.PivaPrivacyTelemetryStore
 import com.example.data.SearchRegionFilter
 import com.example.data.SearchTimeRange
 import com.example.data.VideoSearchResult
 import com.example.data.WebsiteSearchResult
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -533,7 +537,7 @@ object PivaLiveWebSearchCrawler {
     }
 
     fun putCachedHeadMetadata(meta: PageHeadMetadata) {
-        if (headMetadataCache.size > 256) {
+        if (headMetadataCache.size > 512) {
             val oldest = headMetadataCache.entries.minByOrNull { it.value.first }?.key
             if (oldest != null) headMetadataCache.remove(oldest)
         }
@@ -544,8 +548,10 @@ object PivaLiveWebSearchCrawler {
 
     /**
      * Pure HTML `<head>` metadata extractor: gathers authentic `<title>` (with `og:title` /
-     * `twitter:title` / `<h1>` fallbacks) and `<meta name="description">` (with `og:description` /
-     * `twitter:description` / JSON-LD description fallbacks) for clean SERP display and ranking.
+     * `twitter:title` / `DC.title` / `itemprop="name"` / JSON-LD `headline` / `<h1>` fallbacks)
+     * and `<meta name="description">` (with `og:description` / `twitter:description` / `DC.description` /
+     * `abstract` / `itemprop="description"` / JSON-LD `description` fallbacks), plus open-source
+     * AI metadata enrichment (KeyBERT/TextRank) for clean SERP display and ranking.
      */
     fun parseHeadTitleAndMetaDescription(url: String, headHtml: String): PageHeadMetadata {
         val canonicalRaw = extractCanonicalHref(headHtml)
@@ -560,10 +566,19 @@ object PivaLiveWebSearchCrawler {
             .find(headHtml)?.groupValues?.getOrNull(1)?.let { stripTagsAndDecode(it) }.orEmpty()
         val ogTitle = extractMetaContent(headHtml, "property", "og:title")
         val twitterTitle = extractMetaContent(headHtml, "name", "twitter:title")
+        val dcTitle = extractMetaContent(headHtml, "name", "DC.title")
+            .ifBlank { extractMetaContent(headHtml, "name", "dcterms.title") }
+        val itempropTitle = extractMetaContent(headHtml, "itemprop", "name")
+        val jsonLdHeadline = Regex(""""headline"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+            .find(headHtml)?.groupValues?.getOrNull(1)
+            ?.let { unescapeJsonString(it).replace(Regex("\\s+"), " ").trim() }
+            .orEmpty()
         val h1Title = Regex("""<h1\b[^>]*>([\s\S]*?)</h1>""", RegexOption.IGNORE_CASE)
             .find(headHtml)?.groupValues?.getOrNull(1)?.let { stripTagsAndDecode(it) }.orEmpty()
 
-        val cleanTitle = listOf(rawHtmlTitle, ogTitle, twitterTitle, h1Title)
+        val cleanTitle = listOf(
+            rawHtmlTitle, ogTitle, twitterTitle, dcTitle, jsonLdHeadline, itempropTitle, h1Title
+        )
             .map { it.replace(Regex("\\s+"), " ").trim() }
             .firstOrNull { it.length in 5..160 && !isBotWallOrGenericTitle(it) }
             .orEmpty()
@@ -571,15 +586,21 @@ object PivaLiveWebSearchCrawler {
         val nameDesc = extractMetaContent(headHtml, "name", "description")
         val ogDesc = extractMetaContent(headHtml, "property", "og:description")
         val twitterDesc = extractMetaContent(headHtml, "name", "twitter:description")
+        val dcDesc = extractMetaContent(headHtml, "name", "DC.description")
+            .ifBlank { extractMetaContent(headHtml, "name", "dcterms.description") }
+        val abstractDesc = extractMetaContent(headHtml, "name", "abstract")
+        val itempropDesc = extractMetaContent(headHtml, "itemprop", "description")
         val jsonLdDesc = Regex(""""description"\s*:\s*"((?:[^"\\]|\\.)*)"""")
             .find(headHtml)?.groupValues?.getOrNull(1)
             ?.let { unescapeJsonString(it).replace(Regex("\\s+"), " ").trim() }
             .orEmpty()
 
-        val cleanMetaDesc = listOf(nameDesc, ogDesc, twitterDesc, jsonLdDesc)
+        val rawBestMetaDesc = listOf(
+            nameDesc, ogDesc, twitterDesc, dcDesc, abstractDesc, itempropDesc, jsonLdDesc
+        )
             .map { it.replace(Regex("\\s+"), " ").trim() }
             .firstOrNull { candidate ->
-                candidate.length >= 38 &&
+                candidate.length >= 36 &&
                     !isBoilerplateOrStubSnippet(candidate) &&
                     !candidate.equals(cleanTitle, ignoreCase = true)
             }
@@ -592,29 +613,75 @@ object PivaLiveWebSearchCrawler {
             }
             .orEmpty()
 
+        val aiEnriched = PivaOpenSourceAiSearchEngine.extractAiEnrichedMetadata(
+            url = canonical,
+            candidateTitles = listOf(rawHtmlTitle, ogTitle, twitterTitle, dcTitle, jsonLdHeadline, itempropTitle, h1Title),
+            candidateDescriptions = listOf(nameDesc, ogDesc, twitterDesc, dcDesc, abstractDesc, itempropDesc, jsonLdDesc),
+            headings = listOfNotNull(h1Title.takeIf { it.isNotBlank() }),
+            bodyText = headHtml
+                .replace(Regex("""<script[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""<style[\s\S]*?</style>""", RegexOption.IGNORE_CASE), " ")
+                .let { stripTagsAndDecode(it) }
+                .take(1800)
+        )
+        val finalTitle = cleanTitle.ifBlank {
+            aiEnriched.bestTitle.takeIf { !isBotWallOrGenericTitle(it) }.orEmpty()
+        }
+        val finalMetaDesc = rawBestMetaDesc.ifBlank {
+            aiEnriched.bestMetaDescription.takeIf {
+                it.length >= 36 && !isBoilerplateOrStubSnippet(it) && !it.equals(finalTitle, ignoreCase = true)
+            }.orEmpty()
+        }
+
+        val linkImageSrc = Regex(
+            """<link\b[^>]*rel\s*=\s*["']image_src["'][^>]*href\s*=\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(headHtml)?.groupValues?.getOrNull(1).orEmpty()
+        val jsonLdImage = Regex(""""(?:thumbnailUrl|image)"\s*:\s*"(https?:[^"\\]+)"""")
+            .find(headHtml)?.groupValues?.getOrNull(1)?.let { unescapeJsonString(it) }.orEmpty()
+
         val ogImage = listOf(
             resolveAbsoluteUrl(canonical, extractMetaContent(headHtml, "property", "og:image")).orEmpty(),
-            resolveAbsoluteUrl(canonical, extractMetaContent(headHtml, "name", "twitter:image")).orEmpty()
-        ).firstOrNull { it.startsWith("http") && !it.contains("spacer") && !it.contains("pixel") }
+            resolveAbsoluteUrl(canonical, extractMetaContent(headHtml, "property", "og:image:secure_url")).orEmpty(),
+            resolveAbsoluteUrl(canonical, extractMetaContent(headHtml, "name", "twitter:image")).orEmpty(),
+            resolveAbsoluteUrl(canonical, extractMetaContent(headHtml, "name", "twitter:image:src")).orEmpty(),
+            resolveAbsoluteUrl(canonical, linkImageSrc).orEmpty(),
+            resolveAbsoluteUrl(canonical, jsonLdImage).orEmpty()
+        ).firstOrNull {
+            it.startsWith("http") &&
+                !it.contains("spacer", ignoreCase = true) &&
+                !it.contains("pixel", ignoreCase = true) &&
+                !it.endsWith(".svg", ignoreCase = true)
+        }
 
-        val metaKeywords = listOf(
+        val rawKeywords = listOf(
             extractMetaContent(headHtml, "name", "keywords"),
             extractMetaContent(headHtml, "property", "article:tag"),
-            extractMetaContent(headHtml, "name", "news_keywords")
-        ).filter { it.isNotBlank() }.joinToString(", ").take(240)
+            extractMetaContent(headHtml, "name", "news_keywords"),
+            extractMetaContent(headHtml, "name", "DC.subject")
+        ).filter { it.isNotBlank() }.joinToString(", ")
+        val metaKeywords = rawKeywords
+            .ifBlank { aiEnriched.extractedKeywords.joinToString(", ") }
+            .take(240)
 
+        val jsonLdPublished = Regex(""""datePublished"\s*:\s*"([0-9T:\-+.Z]{4,25})"""")
+            .find(headHtml)?.groupValues?.getOrNull(1).orEmpty()
         val publishedHint = listOf(
             extractMetaContent(headHtml, "property", "article:published_time"),
+            extractMetaContent(headHtml, "property", "og:updated_time"),
             extractMetaContent(headHtml, "name", "publish-date"),
-            extractMetaContent(headHtml, "name", "date")
+            extractMetaContent(headHtml, "name", "DC.date"),
+            extractMetaContent(headHtml, "name", "DC.date.issued"),
+            extractMetaContent(headHtml, "name", "date"),
+            jsonLdPublished
         ).firstOrNull { it.length >= 4 }?.take(10)
 
         return PageHeadMetadata(
             url = url,
             canonicalUrl = canonical,
             domain = domain,
-            title = cleanTitle,
-            metaDescription = cleanMetaDesc,
+            title = finalTitle,
+            metaDescription = finalMetaDesc,
             ogImageUrl = ogImage,
             metaKeywords = metaKeywords,
             publishedHint = publishedHint
@@ -622,8 +689,204 @@ object PivaLiveWebSearchCrawler {
     }
 
     /**
-     * Streams only the HTML `<head>` chunk (up to 36 KB, stopping early once `</head>` is found)
-     * so gathering real `<title>` and `<meta name="description">` completes in ~150-350ms per site.
+     * Multi-source external metadata reader (oEmbed / Open REST APIs):
+     * When a site blocks direct HTML `<head>` streaming or serves a JS shell/bot-wall, reads authentic
+     * titles, descriptions, keywords, and thumbnails from open endpoints:
+     * - YouTube oEmbed (`youtube.com/oembed`)
+     * - Vimeo oEmbed (`vimeo.com/api/oembed.json`)
+     * - Wikipedia REST Summary API (`<lang>.wikipedia.org/api/rest_v1/page/summary/<slug>`)
+     * - Reddit JSON API (`<url>.json?raw_json=1`)
+     * - GitHub Public Repository REST API (`api.github.com/repos/<owner>/<repo>`)
+     */
+    fun fetchMultiSourceMetadataFallback(url: String): PageHeadMetadata? {
+        val cleanUrl = normalizeUrl(url)
+        val lower = cleanUrl.lowercase()
+        val domain = extractDomainHost(cleanUrl)
+
+        fun fetchJsonText(endpoint: String): String? = runCatching {
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("Accept", "application/json")
+                .header("User-Agent", "PivaSearchBot/2.0 (+https://piva.search)")
+                .get()
+                .build()
+            fastHeadHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()?.take(65_000)
+            }
+        }.getOrNull()
+
+        return try {
+            when {
+                // 1. YouTube oEmbed
+                lower.contains("youtube.com/watch") ||
+                    lower.contains("youtube.com/shorts/") ||
+                    lower.contains("youtu.be/") -> {
+                    val encoded = URLEncoder.encode(cleanUrl, "UTF-8")
+                    val body = fetchJsonText("https://www.youtube.com/oembed?url=$encoded&format=json")
+                        ?: return null
+                    val obj = JSONObject(body)
+                    val title = obj.optString("title").trim()
+                    val author = obj.optString("author_name").trim()
+                    val thumb = obj.optString("thumbnail_url").trim().takeIf { it.startsWith("http") }
+                    if (title.isBlank()) return null
+                    val desc = if (author.isNotBlank()) {
+                        "Watch \"$title\" by $author on YouTube."
+                    } else {
+                        "Watch \"$title\" on YouTube."
+                    }
+                    PageHeadMetadata(
+                        url = cleanUrl,
+                        canonicalUrl = cleanUrl,
+                        domain = domain,
+                        title = title,
+                        metaDescription = desc,
+                        ogImageUrl = thumb,
+                        metaKeywords = listOf("YouTube", author).filter { it.isNotBlank() }.joinToString(", ")
+                    )
+                }
+
+                // 2. Vimeo oEmbed
+                lower.contains("vimeo.com/") && Regex("""vimeo\.com/\d+""").containsMatchIn(lower) -> {
+                    val encoded = URLEncoder.encode(cleanUrl, "UTF-8")
+                    val body = fetchJsonText("https://vimeo.com/api/oembed.json?url=$encoded")
+                        ?: return null
+                    val obj = JSONObject(body)
+                    val title = obj.optString("title").trim()
+                    val desc = obj.optString("description").replace(Regex("\\s+"), " ").trim().take(300)
+                    val author = obj.optString("author_name").trim()
+                    val thumb = obj.optString("thumbnail_url").trim().takeIf { it.startsWith("http") }
+                    if (title.isBlank()) return null
+                    PageHeadMetadata(
+                        url = cleanUrl,
+                        canonicalUrl = cleanUrl,
+                        domain = domain,
+                        title = title,
+                        metaDescription = desc.ifBlank { "Watch \"$title\" by $author on Vimeo." },
+                        ogImageUrl = thumb,
+                        metaKeywords = listOf("Vimeo", author).filter { it.isNotBlank() }.joinToString(", ")
+                    )
+                }
+
+                // 3. Wikipedia REST Page Summary
+                lower.contains(".wikipedia.org/wiki/") -> {
+                    val uri = URI(cleanUrl)
+                    val host = uri.host ?: "en.wikipedia.org"
+                    val slug = uri.rawPath.substringAfter("/wiki/", "").substringBefore("#")
+                    if (slug.isBlank()) return null
+                    val body = fetchJsonText("https://$host/api/rest_v1/page/summary/$slug")
+                        ?: return null
+                    val obj = JSONObject(body)
+                    val title = obj.optString("title").trim()
+                    val extract = obj.optString("extract").replace(Regex("\\s+"), " ").trim().take(320)
+                    val shortDesc = obj.optString("description").trim()
+                    val thumb = obj.optJSONObject("thumbnail")?.optString("source")?.takeIf { it.startsWith("http") }
+                    if (title.isBlank() && extract.isBlank()) return null
+                    PageHeadMetadata(
+                        url = cleanUrl,
+                        canonicalUrl = cleanUrl,
+                        domain = domain,
+                        title = if (title.isNotBlank()) "$title - Wikipedia" else "",
+                        metaDescription = extract.ifBlank { shortDesc },
+                        ogImageUrl = thumb,
+                        metaKeywords = shortDesc
+                    )
+                }
+
+                // 4. GitHub Public Repository REST API
+                lower.startsWith("https://github.com/") -> {
+                    val parts = URI(cleanUrl).path.trim('/').split('/').filter { it.isNotBlank() }
+                    if (parts.size < 2 || parts[0].lowercase() in setOf("search", "topics", "explore", "trending", "features", "pricing", "orgs")) {
+                        return null
+                    }
+                    val owner = parts[0]
+                    val repo = parts[1]
+                    val body = fetchJsonText("https://api.github.com/repos/$owner/$repo") ?: return null
+                    val obj = JSONObject(body)
+                    val fullName = obj.optString("full_name").trim()
+                    val description = obj.optString("description").trim()
+                    val stars = obj.optInt("stargazers_count", 0)
+                    val lang = obj.optString("language").trim()
+                    val topicsArr = obj.optJSONArray("topics") ?: JSONArray()
+                    val topics = (0 until topicsArr.length()).mapNotNull { i ->
+                        topicsArr.optString(i).takeIf { it.isNotBlank() }
+                    }.take(5)
+                    val avatar = obj.optJSONObject("owner")?.optString("avatar_url")?.takeIf { it.startsWith("http") }
+                    if (fullName.isBlank()) return null
+                    val richDesc = buildString {
+                        if (description.isNotBlank()) append(description)
+                        if (lang.isNotBlank() || stars > 0) {
+                            if (isNotEmpty()) append(" • ")
+                            if (lang.isNotBlank()) append("$lang open-source repository")
+                            if (stars > 0) append(" ($stars stars on GitHub)")
+                        }
+                    }.take(310)
+                    PageHeadMetadata(
+                        url = cleanUrl,
+                        canonicalUrl = cleanUrl,
+                        domain = domain,
+                        title = "$fullName — GitHub",
+                        metaDescription = richDesc,
+                        ogImageUrl = avatar,
+                        metaKeywords = (listOf(lang) + topics).filter { it.isNotBlank() }.joinToString(", ")
+                    )
+                }
+
+                // 5. Reddit Post / Subreddit JSON API
+                lower.contains("reddit.com/r/") -> {
+                    val jsonEndpoint = cleanUrl.substringBefore("?").trimEnd('/') + ".json?raw_json=1"
+                    val body = fetchJsonText(jsonEndpoint) ?: return null
+                    val trimmed = body.trim()
+                    if (trimmed.startsWith("[")) {
+                        val arr = JSONArray(trimmed)
+                        val postData = arr.optJSONObject(0)
+                            ?.optJSONObject("data")
+                            ?.optJSONArray("children")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("data") ?: return null
+                        val title = postData.optString("title").trim()
+                        val selfText = postData.optString("selftext").replace(Regex("\\s+"), " ").trim().take(280)
+                        val sub = postData.optString("subreddit_name_prefixed").trim()
+                        val thumb = postData.optString("thumbnail").takeIf { it.startsWith("http") }
+                        if (title.isBlank()) return null
+                        PageHeadMetadata(
+                            url = cleanUrl,
+                            canonicalUrl = cleanUrl,
+                            domain = domain,
+                            title = if (sub.isNotBlank()) "$title : $sub" else title,
+                            metaDescription = selfText.ifBlank { "Community discussion on $sub: $title" },
+                            ogImageUrl = thumb,
+                            metaKeywords = sub
+                        )
+                    } else if (trimmed.startsWith("{")) {
+                        val obj = JSONObject(trimmed).optJSONObject("data") ?: return null
+                        val title = obj.optString("title").trim()
+                        val desc = obj.optString("public_description").replace(Regex("\\s+"), " ").trim().take(280)
+                        if (title.isBlank() && desc.isBlank()) return null
+                        PageHeadMetadata(
+                            url = cleanUrl,
+                            canonicalUrl = cleanUrl,
+                            domain = domain,
+                            title = title,
+                            metaDescription = desc
+                        )
+                    } else {
+                        null
+                    }
+                }
+
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Streams only the HTML `<head>` chunk (up to 48 KB, stopping early once `</head>` is found)
+     * so gathering real `<title>` and `<meta name="description">` completes in ~150-350ms per site,
+     * with automatic multi-source fallback (oEmbed / Wikipedia REST / GitHub API / Reddit JSON)
+     * whenever a direct HTML fetch fails or encounters a JS shell / bot-wall.
      */
     fun fetchHeadMetadataFast(url: String): PageHeadMetadata? {
         getCachedHeadMetadata(url)?.let { return it }
@@ -645,31 +908,30 @@ object PivaLiveWebSearchCrawler {
         val safety = com.example.data.PivaPipelineCoreAlgorithms.validateSafePublicUrl(url)
         if (!safety.isSafePublicUrl) return null
 
-        return try {
+        val directParsed: PageHeadMetadata? = try {
             val req = Request.Builder().url(safety.normalizedUrl).get().build()
             fastHeadHttpClient.newCall(req).execute().use { resp ->
                 val finalUrl = resp.request.url.toString()
                 if (!com.example.data.PivaPipelineCoreAlgorithms.validateSafePublicUrl(finalUrl).isSafePublicUrl) {
-                    return null
+                    return@use null
                 }
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) return@use null
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
                 if (contentType.isNotBlank() &&
                     !contentType.contains("text/html") &&
                     !contentType.contains("application/xhtml")
                 ) {
-                    return null
+                    return@use null
                 }
                 val headChunk = resp.body?.source()?.let { source ->
-                    source.request(36_000L)
-                    val raw = source.buffer.clone().readUtf8().take(36_000)
+                    source.request(48_000L)
+                    val raw = source.buffer.clone().readUtf8().take(48_000)
                     val headEndIdx = raw.indexOf("</head>", ignoreCase = true)
                     if (headEndIdx > 0) raw.substring(0, (headEndIdx + 7).coerceAtMost(raw.length)) else raw
-                } ?: return null
+                } ?: return@use null
 
                 val parsed = parseHeadTitleAndMetaDescription(finalUrl, headChunk)
                 if (parsed.title.isNotBlank() || parsed.metaDescription.isNotBlank()) {
-                    putCachedHeadMetadata(parsed)
                     parsed
                 } else {
                     null
@@ -678,6 +940,36 @@ object PivaLiveWebSearchCrawler {
         } catch (_: Exception) {
             null
         }
+
+        // If direct HTML fetch missed title or meta description (e.g., YouTube/GitHub/Reddit/JS shell),
+        // enrich or replace from open multi-source oEmbed/REST metadata endpoints.
+        val resolved = if (directParsed == null ||
+            directParsed.title.isBlank() ||
+            directParsed.metaDescription.length < 36
+        ) {
+            val fallback = fetchMultiSourceMetadataFallback(safety.normalizedUrl)
+            when {
+                directParsed == null -> fallback
+                fallback == null -> directParsed
+                else -> directParsed.copy(
+                    title = directParsed.title.ifBlank { fallback.title },
+                    metaDescription = if (directParsed.metaDescription.length >= 36) {
+                        directParsed.metaDescription
+                    } else {
+                        fallback.metaDescription
+                    },
+                    ogImageUrl = directParsed.ogImageUrl ?: fallback.ogImageUrl,
+                    metaKeywords = directParsed.metaKeywords.ifBlank { fallback.metaKeywords }
+                )
+            }
+        } else {
+            directParsed
+        }
+
+        if (resolved != null && (resolved.title.isNotBlank() || resolved.metaDescription.isNotBlank())) {
+            putCachedHeadMetadata(resolved)
+        }
+        return resolved
     }
 
     /**
@@ -752,13 +1044,13 @@ object PivaLiveWebSearchCrawler {
     suspend fun gatherTitleAndMetaDescriptionsForCandidates(
         rawQuery: String,
         candidates: List<WebsiteSearchResult>,
-        maxPages: Int = 10,
-        totalBudgetMs: Long = 1150L
+        maxPages: Int = 24,
+        totalBudgetMs: Long = 1650L
     ): Pair<List<WebsiteSearchResult>, Int> = withContext(Dispatchers.IO) {
         if (candidates.isEmpty()) return@withContext candidates to 0
 
         val targets = candidates
-            .take(18)
+            .take(36)
             .filter { site ->
                 site.url.startsWith("https://", ignoreCase = true) &&
                     !site.url.substringBefore("?").endsWith(".pdf", ignoreCase = true) &&
@@ -2222,13 +2514,13 @@ object PivaLiveWebSearchCrawler {
     suspend fun crawlAndEnrichTopWebsites(
         rawQuery: String,
         candidates: List<WebsiteSearchResult>,
-        maxPagesToCrawl: Int = 8
+        maxPagesToCrawl: Int = 16
     ): Pair<List<WebsiteSearchResult>, List<LiveCrawledPageSnapshot>> = withContext(Dispatchers.IO) {
         if (candidates.isEmpty()) return@withContext Pair(candidates, emptyList())
 
         // Prioritize top candidates + any high-ranked candidate that currently has a stub/boilerplate snippet
         val targetsToCrawl = candidates
-            .take(14)
+            .take(24)
             .filter { site ->
                 site.url.startsWith("https://", ignoreCase = true) &&
                     !site.url.endsWith(".pdf", ignoreCase = true) &&
@@ -2281,7 +2573,8 @@ object PivaLiveWebSearchCrawler {
             }
         }
 
-        // Enqueue discovered RSS/Atom feeds & outbound links into the 24/7 background frontier crawler
+        // Enqueue discovered RSS/Atom feeds & outbound post links into BOTH the frontier crawler
+        // and the 24/7 whole-site post/media crawler so future searches grow deeper automatically.
         uniqueSnapshots.forEach { snap ->
             snap.rssFeedUrls.take(2).forEach { feedUrl ->
                 PivaMultiThreadedFrontierCrawler.enqueueUrl(
@@ -2291,13 +2584,16 @@ object PivaLiveWebSearchCrawler {
                     discoveredFrom = "${snap.domain} (RSS)"
                 )
             }
-            snap.outboundUrls.take(3).forEach { (_, outUrl) ->
+            snap.outboundUrls.take(4).forEach { (_, outUrl) ->
                 PivaMultiThreadedFrontierCrawler.enqueueUrl(
                     rawUrl = outUrl,
                     priority = 72,
                     depth = 1,
                     discoveredFrom = snap.domain
                 )
+                if (PivaContinuousCrawlerEngine.isIndexablePostUrl(outUrl)) {
+                    PivaContinuousCrawlerEngine.submitUrlToCrawl(outUrl, priorityScore = 82.0)
+                }
             }
         }
 
@@ -2476,16 +2772,32 @@ object PivaLiveWebSearchCrawler {
         val scoredCandidates = realArticleCandidates.sortedByDescending { nlpSummaryRelevanceScore(it) }
         val bestSite = scoredCandidates.firstOrNull()
             ?: rankedWebsites.firstOrNull { !isBoilerplateOrStubSnippet(it.snippet) }
+            ?: rankedWebsites.firstOrNull {
+                it.snippet.trim().length >= 28 &&
+                    !com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.isPortalNoticeOrBoilerplate(it.snippet)
+            }
             ?: return null
 
-        // Use Fit-Markdown BM25 pruner across top authoritative snippets & crawled chunks
+        // Pull both freshly crawled snapshots AND cached crawled snapshots for top candidates
+        val allRelevantSnapshots = (
+            crawledSnapshots +
+                scoredCandidates.take(4).mapNotNull { getCachedSnapshot(it.url) }
+            ).distinctBy { it.canonicalUrl }
+
+        // Use Fit-Markdown BM25 pruner across top authoritative snippets, meta descriptions & crawled chunks
         val candidateBlocks = buildList {
-            scoredCandidates.take(4).forEach { add(it.snippet) }
-            crawledSnapshots
+            scoredCandidates.take(5).forEach { site ->
+                if (site.snippet.isNotBlank()) add(site.snippet)
+                getCachedHeadMetadata(site.url)?.metaDescription?.takeIf { it.length >= 36 }?.let { add(it) }
+            }
+            allRelevantSnapshots
                 .filterNot { it.domain.endsWith(".gov") || it.domain.contains(".gov.") }
-                .take(3)
-                .flatMap { it.chunks.take(2) }
-                .forEach { add(it) }
+                .take(4)
+                .forEach { snap ->
+                    if (snap.bestQueryPassage.length >= 40) add(snap.bestQueryPassage)
+                    if (snap.metaDescription.length >= 40) add(snap.metaDescription)
+                    snap.chunks.take(2).forEach { add(it) }
+                }
         }
         val fitSentences = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.pruneToFitSentences(
             query = coreSubject,
@@ -2495,12 +2807,19 @@ object PivaLiveWebSearchCrawler {
         val combinedSummary = if (fitSentences.isNotEmpty()) {
             fitSentences.joinToString(" ")
         } else {
-            bestSite.snippet
+            val secondary = scoredCandidates.getOrNull(1)?.snippet?.takeIf {
+                it.length >= 40 && !com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.isPortalNoticeOrBoilerplate(it)
+            }
+            if (secondary != null && !bestSite.snippet.contains(secondary.take(28), ignoreCase = true)) {
+                "${bestSite.snippet.trim().trimEnd('.')}. ${secondary.trim()}"
+            } else {
+                bestSite.snippet
+            }
         }
 
-        val keyFacts = (crawledFacts + scoredCandidates.take(4).map {
+        val keyFacts = (crawledFacts + scoredCandidates.take(5).map {
             "${it.domain}: ${it.title.substringBefore(" — ").substringBefore(" - ").take(65)}"
-        }).distinct().take(5)
+        }).distinct().take(6)
 
         return KnowledgeOverview(
             term = coreSubject.replaceFirstChar { it.uppercase() },

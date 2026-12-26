@@ -42,11 +42,27 @@ data class MasterDirectorySite(
     val hostPath: String,
     val url: String,
     val isUserAdded: Boolean = false,
+    val xHandle: String = "",
+    val facebookUrl: String = "",
+    val instagramHandle: String = "",
+    val youtubeHandle: String = "",
     val brandLower: String = brandName.lowercase(Locale.US),
     val compactBrand: String = brandName.lowercase(Locale.US).replace(NON_ALPHANUM_REGEX, ""),
     val domainRoot: String = domain.substringBefore('.'),
     val categoryLower: String = categoryName.lowercase(Locale.US)
-)
+) {
+    fun hasVerifiedSocialHandles(): Boolean =
+        xHandle.isNotBlank() || facebookUrl.isNotBlank() || instagramHandle.isNotBlank() || youtubeHandle.isNotBlank()
+
+    fun xProfileUrl(): String? = xHandle.removePrefix("@").trim().takeIf { it.isNotBlank() }?.let { "https://x.com/$it" }
+    fun instagramProfileUrl(): String? = instagramHandle.removePrefix("@").trim().takeIf { it.isNotBlank() }?.let { "https://www.instagram.com/$it/" }
+    fun youtubeProfileUrl(): String? = youtubeHandle.trim().takeIf { it.isNotBlank() }?.let {
+        if (it.startsWith("@")) "https://www.youtube.com/$it" else "https://www.youtube.com/@$it"
+    }
+    fun facebookProfileUrl(): String? = facebookUrl.trim().takeIf { it.isNotBlank() }?.let {
+        if (it.startsWith("http", ignoreCase = true)) it else "https://$it"
+    }
+}
 
 data class MasterDirectoryStatus(
     val totalCategories: Int = 0,
@@ -150,6 +166,9 @@ object PivaMasterDirectoryEngine {
     private var prefix3Index: Map<String, IntArray> = emptyMap()
 
     @Volatile
+    private var newsroomsWithSocialHandles: List<MasterDirectorySite> = emptyList()
+
+    @Volatile
     private var crawlCursor: Int = 0
 
     @Volatile
@@ -204,8 +223,8 @@ object PivaMasterDirectoryEngine {
     }
 
     private fun parseStream(inputStream: InputStream): Pair<List<MasterDirectoryCategory>, List<MasterDirectorySite>> {
-        val catList = ArrayList<MasterDirectoryCategory>(320)
-        val siteList = ArrayList<MasterDirectorySite>(24_000)
+        val catList = ArrayList<MasterDirectoryCategory>(500)
+        val siteList = ArrayList<MasterDirectorySite>(38_000)
         var currentCatId = 0
         var currentCatName = ""
         var currentCatCount = 0
@@ -227,6 +246,13 @@ object PivaMasterDirectoryEngine {
             }
         }
 
+        fun cleanSocialToken(raw: String, prefix: String): String {
+            val v = raw.substringAfter(prefix, "").trim()
+                .substringBefore(" / ").trim()
+                .replace(Regex("""^@\s+"""), "@")
+            return if (v.isBlank() || v == "—" || v == "-" || v == "–" || v.equals("n/a", true)) "" else v
+        }
+
         BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).useLines { lines ->
             lines.forEach { rawLine ->
                 val line = rawLine.trim()
@@ -243,6 +269,65 @@ object PivaMasterDirectoryEngine {
                 }
 
                 if (currentCatId <= 0) return@forEach
+
+                // Support pipe-delimited Newsroom + Verified Social Handles format (Categories 421–460):
+                // Brand Name | domain.com/path | X: @handle | FB: facebook.com/... | IG: @handle | YT: @channel
+                val isPipeNewsroomLine = line.contains(" | ") && (
+                    line.contains("| X:", ignoreCase = true) ||
+                        line.contains("| FB:", ignoreCase = true) ||
+                        line.contains("| IG:", ignoreCase = true) ||
+                        line.contains("| YT:", ignoreCase = true)
+                    )
+                if (isPipeNewsroomLine) {
+                    val parts = line.split('|').map { it.trim() }
+                    if (parts.size >= 2) {
+                        val brand = parts[0]
+                        val rawTarget = parts[1].substringBefore(" / ").trim()
+                        if (brand.isNotBlank() && rawTarget.isNotBlank() && rawTarget.contains('.')) {
+                            val cleanTarget = rawTarget
+                                .removePrefix("https://")
+                                .removePrefix("http://")
+                                .trim()
+                            val host = cleanTarget.substringBefore('/').lowercase(Locale.US).removePrefix("www.")
+                            if (host.isNotBlank() && host.contains('.')) {
+                                val dedupKey = "${brand.lowercase(Locale.US)}|${cleanTarget.lowercase(Locale.US)}"
+                                if (seenInCurrentCat.add(dedupKey)) {
+                                    var xHandle = ""
+                                    var fbUrl = ""
+                                    var igHandle = ""
+                                    var ytHandle = ""
+                                    for (seg in parts.drop(2)) {
+                                        when {
+                                            seg.startsWith("X:", ignoreCase = true) -> xHandle = cleanSocialToken(seg, ":")
+                                            seg.startsWith("FB:", ignoreCase = true) -> fbUrl = cleanSocialToken(seg, ":")
+                                            seg.startsWith("IG:", ignoreCase = true) -> igHandle = cleanSocialToken(seg, ":")
+                                            seg.startsWith("YT:", ignoreCase = true) -> ytHandle = cleanSocialToken(seg, ":")
+                                        }
+                                    }
+                                    val url = "https://$cleanTarget" + if (!cleanTarget.contains('/')) "/" else ""
+                                    currentCatCount += 1
+                                    siteList.add(
+                                        MasterDirectorySite(
+                                            id = "mdir_${currentCatId}_${currentCatCount}_${host.hashCode()}",
+                                            categoryId = currentCatId,
+                                            categoryName = currentCatName,
+                                            rankInCategory = currentCatCount,
+                                            brandName = brand,
+                                            domain = host,
+                                            hostPath = cleanTarget.lowercase(Locale.US),
+                                            url = url,
+                                            xHandle = xHandle,
+                                            facebookUrl = fbUrl,
+                                            instagramHandle = igHandle,
+                                            youtubeHandle = ytHandle
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    return@forEach
+                }
 
                 // Parse comma-separated entries while respecting commas inside brand names (e.g. "80,000 Hours")
                 val entries = splitDirectoryEntries(line)
@@ -355,11 +440,13 @@ object PivaMasterDirectoryEngine {
                 }
             }
 
-            // Build inverted token + bounded 3-char prefix postings across brand, domain, hostPath, and category
+            // Build inverted token + bounded 3-char prefix postings across brand, domain, hostPath, handles, and category
             val brandAndDomainTokens = LinkedHashSet<String>()
             brandAndDomainTokens.addAll(tokenizeText(site.brandLower))
             brandAndDomainTokens.addAll(tokenizeText(site.domainRoot))
             brandAndDomainTokens.addAll(tokenizeText(site.hostPath))
+            if (site.xHandle.isNotBlank()) brandAndDomainTokens.addAll(tokenizeText(site.xHandle.lowercase(Locale.US)))
+            if (site.youtubeHandle.isNotBlank()) brandAndDomainTokens.addAll(tokenizeText(site.youtubeHandle.lowercase(Locale.US)))
 
             for (tok in brandAndDomainTokens) {
                 if (tok.length < 2) continue
@@ -380,6 +467,7 @@ object PivaMasterDirectoryEngine {
         siteIndicesByCategory = catIndexTemp.mapValues { it.value.toIntArray() }
         invertedTokenIndex = tokenTemp.mapValues { it.value.toIntArray() }
         prefix3Index = prefixTemp.mapValues { it.value.toIntArray() }
+        newsroomsWithSocialHandles = parsedSites.filter { it.hasVerifiedSocialHandles() }
 
         _status.value = MasterDirectoryStatus(
             totalCategories = parsedCategories.size,
@@ -392,6 +480,49 @@ object PivaMasterDirectoryEngine {
             isReady = parsedSites.isNotEmpty()
         )
     }
+
+    /**
+     * Finds verified global/regional/topic newsrooms & desks (Categories 421–460) with official
+     * X, Facebook, Instagram, and YouTube handles relevant to a query, for Top Summary display
+     * and live 24/7 news + image + video aggregation.
+     */
+    fun findVerifiedNewsroomsWithSocialHandles(
+        query: String,
+        region: SearchRegionFilter = SearchRegionFilter.GLOBAL,
+        limit: Int = 6
+    ): List<MasterDirectorySite> {
+        if (newsroomsWithSocialHandles.isEmpty()) return emptyList()
+        val qTokens = tokenizeText(query.lowercase(Locale.US)).filter { it.length >= 2 }
+        val scored = newsroomsWithSocialHandles.mapNotNull { site ->
+            var s = 0.0
+            for (tok in qTokens) {
+                if (site.brandLower.contains(tok)) s += 42.0
+                if (site.domain.contains(tok)) s += 38.0
+                if (site.categoryLower.contains(tok)) s += 26.0
+                if (site.xHandle.lowercase(Locale.US).contains(tok)) s += 30.0
+            }
+            s += computeRegionalBonus(site.domain, region) * 0.45
+            if (site.categoryId == 421) s += 8.0 // Tier-1 global wire services baseline
+            if (s > 10.0) site to s else null
+        }
+            .sortedByDescending { it.second }
+            .distinctBy { it.first.domain }
+            .take(limit)
+            .map { it.first }
+
+        return if (scored.isNotEmpty()) {
+            scored
+        } else {
+            val preferredCat = when (region) {
+                SearchRegionFilter.NEPAL -> 424
+                SearchRegionFilter.INDIA -> 424
+                else -> 421
+            }
+            getSitesInCategory(preferredCat).filter { it.hasVerifiedSocialHandles() }.take(limit)
+        }
+    }
+
+    fun getVerifiedNewsroomsWithSocialHandlesCount(): Int = newsroomsWithSocialHandles.size
 
     fun getAllCategories(): List<MasterDirectoryCategory> = categories
 
@@ -951,8 +1082,18 @@ object PivaMasterDirectoryEngine {
         6, 9, 11, 12, 13, 19, 21, 22, 23, 60, 70, 73, 74, 83, 86, 91, 98, 109, 110, 113 -> MasterDirectoryGroup.MEDIA_CREATOR
         24, 37, 38, 39, 41, 43, 44, 53, 56, 57, 58, 63, 69, 75, 77, 81, 88, 93, 94, 95, 104, 106 -> MasterDirectoryGroup.INDUSTRY_ENERGY
         3, 14, 29, 40, 45, 46, 61, 67, 82, 97, 99, 100 -> MasterDirectoryGroup.CIVIC_SCIENCE
+        in 301..315 -> MasterDirectoryGroup.MEDIA_CREATOR
+        316, 349, 379 -> MasterDirectoryGroup.FINANCE_LEGAL
+        317, 318, in 320..348, in 350..355, 357, 360, 363, 364, 368, 375, 377, 378, in 380..385, 388, 389, 391, 392, in 394..397, in 401..406, 409, 411, 412, in 416..420, 423, 440, 478, 484 -> MasterDirectoryGroup.AI_DEV
+        356, 452, 464, 486 -> MasterDirectoryGroup.HEALTH_BIO
+        358, 359, 361, 367, 369, 372, 373, 376, 386, 387, 393, 398, 407, 451, 454, 456, 457, 466, 467, 487 -> MasterDirectoryGroup.TECH_HARDWARE
+        366, 370, 374, 390, 400, 413, 433, 445, 450, 462, 463, 470, 485, 490 -> MasterDirectoryGroup.MEDIA_CREATOR
+        362, 371, 432, 444, 448, 453, 458, 465, 468, 471, 472, 477, 481 -> MasterDirectoryGroup.INDUSTRY_ENERGY
+        365, 399, 408, 410, 415, 421, in 424..430, 434, in 436..439, in 441..443, 447, 449, 460, 480, 482, 489 -> MasterDirectoryGroup.CIVIC_SCIENCE
+        319, 414, 455, 474, 475 -> MasterDirectoryGroup.LIFESTYLE
+        422, 431, 435, 446, 459, 461, 469, 473, 476, 479, 483, 488 -> MasterDirectoryGroup.FINANCE_LEGAL
         else -> {
-            // Dynamic keyword-based grouping so scaling to 220+ categories automatically assigns clean groups
+            // Dynamic keyword-based grouping so scaling to 415+ categories automatically assigns clean groups
             val n = categoryName.lowercase(Locale.US)
             val toks = tokenizeText(n).toSet()
             when {
@@ -963,18 +1104,24 @@ object PivaMasterDirectoryEngine {
                 "ai" in toks || "ml" in toks || "llm" in toks || "api" in toks || "apis" in toks ||
                     "search" in toks || "code" in toks || "coding" in toks || "dev" in toks ||
                     n.contains("developer") || n.contains("software") || n.contains("machine learning") ||
-                    n.contains("data science") || n.contains("database") || n.contains("open source") -> MasterDirectoryGroup.AI_DEV
+                    n.contains("data science") || n.contains("database") || n.contains("open source") ||
+                    n.contains("compiler") || n.contains("sqlite") || n.contains("vector") -> MasterDirectoryGroup.AI_DEV
                 n.contains("financ") || n.contains("bank") || n.contains("invest") || "tax" in toks ||
                     "law" in toks || n.contains("legal") || n.contains("crypto") || n.contains("insur") ||
                     n.contains("account") || n.contains("real estate") || n.contains("wealth") ||
-                    n.contains("fintech") || n.contains("trading") || n.contains("venture") -> MasterDirectoryGroup.FINANCE_LEGAL
+                    n.contains("fintech") || n.contains("trading") || n.contains("venture") ||
+                    n.contains("monetiz") || n.contains("finops") -> MasterDirectoryGroup.FINANCE_LEGAL
                 n.contains("tech") || n.contains("cloud") || n.contains("cyber") || n.contains("hardware") ||
                     n.contains("semiconductor") || "chip" in toks || n.contains("telecom") ||
-                    n.contains("network") || n.contains("robot") || n.contains("quantum") -> MasterDirectoryGroup.TECH_HARDWARE
+                    n.contains("network") || n.contains("robot") || n.contains("quantum") ||
+                    n.contains("fpga") || n.contains("kernel") || n.contains("security") || n.contains("sbom") -> MasterDirectoryGroup.TECH_HARDWARE
                 n.contains("media") || n.contains("game") || n.contains("gaming") || n.contains("photo") ||
                     n.contains("music") || n.contains("film") || n.contains("cinema") || "art" in toks ||
                     "arts" in toks || n.contains("design") || n.contains("podcast") || n.contains("video") ||
-                    n.contains("book") || n.contains("publish") || n.contains("journalis") -> MasterDirectoryGroup.MEDIA_CREATOR
+                    n.contains("book") || n.contains("publish") || n.contains("journalis") ||
+                    n.contains("logo") || n.contains("vector") || n.contains("icon") || n.contains("svg") ||
+                    n.contains("font") || n.contains("color") || n.contains("template") || n.contains("mockup") ||
+                    n.contains("shader") || n.contains("footage") || n.contains("print") || n.contains("audio") -> MasterDirectoryGroup.MEDIA_CREATOR
                 n.contains("energy") || n.contains("climate") || n.contains("auto") || n.contains("aviat") ||
                     n.contains("aerospace") || n.contains("maritime") || n.contains("manufact") ||
                     n.contains("agri") || n.contains("mining") || n.contains("logistics") ||
@@ -982,7 +1129,8 @@ object PivaMasterDirectoryEngine {
                 n.contains("science") || n.contains("space") || n.contains("gov") || n.contains("civic") ||
                     n.contains("educat") || "edu" in toks || n.contains("news") || n.contains("history") ||
                     n.contains("research") || n.contains("weather") || n.contains("geopolit") ||
-                    n.contains("policy") || "map" in toks || "maps" in toks -> MasterDirectoryGroup.CIVIC_SCIENCE
+                    n.contains("policy") || "map" in toks || "maps" in toks ||
+                    n.contains("archive") || n.contains("encyclopedia") || n.contains("accessib") -> MasterDirectoryGroup.CIVIC_SCIENCE
                 else -> MasterDirectoryGroup.LIFESTYLE
             }
         }
@@ -1015,6 +1163,196 @@ object PivaMasterDirectoryEngine {
                 }
             }
             .ifBlank { rawName }
+    }
+
+    /**
+     * Returns an authentic official government portal WebsiteSearchResult whenever the query
+     * references a country, province, state, capital, or government body so users always get
+     * a verified .gov / official civic portal right after the top 3 high-DA results.
+     */
+    fun findOfficialGovPortalForQuery(
+        rawQuery: String,
+        regionFilter: SearchRegionFilter = SearchRegionFilter.GLOBAL
+    ): WebsiteSearchResult? {
+        val q = rawQuery.trim().lowercase(Locale.US)
+        if (q.length < 2) return null
+
+        val govDirectory = listOf(
+            Triple(listOf("nepal", "kathmandu", "pokhara", "lalitpur", "biratnagar", "birgunj", "bharatpur"), "Government of Nepal — Official Portal", "https://nepal.gov.np/"),
+            Triple(listOf("koshi province", "koshi", "province 1"), "Office of Chief Minister — Koshi Province, Nepal", "https://ocmcm.koshi.gov.np/"),
+            Triple(listOf("madhesh province", "madhesh", "janakpur"), "Government of Madhesh Province, Nepal", "https://ocmcm.madhesh.gov.np/"),
+            Triple(listOf("bagmati province", "bagmati", "hetauda"), "Government of Bagmati Province, Nepal", "https://ocmcm.bagamati.gov.np/"),
+            Triple(listOf("gandaki province", "gandaki"), "Government of Gandaki Province, Nepal", "https://ocmcm.gandaki.gov.np/"),
+            Triple(listOf("lumbini province", "lumbini", "butwal"), "Government of Lumbini Province, Nepal", "https://ocmcm.lumbini.gov.np/"),
+            Triple(listOf("karnali province", "karnali", "surkhet"), "Government of Karnali Province, Nepal", "https://ocmcm.karnali.gov.np/"),
+            Triple(listOf("sudurpashchim", "sudurpaschim", "dhangadhi"), "Government of Sudurpashchim Province, Nepal", "https://ocmcm.sudurpashchim.gov.np/"),
+            Triple(listOf("india", "new delhi", "bharat"), "National Portal of India — Official Government", "https://www.india.gov.in/"),
+            Triple(listOf("maharashtra", "mumbai"), "Government of Maharashtra — Official Portal", "https://www.maharashtra.gov.in/"),
+            Triple(listOf("karnataka", "bengaluru", "bangalore"), "Government of Karnataka — Official Portal", "https://www.karnataka.gov.in/"),
+            Triple(listOf("tamil nadu", "chennai"), "Government of Tamil Nadu — Official Portal", "https://www.tn.gov.in/"),
+            Triple(listOf("uttar pradesh", "lucknow"), "Government of Uttar Pradesh — Official Portal", "https://up.gov.in/"),
+            Triple(listOf("united states", "usa", "u.s.a", "america", "us government"), "USA.gov — Official U.S. Government Portal", "https://www.usa.gov/"),
+            Triple(listOf("california", "sacramento", "los angeles", "san francisco"), "CA.gov — Official State of California Portal", "https://www.ca.gov/"),
+            Triple(listOf("texas", "austin", "houston", "dallas"), "Texas.gov — Official State of Texas Portal", "https://www.texas.gov/"),
+            Triple(listOf("new york state", "new york", "nyc"), "NY.gov — Official State of New York Portal", "https://www.ny.gov/"),
+            Triple(listOf("florida", "miami", "tallahassee"), "MyFlorida.com — Official State of Florida Portal", "https://www.myflorida.com/"),
+            Triple(listOf("united kingdom", "uk", "britain", "england", "london"), "GOV.UK — Official UK Government Services", "https://www.gov.uk/"),
+            Triple(listOf("scotland", "edinburgh"), "Scottish Government — Official Portal", "https://www.gov.scot/"),
+            Triple(listOf("canada", "ottawa"), "Canada.ca — Official Government of Canada", "https://www.canada.ca/"),
+            Triple(listOf("ontario", "toronto"), "Ontario.ca — Official Government of Ontario", "https://www.ontario.ca/"),
+            Triple(listOf("british columbia", "vancouver"), "Gov.bc.ca — Government of British Columbia", "https://www2.gov.bc.ca/"),
+            Triple(listOf("australia", "canberra", "sydney", "melbourne"), "Australia.gov.au — Official Australian Government", "https://www.australia.gov.au/"),
+            Triple(listOf("japan", "tokyo"), "Government of Japan — Official Portal", "https://www.japan.go.jp/"),
+            Triple(listOf("germany", "berlin"), "Federal Government of Germany — Official Portal", "https://www.bundesregierung.de/breg-en"),
+            Triple(listOf("france", "paris"), "Service-Public.fr — Official French Government", "https://www.service-public.fr/"),
+            Triple(listOf("singapore"), "Gov.sg — Official Government of Singapore", "https://www.gov.sg/"),
+            Triple(listOf("uae", "dubai", "abu dhabi", "united arab emirates"), "U.ae — Official Portal of the UAE Government", "https://u.ae/"),
+            Triple(listOf("china", "beijing"), "State Council of China — Official English Portal", "https://english.www.gov.cn/"),
+            Triple(listOf("south korea", "korea", "seoul"), "Korea.net — Official Republic of Korea Portal", "https://www.korea.net/"),
+            Triple(listOf("european union", "eu", "brussels"), "European Union — Official Website", "https://european-union.europa.eu/"),
+            Triple(listOf("pakistan", "islamabad"), "Government of Pakistan — Official Portal", "https://www.pakistan.gov.pk/"),
+            Triple(listOf("bangladesh", "dhaka"), "Bangladesh National Portal — Official Government", "https://bangladesh.gov.bd/"),
+            Triple(listOf("sri lanka", "colombo"), "Government of Sri Lanka — Official Portal", "https://www.gov.lk/"),
+            Triple(listOf("brazil", "brasilia"), "Gov.br — Official Government of Brazil", "https://www.gov.br/")
+        )
+
+        val matchedCuratedGov = govDirectory.firstOrNull { (keys, _, _) ->
+            keys.any { key ->
+                q == key || q.startsWith("$key ") || q.endsWith(" $key") || q.contains(" $key ")
+            }
+        }
+        if (matchedCuratedGov != null) {
+            val (_, title, url) = matchedCuratedGov
+            val dom = url.substringAfter("://").substringBefore("/").removePrefix("www.")
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = title,
+                snippet = "Official verified government portal ($dom) for civic services, ministries, legislation, and public announcements.",
+                urlOrDomain = url,
+                baseDomainAuthority = 0.97,
+                nodeWeight = 1.22
+            )
+            return WebsiteSearchResult(
+                id = "official_gov_${dom.hashCode()}",
+                title = title,
+                url = url,
+                domain = dom,
+                snippet = "Official verified government portal ($dom) providing public services, ministries, official notices, and civic records.",
+                sourceNode = "Official Government Portal",
+                faviconUrl = "https://$dom/favicon.ico",
+                tags = listOf("Official Gov", "Government", "Verified Authority"),
+                publishedHint = "Official Portal",
+                trustTier = TrustTier.VERIFIED_AUTHORITY,
+                score = score
+            )
+        }
+
+        // Fallback: search our 490-category directory for an exact .gov / .gov.* match for civic/agency queries
+        val dirHits = searchDirectory(rawQuery, regionFilter = regionFilter, maxResults = 16)
+        val govHit = dirHits.firstOrNull { site ->
+            val d = site.domain.lowercase(Locale.US)
+            d.endsWith(".gov") || d.contains(".gov.") || d.endsWith(".mil") || d.endsWith(".europa.eu") || d.endsWith(".int")
+        }
+        if (govHit != null) {
+            val score = Bm25RankingEngine.scoreDocument(
+                rawQuery = rawQuery,
+                title = "${govHit.brandName} — Official Government Portal",
+                snippet = "Official portal for ${govHit.brandName} (${govHit.domain}) in ${govHit.categoryName}.",
+                urlOrDomain = govHit.url,
+                baseDomainAuthority = 0.96,
+                nodeWeight = 1.18
+            )
+            return WebsiteSearchResult(
+                id = "dir_gov_${govHit.domain.hashCode()}",
+                title = "${govHit.brandName} — Official Portal",
+                url = govHit.url,
+                domain = govHit.domain,
+                snippet = "Official government & regulatory portal for ${govHit.brandName} (${govHit.domain}) — ${govHit.categoryName}.",
+                sourceNode = "Official Government Portal",
+                faviconUrl = "https://${govHit.domain}/favicon.ico",
+                tags = listOf("Official Gov", "Government", govHit.categoryName.take(24)),
+                publishedHint = "Official Portal",
+                trustTier = TrustTier.VERIFIED_AUTHORITY,
+                score = score
+            )
+        }
+        return null
+    }
+
+    /**
+     * Returns authentic official social pages (X, YouTube, Instagram, Facebook) for a searched
+     * company, brand, organization, or public figure indexed in the 490-category Master Directory.
+     */
+    fun findCompanyOrBrandSocialResults(
+        rawQuery: String,
+        maxProfiles: Int = 3
+    ): List<WebsiteSearchResult> {
+        val q = rawQuery.trim()
+        if (q.length < 2 || allSites.isEmpty()) return emptyList()
+        val exactBrand = lookupOfficialBrand(q)
+        val matched = buildList {
+            if (exactBrand != null) {
+                val withSocial = if (exactBrand.hasVerifiedSocialHandles()) {
+                    exactBrand
+                } else {
+                    lookupAllCategoriesForDomain(exactBrand.domain).firstOrNull { it.hasVerifiedSocialHandles() }
+                }
+                if (withSocial != null) add(withSocial)
+            }
+            val hits = searchDirectory(q, maxResults = 10)
+            for (h in hits) {
+                val withSocial = if (h.hasVerifiedSocialHandles()) {
+                    h
+                } else {
+                    lookupAllCategoriesForDomain(h.domain).firstOrNull { it.hasVerifiedSocialHandles() }
+                }
+                if (withSocial != null && none { it.domain == withSocial.domain }) {
+                    add(withSocial)
+                }
+            }
+        }.take(2)
+        if (matched.isEmpty()) return emptyList()
+
+        val out = mutableListOf<WebsiteSearchResult>()
+        val seenUrls = HashSet<String>()
+        for (site in matched) {
+            val profiles = listOfNotNull(
+                site.xProfileUrl()?.let { Triple("X", it, "${site.brandName} (${site.xHandle}) on X") },
+                site.youtubeProfileUrl()?.let { Triple("YouTube", it, "${site.brandName} (${site.youtubeHandle}) — Official YouTube") },
+                site.instagramProfileUrl()?.let { Triple("Instagram", it, "${site.brandName} (${site.instagramHandle}) on Instagram") },
+                site.facebookProfileUrl()?.let { Triple("Facebook", it, "${site.brandName} — Official Facebook Page") }
+            )
+            for ((platform, url, title) in profiles) {
+                if (out.size >= maxProfiles) break
+                if (!seenUrls.add(url.lowercase(Locale.US))) continue
+                val dom = url.substringAfter("://").substringBefore("/").removePrefix("www.")
+                val score = Bm25RankingEngine.scoreDocument(
+                    rawQuery = q,
+                    title = title,
+                    snippet = "Official $platform page for ${site.brandName} (${site.domain}) — updates, posts, and media.",
+                    urlOrDomain = url,
+                    baseDomainAuthority = 0.86,
+                    nodeWeight = 1.0
+                )
+                out.add(
+                    WebsiteSearchResult(
+                        id = "brand_social_${platform.lowercase(Locale.US)}_${url.hashCode()}",
+                        title = title,
+                        url = url,
+                        domain = dom,
+                        snippet = "Official $platform profile for ${site.brandName} (${site.domain}) with latest verified posts, announcements, and media.",
+                        sourceNode = "Official Social Profile",
+                        faviconUrl = "https://$dom/favicon.ico",
+                        tags = listOf("Social Page", platform, "Official Social"),
+                        publishedHint = "Official $platform",
+                        trustTier = TrustTier.VERIFIED_AUTHORITY,
+                        score = score
+                    )
+                )
+            }
+            if (out.size >= maxProfiles) break
+        }
+        return out
     }
 
     private fun compactAlphaNum(text: String): String =

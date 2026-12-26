@@ -2790,12 +2790,21 @@ class PivaCrawlerAndRankerTest {
             com.example.data.PivaMasterDirectoryEngine.loadFromStream(it)
         }
         val categories = com.example.data.PivaMasterDirectoryEngine.getAllCategories()
-        assertEquals("Must parse all 300 industry categories", 300, categories.size)
-        assertTrue("Must parse >= 18,000 curated websites (got $parsedCount)", parsedCount >= 18_000)
+        assertEquals("Must parse all 490 industry categories", 490, categories.size)
+        assertTrue("Must parse >= 24,000 curated websites (got $parsedCount)", parsedCount >= 24_000)
         assertEquals("Category 1 should be FINANCE & INVESTING", "FINANCE & INVESTING", categories.first().name)
         assertEquals("Category 230 should be CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", "CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", categories.first { it.id == 230 }.name)
         assertEquals("Category 267 should be GRAPHIC DESIGN, CANVA TEMPLATES, LOGOS, ICONS & VECTOR ART", "GRAPHIC DESIGN, CANVA TEMPLATES, LOGOS, ICONS & VECTOR ART", categories.first { it.id == 267 }.name)
-        assertEquals("Category 300 should be INTERNATIONAL ORGANIZATIONS, HUMANITARIAN AID & GLOBAL DATA", "INTERNATIONAL ORGANIZATIONS, HUMANITARIAN AID & GLOBAL DATA", categories.last().name)
+        assertEquals("Category 300 should be INTERNATIONAL ORGANIZATIONS, HUMANITARIAN AID & GLOBAL DATA", "INTERNATIONAL ORGANIZATIONS, HUMANITARIAN AID & GLOBAL DATA", categories.first { it.id == 300 }.name)
+        assertEquals("Category 301 should be LOGO MAKERS, BRAND KITS & IDENTITY MARKETPLACES", "LOGO MAKERS, BRAND KITS & IDENTITY MARKETPLACES", categories.first { it.id == 301 }.name)
+        assertEquals("Category 315 should be PRINT, PACKAGING, MERCH & POD FULFILLMENT", "PRINT, PACKAGING, MERCH & POD FULFILLMENT", categories.first { it.id == 315 }.name)
+        assertEquals("Category 316 should be AD NETWORKS, MEDIATION & APP-ADS.TXT COMPLIANCE", "AD NETWORKS, MEDIATION & APP-ADS.TXT COMPLIANCE", categories.first { it.id == 316 }.name)
+        assertEquals("Category 415 should be GLOBAL KNOWLEDGE PORTALS, ENCYCLOPEDIAS & FACT-CHECKERS", "GLOBAL KNOWLEDGE PORTALS, ENCYCLOPEDIAS & FACT-CHECKERS", categories.first { it.id == 415 }.name)
+        assertEquals("Category 416 should be CODEBASE KNOWLEDGE GRAPHS & CONTEXT MAPPING", "CODEBASE KNOWLEDGE GRAPHS & CONTEXT MAPPING", categories.first { it.id == 416 }.name)
+        assertEquals("Category 421 should be GLOBAL BREAKING NEWS & WIRE SERVICES", "GLOBAL BREAKING NEWS & WIRE SERVICES", categories.first { it.id == 421 }.name)
+        assertEquals("Category 460 should be GLOBAL DEVELOPMENT, AID, THINK TANKS & POLICY", "GLOBAL DEVELOPMENT, AID, THINK TANKS & POLICY", categories.first { it.id == 460 }.name)
+        assertEquals("Category 461 should be VENTURE CAPITAL, STARTUPS, M&A & DEALFLOW", "VENTURE CAPITAL, STARTUPS, M&A & DEALFLOW", categories.first { it.id == 461 }.name)
+        assertEquals("Category 490 should be SPORTS ANALYTICS, TACTICS, TRANSFERS & SCOUTING", "SPORTS ANALYTICS, TACTICS, TRANSFERS & SCOUTING", categories.last().name)
 
         // Verify comma-containing brands, slash aliases, and deep paths parsed intact
         assertNotNull("80,000 Hours brand with comma must be indexed", com.example.data.PivaMasterDirectoryEngine.lookupOfficialBrand("80,000 Hours"))
@@ -4361,7 +4370,654 @@ class PivaCrawlerAndRankerTest {
             ranked.first().score.totalScore > ranked.last().score.totalScore * 1.5
         )
     }
+
+    @Test
+    fun openSourceAiSearchEngine_embedsExpandsClassifiesAndReranksMultimodalWebImagesVideos() {
+        val v1 = com.example.data.PivaOpenSourceAiSearchEngine.encodeSemanticVector256("mount everest nepal himalayas trekking guide")
+        val v2 = com.example.data.PivaOpenSourceAiSearchEngine.encodeSemanticVector256("nepal himalayan mountains everest base camp")
+        val v3 = com.example.data.PivaOpenSourceAiSearchEngine.encodeSemanticVector256("javascript webpack bundle configuration")
+
+        val simRelated = com.example.data.PivaOpenSourceAiSearchEngine.cosineSimilarity256(v1, v2)
+        val simUnrelated = com.example.data.PivaOpenSourceAiSearchEngine.cosineSimilarity256(v1, v3)
+        assertTrue("Related vector similarity ($simRelated) must exceed unrelated ($simUnrelated)", simRelated > simUnrelated + 0.12)
+
+        val expanded = com.example.data.PivaOpenSourceAiSearchEngine.expandQueryForHighRecall("ai search ranking")
+        assertTrue("Expanded query should include semantic expansion terms", expanded.semanticExpansionTerms.isNotEmpty())
+
+        assertEquals(
+            com.example.data.PivaOpenSourceAiSearchEngine.PageContentClass.DEEP_ARTICLE_POST,
+            com.example.data.PivaOpenSourceAiSearchEngine.classifyPageContent(
+                url = "https://travel.example.com/2026/05/complete-nepal-everest-trekking-post",
+                title = "Complete Nepal Everest Trekking Guide",
+                snippet = "Detailed guide covering permits, routes, and altitude acclimatization in Nepal."
+            )
+        )
+        assertEquals(
+            com.example.data.PivaOpenSourceAiSearchEngine.PageContentClass.DIRECTORY_HOMEPAGE,
+            com.example.data.PivaOpenSourceAiSearchEngine.classifyPageContent(
+                url = "https://travel.example.com/",
+                title = "Travel Portal",
+                snippet = "Home page"
+            )
+        )
+
+        val baseScore = com.example.data.Bm25RankingEngine.scoreDocument(
+            rawQuery = "nepal himalayas travel guide",
+            title = "Nepal Travel",
+            snippet = "Travel information",
+            urlOrDomain = "https://travel.example.com"
+        )
+        val homepageStub = com.example.data.WebsiteSearchResult(
+            id = "home_stub",
+            title = "Travel Portal Home",
+            url = "https://travel.example.com/",
+            domain = "travel.example.com",
+            snippet = "Welcome to Travel Portal.",
+            sourceNode = "Directory",
+            faviconUrl = null,
+            score = baseScore
+        )
+        val deepPost = com.example.data.WebsiteSearchResult(
+            id = "deep_post",
+            title = "Nepal Himalayas Travel Guide & Kathmandu Heritage Post",
+            url = "https://travel.example.com/blog/nepal-himalayas-travel-guide",
+            domain = "travel.example.com",
+            snippet = "Comprehensive post covering Nepal Himalayas trekking, Kathmandu Durbar Square, Pokhara lakes, and Everest routes.",
+            sourceNode = "Live RSS Post",
+            faviconUrl = null,
+            tags = listOf("Live Post", "Meta Verified"),
+            score = baseScore
+        )
+        val rerankedWebs = com.example.data.PivaOpenSourceAiSearchEngine.rerankWebsitesWithOpenSourceAi(
+            rawQuery = "nepal himalayas travel guide",
+            websites = listOf(homepageStub, deepPost),
+            extraSemanticBoostTerms = listOf("Kathmandu", "Everest")
+        )
+        assertEquals("Deep post must outrank bare homepage stub", "deep_post", rerankedWebs.first().id)
+
+        val imgBad = com.example.data.ImageSearchResult(
+            id = "img_bad",
+            title = "Generic Office Icon",
+            imageUrl = "https://cdn.example.com/icon.png",
+            thumbnailUrl = "https://cdn.example.com/icon.png",
+            sourcePageUrl = "https://example.com/",
+            domain = "example.com",
+            width = 120,
+            height = 120,
+            mimeType = "image/png",
+            authorOrLicense = "Icon",
+            sourceNode = "example.com",
+            score = 80.0
+        )
+        val imgGood = com.example.data.ImageSearchResult(
+            id = "img_good",
+            title = "Mount Everest Sunrise Over Nepal Himalayas",
+            imageUrl = "https://images.unsplash.com/photo-nepal-everest",
+            thumbnailUrl = "https://images.unsplash.com/photo-nepal-everest",
+            sourcePageUrl = "https://unsplash.com/photos/nepal-everest",
+            domain = "unsplash.com",
+            width = 1600,
+            height = 1066,
+            mimeType = "image/jpeg",
+            authorOrLicense = "Unsplash",
+            sourceNode = "unsplash.com",
+            score = 80.0
+        )
+        val rerankedImgs = com.example.data.PivaOpenSourceAiSearchEngine.rerankImagesWithOpenSourceAi(
+            rawQuery = "nepal himalayas",
+            images = listOf(imgBad, imgGood),
+            extraSemanticBoostTerms = listOf("Everest", "sunrise")
+        )
+        assertEquals("High-res semantically relevant Unsplash photo must rank #1", "img_good", rerankedImgs.first().id)
+
+        val vidUnrelated = com.example.data.VideoSearchResult(
+            id = "vid_bad",
+            title = "Excel Pivot Table Basics",
+            description = "Spreadsheet tutorial",
+            thumbnailUrl = "",
+            videoPageUrl = "https://example.com/video/1",
+            directStreamUrl = null,
+            creator = "OfficeChannel",
+            durationOrFormat = "4:00",
+            viewsOrDownloads = "100",
+            publishedDate = "2024",
+            sourceNode = "Web",
+            score = 80.0
+        )
+        val vidGood = com.example.data.VideoSearchResult(
+            id = "vid_good",
+            title = "Nepal Himalayas 4K Drone Documentary — Everest & Kathmandu",
+            description = "Explore Nepal Himalayas, Mount Everest, and Kathmandu valley in 4K.",
+            thumbnailUrl = "https://i.ytimg.com/vi/abc12345678/hqdefault.jpg",
+            videoPageUrl = "https://www.youtube.com/watch?v=abc12345678",
+            directStreamUrl = "https://www.youtube.com/watch?v=abc12345678",
+            creator = "Himalaya Films",
+            durationOrFormat = "14:22",
+            viewsOrDownloads = "250K views",
+            publishedDate = "2026",
+            sourceNode = "YouTube",
+            score = 80.0
+        )
+        val rerankedVids = com.example.data.PivaOpenSourceAiSearchEngine.rerankVideosWithOpenSourceAi(
+            rawQuery = "nepal himalayas",
+            videos = listOf(vidUnrelated, vidGood),
+            extraSemanticBoostTerms = listOf("Everest", "Kathmandu")
+        )
+        assertEquals("Relevant HD YouTube video must rank #1", "vid_good", rerankedVids.first().id)
+    }
+
+    @Test
+    fun continuousCrawler_parsesSitemapsAndRssAtomWholePostsWithImagesAndVideos() {
+        val sitemapXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+              <url><loc>https://techsite.example.com/2026/05/ai-search-indexing-post</loc></url>
+              <url><loc>https://techsite.example.com/login</loc></url>
+              <url><loc>https://techsite.example.com/articles/open-source-crawlers</loc></url>
+            </urlset>
+        """.trimIndent()
+        val parsedUrls = com.example.data.PivaContinuousCrawlerEngine.parseSitemapXml(sitemapXml)
+        assertTrue("Must extract deep article URL from sitemap", parsedUrls.contains("https://techsite.example.com/2026/05/ai-search-indexing-post"))
+        assertTrue("Must extract second article URL from sitemap", parsedUrls.contains("https://techsite.example.com/articles/open-source-crawlers"))
+        assertFalse("Must exclude /login utility path", parsedUrls.any { it.contains("/login") })
+
+        val rssXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+              <channel>
+                <title>Global Science Post</title>
+                <item>
+                  <title>James Webb Telescope Discovers Exoplanet Atmosphere</title>
+                  <link>https://science.example.org/posts/jwst-exoplanet-atmosphere</link>
+                  <description><![CDATA[<p>New spectroscopy reveals carbon dioxide and water vapor in a distant world.</p><img src="https://cdn.science.example.org/jwst-photo.jpg" /><iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>]]></description>
+                  <media:content url="https://cdn.science.example.org/jwst-hero.jpg" medium="image" />
+                  <pubDate>2026-05-12</pubDate>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+        val feedPosts = com.example.data.PivaContinuousCrawlerEngine.parseRssOrAtomFeedPosts(rssXml)
+        assertEquals(1, feedPosts.size)
+        val post = feedPosts.first()
+        assertEquals("https://science.example.org/posts/jwst-exoplanet-atmosphere", post.url)
+        assertTrue(post.title.contains("James Webb Telescope"))
+        assertTrue(post.description.contains("spectroscopy"))
+        assertTrue("Feed post must extract image URLs", post.imageUrls.any { it.contains("jwst-hero.jpg") || it.contains("jwst-photo.jpg") })
+        assertTrue("Feed post must extract embedded YouTube video", post.videoUrls.any { it.contains("youtube.com/watch?v=dQw4w9WgXcQ") })
+    }
+
+    @Test
+    fun multiSourceHeadMetadataParser_readsDublinCoreJsonLdAndInvertedAttributeOrders() {
+        val html = """
+            <html>
+            <head>
+              <meta content="Nepal Biodiversity &amp; Conservation Atlas" name="DC.title" />
+              <meta content="Comprehensive peer-reviewed overview of Himalayan biodiversity, protected national parks, and wildlife corridors across Nepal." name="DC.description" />
+              <link rel="image_src" href="https://cdn.atlas.example.org/nepal-rhino.jpg" />
+              <script type="application/ld+json">
+                {"@context":"https://schema.org","@type":"Article","headline":"Nepal Biodiversity Atlas","datePublished":"2026-04-18T10:00:00Z"}
+              </script>
+            </head>
+            </html>
+        """.trimIndent()
+        val meta = com.example.data.remote.PivaLiveWebSearchCrawler.parseHeadTitleAndMetaDescription(
+            url = "https://atlas.example.org/nepal-biodiversity",
+            headHtml = html
+        )
+        assertEquals("Nepal Biodiversity & Conservation Atlas", meta.title)
+        assertTrue("Must read inverted-order Dublin Core description", meta.metaDescription.contains("Himalayan biodiversity"))
+        assertEquals("https://cdn.atlas.example.org/nepal-rhino.jpg", meta.ogImageUrl)
+        assertEquals("2026-04-18", meta.publishedHint)
+    }
+
+    @Test
+    fun geminiMultimodalRerankParser_extractsRankedUrlsMediaBoostTermsAndRelatedQueries() {
+        val score = com.example.data.Bm25RankingEngine.scoreDocument("nepal", "Nepal", "Country", "https://example.com")
+        val candidates = listOf(
+            com.example.data.WebsiteSearchResult("0", "Generic Home", "https://generic.example.com/", "generic.example.com", "Home", "Web", null, score = score),
+            com.example.data.WebsiteSearchResult("1", "Nepal - Wikipedia", "https://en.wikipedia.org/wiki/Nepal", "en.wikipedia.org", "Himalayan nation", "Web", null, score = score),
+            com.example.data.WebsiteSearchResult("2", "Nepal | Britannica", "https://www.britannica.com/place/Nepal", "britannica.com", "Encyclopedia entry", "Web", null, score = score)
+        )
+        val rawJson = """
+            {
+              "ranked_indices": [1, 2, 0],
+              "media_boost_terms": ["Mount Everest", "Kathmandu", "Pokhara", "Himalayas"],
+              "related_queries": ["Nepal tourism guide", "Nepal geography facts"],
+              "intent_summary": "Overview of Nepal geography, culture, and landmarks."
+            }
+        """.trimIndent()
+        val parsed = com.example.data.remote.PivaAiAssistantAndResearchEngine.parseGeminiMultimodalRerankJson(rawJson, candidates)
+        assertNotNull(parsed)
+        assertEquals(
+            listOf("https://en.wikipedia.org/wiki/Nepal", "https://www.britannica.com/place/Nepal", "https://generic.example.com/"),
+            parsed!!.rankedUrls
+        )
+        assertTrue(parsed.mediaBoostTerms.contains("Mount Everest"))
+        assertEquals(2, parsed.relatedQueries.size)
+        assertTrue(parsed.intentSummary.contains("Nepal"))
+    }
+
+    @Test
+    fun creativeAssetsCategories301to315_andDetailedImageVideoNewsSitemapParser_workEndToEnd() {
+        val masterFile = java.io.File("src/main/assets/piva_master_web_directory.txt")
+            .takeIf { it.exists() }
+            ?: java.io.File("app/src/main/assets/piva_master_web_directory.txt")
+        masterFile.inputStream().use { com.example.data.PivaMasterDirectoryEngine.loadFromStream(it) }
+
+        // Verify all 15 new Creative Assets categories (301..315) are mapped & searchable
+        val expectedCreativeSites = listOf(
+            301 to "looka.com",
+            302 to "storyblocks.com",
+            303 to "iconscout.com",
+            304 to "freepik.com",
+            305 to "polyhaven.com",
+            306 to "fontshare.com",
+            307 to "coolors.co",
+            308 to "ui.shadcn.com",
+            309 to "themeforest.net",
+            310 to "cloudinary.com",
+            311 to "firefly.adobe.com",
+            312 to "shadertoy.com",
+            313 to "photopea.com",
+            314 to "blackmagicdesign.com",
+            315 to "printful.com"
+        )
+        for ((catId, expectedDomain) in expectedCreativeSites) {
+            val sites = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(catId)
+            assertTrue(
+                "Category $catId must contain $expectedDomain (got ${sites.take(5).map { it.domain }})",
+                sites.any { it.domain.equals(expectedDomain, ignoreCase = true) }
+            )
+        }
+
+        // Verify Creative Assets semantic expansion
+        val expanded = com.example.data.PivaOpenSourceAiSearchEngine.expandQueryForHighRecall("svg logo vector icon")
+        assertTrue("Semantic expansion must include creative terms", expanded.semanticExpansionTerms.isNotEmpty())
+
+        // Verify <sitemapindex> parsing prioritizes post/image/video/asset sitemaps
+        val sitemapIndexXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+              <sitemap><loc>https://assets.example.com/sitemap-misc.xml</loc></sitemap>
+              <sitemap><loc>https://assets.example.com/sitemap-vectors.xml</loc></sitemap>
+              <sitemap><loc>https://assets.example.com/sitemap-videos.xml.gz</loc></sitemap>
+              <sitemap><loc>https://assets.example.com/post-sitemap.xml</loc></sitemap>
+            </sitemapindex>
+        """.trimIndent()
+        val (childSitemaps, idxEntries) = com.example.data.PivaContinuousCrawlerEngine.parseDetailedSitemapXml(sitemapIndexXml)
+        assertTrue("Sitemap index must extract child sitemaps", childSitemaps.size == 4)
+        assertTrue("Child sitemaps must include vectors & videos", childSitemaps.any { it.contains("sitemap-vectors.xml") } && childSitemaps.any { it.contains("sitemap-videos.xml.gz") })
+        assertTrue("Sitemap index should not emit fake page entries", idxEntries.isEmpty())
+
+        // Verify <urlset> with Google Image Sitemap, Video Sitemap, and News Sitemap tags
+        val urlsetXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+                    xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
+                    xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"
+                    xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">
+              <url>
+                <loc>https://freepik.com/free-vector/minimalist-mountain-logo-kit_9921</loc>
+                <lastmod>2026-04-20</lastmod>
+                <news:news><news:title>Minimalist Mountain Logo Vector Kit</news:title></news:news>
+                <image:image>
+                  <image:loc>https://img.freepik.com/free-vector/mountain-logo.jpg</image:loc>
+                  <image:title>Minimalist Mountain Logo Vector</image:title>
+                  <image:caption>Scalable SVG mountain brand identity badge</image:caption>
+                </image:image>
+                <video:video>
+                  <video:thumbnail_loc>https://cdn.freepik.com/videos/mountain-logo-motion.jpg</video:thumbnail_loc>
+                  <video:title>Animated Mountain Logo Reveal 4K</video:title>
+                  <video:description>Royalty-free 4K animated logo intro reveal footage</video:description>
+                  <video:content_loc>https://cdn.freepik.com/videos/mountain-logo-motion.mp4</video:content_loc>
+                </video:video>
+              </url>
+            </urlset>
+        """.trimIndent()
+        val (noChildren, entries) = com.example.data.PivaContinuousCrawlerEngine.parseDetailedSitemapXml(urlsetXml)
+        assertTrue("Urlset should have no child sitemaps", noChildren.isEmpty())
+        assertEquals(1, entries.size)
+        val entry = entries.first()
+        assertEquals("https://freepik.com/free-vector/minimalist-mountain-logo-kit_9921", entry.url)
+        assertEquals("Minimalist Mountain Logo Vector Kit", entry.titleHint)
+        assertEquals("2026-04-20", entry.lastMod)
+        assertEquals(1, entry.images.size)
+        assertEquals("https://img.freepik.com/free-vector/mountain-logo.jpg", entry.images.first().first)
+        assertEquals(1, entry.videos.size)
+        assertEquals("Animated Mountain Logo Reveal 4K", entry.videos.first().title)
+        assertEquals("https://cdn.freepik.com/videos/mountain-logo-motion.mp4", entry.videos.first().contentOrPlayerUrl)
+
+        val humanized = com.example.data.PivaContinuousCrawlerEngine.humanizeUrlSlug("https://coolors.co/palettes/trending-neon-gradients.html")
+        assertEquals("Trending Neon Gradients", humanized)
+    }
+
+    @Test
+    fun masterDirectory415Categories_domainAuthorityRanking_andRichSummarySynthesis_workReliably() {
+        val masterFile = java.io.File("src/main/assets/piva_master_web_directory.txt")
+            .takeIf { it.exists() }
+            ?: java.io.File("app/src/main/assets/piva_master_web_directory.txt")
+        masterFile.inputStream().use { com.example.data.PivaMasterDirectoryEngine.loadFromStream(it) }
+
+        // 1. Verify representative sites across Categories 316..415
+        val sampledNewCategories = listOf(
+            316 to "admob.google.com",
+            317 to "sqlite.org",
+            346 to "docs.yjs.dev",
+            352 to "llvm.org",
+            363 to "ghostty.org",
+            366 to "juce.com",
+            368 to "lean-lang.org",
+            372 to "proxmox.com",
+            382 to "ollama.com",
+            386 to "openquantumsafe.org",
+            392 to "vespa.ai",
+            394 to "neo4j.com",
+            397 to "qdrant.tech",
+            404 to "kubernetes.io",
+            415 to "britannica.com"
+        )
+        for ((catId, expectedDomain) in sampledNewCategories) {
+            val sites = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(catId)
+            assertTrue(
+                "Category $catId must contain $expectedDomain (got ${sites.take(5).map { it.domain }})",
+                sites.any { it.domain.equals(expectedDomain, ignoreCase = true) }
+            )
+        }
+
+        // 2. Verify Domain-Authority-first ranking puts Wikipedia / Britannica / Official above low-DA blogs
+        fun mkWeb(
+            id: String,
+            title: String,
+            url: String,
+            domain: String,
+            snippet: String,
+            sourceNode: String = "Live Web Search",
+            tags: List<String> = emptyList()
+        ) = com.example.data.WebsiteSearchResult(
+            id = id,
+            title = title,
+            url = url,
+            domain = domain,
+            snippet = snippet,
+            sourceNode = sourceNode,
+            faviconUrl = "https://$domain/favicon.ico",
+            tags = tags,
+            score = com.example.data.Bm25RankingEngine.scoreDocument(
+                rawQuery = "quantum computing",
+                title = title,
+                snippet = snippet,
+                urlOrDomain = url
+            )
+        )
+
+        val daPool = listOf(
+            mkWeb(
+                id = "low_da_blog",
+                title = "Quantum Computing Thoughts",
+                url = "https://random-notes-99.example/quantum-computing",
+                domain = "random-notes-99.example",
+                snippet = "Quantum computing is interesting and uses qubits to solve problems in physics."
+            ),
+            mkWeb(
+                id = "wiki_qc",
+                title = "Quantum computing — Wikipedia",
+                url = "https://en.wikipedia.org/wiki/Quantum_computing",
+                domain = "en.wikipedia.org",
+                snippet = "Quantum computing is a multidisciplinary field comprising aspects of computer science, physics, and mathematics that utilizes quantum mechanics to solve complex problems.",
+                sourceNode = "Wikipedia Live",
+                tags = listOf("Encyclopedia", "Wikipedia")
+            ),
+            mkWeb(
+                id = "brit_qc",
+                title = "Quantum computing | Britannica",
+                url = "https://www.britannica.com/technology/quantum-computer",
+                domain = "britannica.com",
+                snippet = "Quantum computer, device that exploits quantum mechanical phenomena such as superposition and entanglement to perform calculations.",
+                sourceNode = "Britannica Live",
+                tags = listOf("Encyclopedia", "Britannica")
+            )
+        )
+        val rankedDa = com.example.data.PivaSearchRankerV6.rankCandidates(
+            rawQuery = "quantum computing",
+            candidates = daPool,
+            detectedLens = com.example.data.PivaFocusLens.ACADEMIC
+        )
+        assertTrue(
+            "Top 2 must be Wikipedia & Britannica (got ${rankedDa.take(2).map { it.domain }})",
+            rankedDa.take(2).all { it.domain.contains("wikipedia.org") || it.domain.contains("britannica.com") }
+        )
+
+        // 3. Verify grounded top summary ALWAYS synthesizes rich factual data even when knowledgeOverview is null
+        val synthesizedOverview = com.example.data.remote.PivaLiveWebSearchCrawler.enrichOrSynthesizeKnowledgeOverview(
+            coreSubject = "quantum computing",
+            existingOverview = null,
+            rankedWebsites = rankedDa,
+            crawledSnapshots = emptyList()
+        )
+        assertNotNull("Synthesized KnowledgeOverview must not be null when authoritative results exist", synthesizedOverview)
+        assertTrue(
+            "Synthesized overview must contain factual quantum mechanics text",
+            synthesizedOverview!!.encyclopedicSummary.contains("quantum", ignoreCase = true) &&
+                synthesizedOverview.encyclopedicSummary.length >= 60
+        )
+
+        val rankedDocs = rankedDa.mapIndexed { idx, site ->
+            com.example.data.remote.RankedPivaDocument(
+                document = com.example.data.remote.CloudSearchDocument(
+                    id = site.id,
+                    url = site.url,
+                    canonicalUrl = site.url,
+                    domain = site.domain,
+                    title = site.title,
+                    snippet = site.snippet,
+                    sourceType = if (site.domain.contains("wikipedia") || site.domain.contains("britannica")) "encyclopedia" else "web",
+                    platform = site.sourceNode
+                ),
+                scores = com.example.data.remote.DocumentScores(
+                    relevance = 94 - idx * 3,
+                    authority = 96 - idx * 4,
+                    freshness = 90,
+                    trustScore = 96 - idx * 3,
+                    finalRankScore = 95 - idx * 5
+                ),
+                trustReasons = listOf("High Domain Authority"),
+                whyRankedHigh = listOf("Primary Encyclopedia Source"),
+                trustTierLabel = "Tier 1 Authority"
+            )
+        }
+        val topSummary = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.synthesizeGroundedTopSummary(
+            query = "quantum computing",
+            rankedResults = rankedDocs,
+            knowledgeOverview = null,
+            latestNewsItems = listOf(
+                com.example.data.NewsSearchResult(
+                    id = "news_qc_1",
+                    title = "Breakthrough error-corrected quantum computing chip passes 100-qubit milestone",
+                    url = "https://www.reuters.com/technology/quantum-computing-milestone",
+                    domain = "reuters.com",
+                    summary = "Researchers verified lower logical error rates across scalable superconducting qubits.",
+                    authorOrOutlet = "Reuters",
+                    publishedDate = "Today",
+                    engagementLabel = "Verified @Reuters",
+                    sourceNode = "460-Category Live Newsroom",
+                    score = 98.0
+                )
+            )
+        )
+        assertFalse(
+            "Summary must NEVER fall back to thin generic placeholder when real snippets exist",
+            topSummary.overviewParagraph.contains("live overview compiled from", ignoreCase = true)
+        )
+        assertTrue(
+            "Summary must contain citation-grounded factual sentences and latest news update (got: ${topSummary.overviewParagraph})",
+            topSummary.overviewParagraph.contains("[1]") &&
+                topSummary.overviewParagraph.contains("quantum", ignoreCase = true) &&
+                topSummary.overviewParagraph.contains("Reuters", ignoreCase = true)
+        )
+
+        // 4. Verify Categories 416..460 including pipe-delimited Verified Newsrooms & Social Handles
+        val sampled460 = listOf(
+            416 to "sourcegraph.com",
+            417 to "cursor.com",
+            418 to "docs.livekit.io",
+            419 to "unsloth.ai",
+            420 to "n8n.io",
+            421 to "bbc.com",
+            424 to "onlinekhabar.com",
+            439 to "kantipurtv.com",
+            451 to "semianalysis.com",
+            460 to "devex.com"
+        )
+        for ((catId, expectedDomain) in sampled460) {
+            val sites = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(catId)
+            assertTrue(
+                "Category $catId must contain $expectedDomain (got ${sites.take(5).map { it.domain }})",
+                sites.any { it.domain.equals(expectedDomain, ignoreCase = true) }
+            )
+        }
+        val bbc = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(421)
+            .firstOrNull { it.domain.equals("bbc.com", ignoreCase = true) }
+        assertNotNull("BBC News must be parsed in Category 421", bbc)
+        assertTrue("BBC News must have verified social handles", bbc!!.hasVerifiedSocialHandles())
+        assertEquals("@BBCWorld", bbc.xHandle)
+        assertTrue("BBC YouTube profile URL must be resolved", bbc.youtubeProfileUrl()?.contains("youtube.com") == true)
+
+        val nepalOutlets = com.example.data.PivaMasterDirectoryEngine.findVerifiedNewsroomsWithSocialHandles(
+            query = "nepal news",
+            region = com.example.data.SearchRegionFilter.NEPAL,
+            limit = 5
+        )
+        assertTrue("Verified Nepal newsrooms must be returned", nepalOutlets.isNotEmpty())
+        assertTrue(
+            "Verified newsroom count across Categories 421..460 must be >= 500",
+            com.example.data.PivaMasterDirectoryEngine.getVerifiedNewsroomsWithSocialHandlesCount() >= 500
+        )
+        assertEquals(
+            "Newsroom domains in Categories 421..490 must get 3-hour high-frequency recrawl cadence",
+            3,
+            com.example.data.PivaContinuousCrawlerEngine.computeRecrawlIntervalHours("onlinekhabar.com")
+        )
+    }
+
+    @Test
+    fun masterDirectory490_structuredTierOrdering_govPortals_companySocials_and24x7Crawler_work() {
+        val masterFile = java.io.File("src/main/assets/piva_master_web_directory.txt")
+            .takeIf { it.exists() }
+            ?: java.io.File("app/src/main/assets/piva_master_web_directory.txt")
+        masterFile.inputStream().use { com.example.data.PivaMasterDirectoryEngine.loadFromStream(it) }
+
+        // 1. Verify representative domains across Categories 461..490 + 3h recrawl interval
+        val sampled490 = listOf(
+            461 to "strictlyvc.com",
+            466 to "spacenews.com",
+            470 to "formula1.com",
+            480 to "msf.org",
+            490 to "theanalyst.com"
+        )
+        for ((catId, expectedDomain) in sampled490) {
+            val sites = com.example.data.PivaMasterDirectoryEngine.getSitesInCategory(catId)
+            assertTrue(
+                "Category $catId must contain $expectedDomain (got ${sites.take(5).map { it.domain }})",
+                sites.any { it.domain.equals(expectedDomain, ignoreCase = true) }
+            )
+        }
+        assertEquals(
+            "Category 466 domain must get 3-hour high-frequency recrawl cadence",
+            3,
+            com.example.data.PivaContinuousCrawlerEngine.computeRecrawlIntervalHours("spacenews.com")
+        )
+
+        // 2. Official Government Portal detection for countries, provinces & states
+        val nepalGov = com.example.data.PivaMasterDirectoryEngine.findOfficialGovPortalForQuery("Nepal")
+        assertNotNull("Nepal query must resolve official Nepal government portal", nepalGov)
+        assertTrue("Nepal gov URL must be nepal.gov.np", nepalGov!!.domain.contains("nepal.gov.np"))
+
+        val koshiGov = com.example.data.PivaMasterDirectoryEngine.findOfficialGovPortalForQuery("Koshi Province")
+        assertNotNull("Koshi Province query must resolve provincial gov portal", koshiGov)
+        assertTrue("Koshi gov URL must be koshi.gov.np", koshiGov!!.domain.contains("koshi.gov.np"))
+
+        val caGov = com.example.data.PivaMasterDirectoryEngine.findOfficialGovPortalForQuery("California")
+        assertNotNull("California query must resolve ca.gov", caGov)
+        assertEquals("ca.gov", caGov!!.domain)
+
+        // 3. Official Company / Brand Social Pages lookup
+        val spacexSocials = com.example.data.PivaMasterDirectoryEngine.findCompanyOrBrandSocialResults("SpaceX", maxProfiles = 3)
+        assertTrue("SpaceX query must surface verified social profiles", spacexSocials.isNotEmpty())
+        assertTrue(
+            "Social profiles must point to official social platforms",
+            spacexSocials.all { it.domain in setOf("x.com", "youtube.com", "instagram.com", "facebook.com") }
+        )
+
+        // 4. Structured Tier Ordering: Pos 1-3 High-DA -> Pos 4 Official .gov -> Latest Posts -> Latest News -> Social
+        fun mkSite(
+            id: String,
+            title: String,
+            url: String,
+            domain: String,
+            sourceNode: String,
+            publishedHint: String = "",
+            tags: List<String> = emptyList(),
+            totalScore: Double = 80.0
+        ) = com.example.data.WebsiteSearchResult(
+            id = id,
+            title = title,
+            url = url,
+            domain = domain,
+            snippet = "$title comprehensive guide and live updates.",
+            sourceNode = sourceNode,
+            faviconUrl = "https://$domain/favicon.ico",
+            publishedHint = publishedHint,
+            tags = tags,
+            score = com.example.data.ScoreBreakdown(
+                bm25Score = 10.0,
+                titleMatchBoost = 2.0,
+                domainAuthority = 0.90,
+                matchedTerms = listOf("nepal"),
+                trustScorePercent = 94,
+                accuracyConfidencePercent = 95,
+                searchIntent = "General",
+                totalScore = totalScore
+            )
+        )
+
+        val mixed = listOf(
+            mkSite("social_1", "Nepal on X", "https://x.com/visitnepal", "x.com", "Official Social Profile", tags = listOf("Official Social"), totalScore = 99.0),
+            mkSite("news_1", "Nepal Tourism Hits Record High", "https://www.reuters.com/world/asia-pacific/nepal-tourism-2026", "reuters.com", "Live Newsroom", publishedHint = "Today", tags = listOf("Latest News"), totalScore = 97.0),
+            mkSite("post_1", "Today's Trekking Route Guide in Nepal", "https://blog.himalaya.org/2026/nepal-trekking-guide", "blog.himalaya.org", "Today's Post • 24/7 Crawler", publishedHint = "Today's Post", tags = listOf("Today's Post"), totalScore = 96.0),
+            mkSite("da_1", "Nepal — Wikipedia", "https://en.wikipedia.org/wiki/Nepal", "en.wikipedia.org", "Wikipedia Live", tags = listOf("Encyclopedia"), totalScore = 95.0),
+            mkSite("da_2", "Nepal | Britannica", "https://www.britannica.com/place/Nepal", "britannica.com", "Britannica Live", tags = listOf("Encyclopedia"), totalScore = 94.0),
+            mkSite("da_3", "Welcome Nepal — Official Tourism Board", "https://www.welcomenepal.com", "welcomenepal.com", "Official Site", tags = listOf("Official"), totalScore = 93.0),
+            mkSite("gov_1", "Government of Nepal — Official Portal", "https://nepal.gov.np", "nepal.gov.np", "Official Government Portal", tags = listOf("Official Gov", ".gov"), totalScore = 92.0)
+        )
+
+        val ordered = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("Nepal", mixed)
+        assertEquals(7, ordered.size)
+        // Positions 1, 2, 3 = High-DA non-social
+        assertEquals("en.wikipedia.org", ordered[0].domain)
+        assertEquals("britannica.com", ordered[1].domain)
+        assertEquals("welcomenepal.com", ordered[2].domain)
+        // Position 4 = Official .gov portal
+        assertEquals("nepal.gov.np", ordered[3].domain)
+        // Position 5 = Latest Post / Today's Post
+        assertEquals("blog.himalaya.org", ordered[4].domain)
+        // Position 6 = Latest News
+        assertEquals("reuters.com", ordered[5].domain)
+        // Position 7 = Official Social Page
+        assertEquals("x.com", ordered[6].domain)
+
+        // 5. Today's Post detection & HTML social profile crawling
+        assertTrue(com.example.data.PivaContinuousCrawlerEngine.isPublishedTodayHint("Today"))
+        val socialCount = com.example.data.PivaContinuousCrawlerEngine.extractAndIndexSocialProfilesFromHtml(
+            pageUrl = "https://acme-robotics.example",
+            title = "Acme Robotics",
+            domainHost = "acme-robotics.example",
+            rawHtml = """<a href="https://x.com/acmerobotics_test99">X</a><a href="https://youtube.com/@acmerobotics_test99">YT</a>""",
+            categoryHint = "ROBOTICS"
+        )
+        assertTrue("Crawler must extract & index official social pages from HTML", socialCount >= 2)
+    }
 }
+
 
 
 

@@ -736,7 +736,9 @@ private fun SplitWebPane(
                             (view as? WebView)?.let { SafeWebViewSupport.loadUrlIfChanged(it, activeUrl) }
                         },
                         onRelease = { view ->
-                            (view as? WebView)?.let { SafeWebViewSupport.destroySafely(it) }
+                            (view as? WebView)?.let {
+                                SafeWebViewSupport.destroySafely(it, rendererAlreadyGone = SafeWebViewSupport.isWebViewRendererUnsafe() || renderCrashed)
+                            }
                         }
                     )
                 }

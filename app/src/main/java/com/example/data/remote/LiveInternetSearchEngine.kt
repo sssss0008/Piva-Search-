@@ -13,6 +13,7 @@ import com.example.data.VideoSearchResult
 import com.example.data.WebsiteSearchResult
 import com.example.data.local.IndexedDocumentEntity
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -134,7 +135,7 @@ class LiveInternetSearchEngine {
         val mAttrRegex = Regex("""\bm\s*=\s*["'](\{[^"']*&quot;murl&quot;[^"']*\})["']""", RegexOption.IGNORE_CASE)
         var idx = 0
         for (match in mAttrRegex.findAll(html)) {
-            if (out.size >= 24) break
+            if (out.size >= 48) break
             val decodedJson = match.groupValues[1]
                 .replace("&quot;", "\"")
                 .replace("&amp;", "&")
@@ -191,7 +192,7 @@ class LiveInternetSearchEngine {
         val dataRegex = Regex("""data\s*=\s*(?:'(\{[^']*imgurl[^']*\})'|"(\{[^"]*imgurl[^"]*\})")""", RegexOption.IGNORE_CASE)
         var idx = 0
         for (match in dataRegex.findAll(html)) {
-            if (out.size >= 16) break
+            if (out.size >= 32) break
             val rawGroup = match.groupValues[1].ifBlank { match.groupValues[2] }
             val decoded = rawGroup
                 .replace("&quot;", "\"")
@@ -248,7 +249,7 @@ class LiveInternetSearchEngine {
         val vrhmRegex = Regex("""vrhm\s*=\s*["'](\{[^"']*&quot;murl&quot;[^"']*\})["']""", RegexOption.IGNORE_CASE)
         var idx = 0
         for (match in vrhmRegex.findAll(html)) {
-            if (out.size >= 14) break
+            if (out.size >= 30) break
             val decoded = match.groupValues[1]
                 .replace("&quot;", "\"")
                 .replace("&amp;", "&")
@@ -1744,11 +1745,11 @@ class LiveInternetSearchEngine {
 
         val unsplashImagesDeferred = async(Dispatchers.IO) {
             try {
-                val napi = getBrowserHtml("https://unsplash.com/napi/search/photos?query=${encode(coreSubject)}&per_page=14")
+                val napi = getBrowserHtml("https://unsplash.com/napi/search/photos?query=${encode(coreSubject)}&per_page=24")
                 val fromNapi = if (napi != null && napi.contains("images.unsplash.com")) {
                     parseUnsplashNapiJson(napi, rawQuery, coreSubject, weight)
                 } else emptyList()
-                if (fromNapi.size >= 6) {
+                if (fromNapi.size >= 10) {
                     fromNapi
                 } else {
                     val slug = coreSubject.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "world" }
@@ -1756,7 +1757,7 @@ class LiveInternetSearchEngine {
                     val fromHtml = if (html != null) parseUnsplashPublicImagesHtml(html, rawQuery, coreSubject, weight) else emptyList()
                     val fromBingUnsplash = if (fromNapi.isEmpty() && fromHtml.isEmpty()) {
                         val bHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:unsplash.com")}&first=1")
-                        if (bHtml != null) parseBingWebImagesHtml(bHtml, rawQuery, coreSubject, weight).take(10) else emptyList()
+                        if (bHtml != null) parseBingWebImagesHtml(bHtml, rawQuery, coreSubject, weight).take(20) else emptyList()
                     } else emptyList()
                     (fromNapi + fromHtml + fromBingUnsplash).distinctBy { it.imageUrl.lowercase() }
                 }
@@ -1770,11 +1771,11 @@ class LiveInternetSearchEngine {
             try {
                 val directHtml = getBrowserHtml("https://www.pexels.com/search/${encode(coreSubject)}/")
                 val direct = if (directHtml != null) parsePexelsPublicImagesHtml(directHtml, rawQuery, coreSubject, weight) else emptyList()
-                if (direct.size >= 6) {
+                if (direct.size >= 10) {
                     direct
                 } else {
                     val bingPexels = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:pexels.com OR site:pixabay.com")}&first=1")
-                    val viaBing = if (bingPexels != null) parseBingWebImagesHtml(bingPexels, rawQuery, coreSubject, weight).take(12) else emptyList()
+                    val viaBing = if (bingPexels != null) parseBingWebImagesHtml(bingPexels, rawQuery, coreSubject, weight).take(22) else emptyList()
                     (direct + viaBing).distinctBy { it.imageUrl.lowercase() }
                 }
             } catch (_: Exception) {
@@ -1782,24 +1783,46 @@ class LiveInternetSearchEngine {
             }
         }
 
-        // 8. Canva Graphics, Logos, Templates & Visual Media (Direct Canva + Bing site:canva.com)
+        // 8. Creative Assets: Canva, Freepik, Vecteezy, Flaticon, IconScout, SVG Repo, Dribbble, Behance, Looka, Poly Haven & Mockups
+        val isCreativeQuery = isCreativeAssetQuery(coreSubject)
         val canvaGraphicsDeferred = async(Dispatchers.IO) {
             try {
-                val directHtml = getBrowserHtml("https://www.canva.com/templates/?query=${encode(coreSubject)}")
+                val directHtml = if (isCreativeQuery) {
+                    getBrowserHtml("https://www.canva.com/templates/?query=${encode(coreSubject)}")
+                } else null
                 val direct = if (directHtml != null) parseCanvaPublicMediaHtml(directHtml, rawQuery, coreSubject, weight) else emptyList()
-                val bingCanvaHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:canva.com OR site:freepik.com OR site:dribbble.com")}&first=1")
+                val primarySiteClause = if (isCreativeQuery) {
+                    "site:freepik.com OR site:vecteezy.com OR site:canva.com OR site:flaticon.com OR site:svgrepo.com OR site:iconscout.com OR site:dribbble.com OR site:behance.net"
+                } else {
+                    "site:canva.com OR site:freepik.com OR site:vecteezy.com OR site:dribbble.com OR site:behance.net"
+                }
+                val bingCanvaHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject ($primarySiteClause)")}&first=1")
                 val viaBing = if (bingCanvaHtml != null) {
                     parseBingWebImagesHtml(bingCanvaHtml, rawQuery, coreSubject, weight)
-                        .take(12)
+                        .take(24)
                         .map { img ->
-                            if (img.domain.contains("canva", ignoreCase = true)) {
-                                img.copy(authorOrLicense = "Canva • Graphic, Logo & Template", score = img.score + 1.5)
-                            } else {
-                                img.copy(authorOrLicense = "Design & Graphic • ${img.domain}")
+                            val d = img.domain.lowercase()
+                            val label = when {
+                                d.contains("canva") -> "Canva • Graphic, Logo & Template"
+                                d.contains("flaticon") || d.contains("svgrepo") || d.contains("iconscout") -> "Icon & SVG Asset • ${img.domain}"
+                                d.contains("freepik") || d.contains("vecteezy") -> "Vector & Graphic • ${img.domain}"
+                                d.contains("dribbble") || d.contains("behance") -> "Design Showcase • ${img.domain}"
+                                else -> "Creative Asset • ${img.domain}"
                             }
+                            img.copy(authorOrLicense = label, score = img.score + if (isCreativeQuery) 3.2 else 1.5)
                         }
                 } else emptyList()
-                (direct + viaBing).distinctBy { it.imageUrl.lowercase() }
+                val extraCreativeHtml = if (isCreativeQuery) {
+                    getBrowserHtml(
+                        "https://www.bing.com/images/search?q=${encode("$coreSubject (site:looka.com OR site:lottiefiles.com OR site:polyhaven.com OR site:sketchfab.com OR site:creativemarket.com OR site:undraw.co OR site:storyset.com OR site:rawpixel.com)")}&first=1"
+                    )
+                } else null
+                val extraCreative = if (extraCreativeHtml != null) {
+                    parseBingWebImagesHtml(extraCreativeHtml, rawQuery, coreSubject, weight)
+                        .take(18)
+                        .map { img -> img.copy(authorOrLicense = "Creative Asset • ${img.domain}", score = img.score + 3.0) }
+                } else emptyList()
+                (direct + viaBing + extraCreative).distinctBy { it.imageUrl.lowercase() }
             } catch (_: Exception) {
                 emptyList()
             }
@@ -1810,40 +1833,55 @@ class LiveInternetSearchEngine {
             try {
                 val socialHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:facebook.com OR site:youtube.com OR site:instagram.com OR site:pinterest.com")}&first=1")
                 if (socialHtml != null) {
-                    parseBingWebImagesHtml(socialHtml, rawQuery, coreSubject, weight).take(12)
+                    parseBingWebImagesHtml(socialHtml, rawQuery, coreSubject, weight).take(22)
                 } else emptyList()
             } catch (_: Exception) {
                 emptyList()
             }
         }
 
-        val (commonsImgs, commonsWebsites) = commonsDeferred.await()
-        val wikiImgs = wikiPageImagesDeferred.await()
-        val iaImgs = iaImagesDeferred.await()
-        val nasaImgs = nasaImagesDeferred.await()
-        val openverseImgs = openverseImagesDeferred.await()
-        val bingWebImgs = bingWebImagesDeferred.await()
-        val yahooWebImgs = yahooWebImagesDeferred.await()
-        val redditImgs = redditImagesDeferred.await()
-        val newsRssImgs = newsRssImagesDeferred.await()
-        val unsplashImgs = unsplashImagesDeferred.await()
-        val pexelsImgs = pexelsImagesDeferred.await()
-        val canvaImgs = canvaGraphicsDeferred.await()
-        val socialImgs = socialMediaImagesDeferred.await()
+        // Shared non-blocking sub-deadline (1850ms) so multi-source web/Unsplash/Pexels/Canva galleries land reliably without stalling!
+        val subDeadlineMs = start + 1850L
+        suspend fun <T> awaitWithinBudget(deferred: Deferred<T>, fallback: T): T {
+            val remaining = (subDeadlineMs - System.currentTimeMillis()).coerceAtLeast(20L)
+            return withTimeoutOrNull(remaining) {
+                runCatching { deferred.await() }.getOrDefault(fallback)
+            } ?: run {
+                deferred.cancel()
+                fallback
+            }
+        }
 
-        // Multi-source gallery led by Unsplash, Pexels, Canva, Facebook/YouTube, Bing/Yahoo Web, News & Openverse; Wikipedia capped at 2!
+        val bingWebImgs = awaitWithinBudget(bingWebImagesDeferred, emptyList())
+        val canvaImgs = awaitWithinBudget(canvaGraphicsDeferred, emptyList())
+        val unsplashImgs = awaitWithinBudget(unsplashImagesDeferred, emptyList())
+        val pexelsImgs = awaitWithinBudget(pexelsImagesDeferred, emptyList())
+        val socialImgs = awaitWithinBudget(socialMediaImagesDeferred, emptyList())
+        val yahooWebImgs = awaitWithinBudget(yahooWebImagesDeferred, emptyList())
+        val newsRssImgs = awaitWithinBudget(newsRssImagesDeferred, emptyList())
+        val openverseImgs = awaitWithinBudget(openverseImagesDeferred, emptyList())
+        val redditImgs = awaitWithinBudget(redditImagesDeferred, emptyList())
+        val (commonsImgs, commonsWebsites) = awaitWithinBudget(
+            commonsDeferred,
+            Pair(emptyList<ImageSearchResult>(), emptyList<WebsiteSearchResult>())
+        )
+        val wikiImgs = awaitWithinBudget(wikiPageImagesDeferred, emptyList())
+        val iaImgs = awaitWithinBudget(iaImagesDeferred, emptyList())
+        val nasaImgs = awaitWithinBudget(nasaImagesDeferred, emptyList())
+
+        // Multi-source gallery led by Creative Assets (Canva/Freepik/Vecteezy/Icons/3D), Unsplash, Pexels, Social, Bing/Yahoo Web, News & Openverse; Wikipedia capped at 2!
         val allImages = (
-            unsplashImgs.take(12) +
-                pexelsImgs.take(12) +
-                canvaImgs.take(12) +
-                socialImgs.take(10) +
+            canvaImgs.take(if (isCreativeQuery) 32 else 22) +
+                unsplashImgs.take(22) +
+                pexelsImgs.take(22) +
+                socialImgs.take(18) +
                 bingWebImgs +
                 yahooWebImgs +
                 newsRssImgs +
                 openverseImgs +
-                redditImgs.take(8) +
-                iaImgs.take(6) +
-                nasaImgs.take(5) +
+                redditImgs.take(14) +
+                iaImgs.take(10) +
+                nasaImgs.take(8) +
                 wikiImgs.take(1) +
                 commonsImgs.take(1)
             )
@@ -1857,7 +1895,7 @@ class LiveInternetSearchEngine {
             images = allImages,
             telemetry = NodeTelemetry(
                 nodeId = "wikimedia_commons",
-                nodeName = "Multi-Source Images (Unsplash, Pexels, Canva, YouTube, Facebook & Web)",
+                nodeName = "Multi-Source Images (Unsplash, Pexels, Canva, Freepik, Icons, Social & Web)",
                 latencyMs = elapsed,
                 resultCount = allImages.size + commonsWebsites.size,
                 isLiveInternet = true,
@@ -2212,7 +2250,7 @@ class LiveInternetSearchEngine {
                 val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:facebook.com")}")
                 if (html != null) {
                     parseBingWebVideosHtml(html, rawQuery, coreSubject, weight)
-                        .take(10)
+                        .take(18)
                         .map { v -> v.copy(creator = "Facebook Video (${v.sourceNode})", score = v.score + 1.2) }
                 } else emptyList()
             } catch (_: Exception) {
@@ -2220,16 +2258,26 @@ class LiveInternetSearchEngine {
             }
         }
 
-        // 10. Pexels & Canva Stock/Design Videos (Direct Pexels HTML + Bing Videos site:pexels.com / site:canva.com)
+        // 10. Stock Footage, B-Roll & Creative Motion Videos (Pexels, Pixabay, Mixkit, Coverr, Videvo, Pond5, Storyblocks, Vimeo, Canva, LottieFiles)
+        val isCreativeVideoQuery = isCreativeAssetQuery(coreSubject)
         val pexelsCanvaVideosDeferred = async(Dispatchers.IO) {
             try {
-                val pexelsHtml = getBrowserHtml("https://www.pexels.com/search/videos/${encode(coreSubject)}/")
-                val directPexels = if (pexelsHtml != null) {
-                    parsePexelsPublicVideosHtml(pexelsHtml, rawQuery, coreSubject, weight)
+                val directPexels = if (isCreativeVideoQuery) {
+                    val pexelsHtml = getBrowserHtml("https://www.pexels.com/search/videos/${encode(coreSubject)}/")
+                    if (pexelsHtml != null) parsePexelsPublicVideosHtml(pexelsHtml, rawQuery, coreSubject, weight) else emptyList()
                 } else emptyList()
-                val bingCreativeVids = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:pexels.com OR site:canva.com OR site:vimeo.com")}")
+                val stockVideoClause = if (isCreativeVideoQuery) {
+                    "site:pexels.com OR site:pixabay.com OR site:mixkit.co OR site:coverr.co OR site:videvo.net OR site:pond5.com OR site:storyblocks.com OR site:vimeo.com OR site:canva.com OR site:lottiefiles.com"
+                } else {
+                    "site:pexels.com OR site:pixabay.com OR site:mixkit.co OR site:vimeo.com OR site:canva.com"
+                }
+                val bingCreativeVids = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject ($stockVideoClause)")}")
                 val viaBing = if (bingCreativeVids != null) {
-                    parseBingWebVideosHtml(bingCreativeVids, rawQuery, coreSubject, weight).take(10)
+                    parseBingWebVideosHtml(bingCreativeVids, rawQuery, coreSubject, weight)
+                        .take(if (isCreativeVideoQuery) 24 else 18)
+                        .map { v ->
+                            if (isCreativeVideoQuery) v.copy(score = v.score + 2.5) else v
+                        }
                 } else emptyList()
                 (directPexels + viaBing).distinctBy { it.videoPageUrl.lowercase() }
             } catch (_: Exception) {
@@ -2237,28 +2285,51 @@ class LiveInternetSearchEngine {
             }
         }
 
-        // 11. Dedicated YouTube Fallback via Bing Videos if direct YouTube HTML returned sparse items
-        val youtubeResults = youtubeVideosDeferred.await()
-        val youtubeExtra = if (youtubeResults.size < 4) {
-            runCatching {
-                val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:youtube.com")}")
-                if (html != null) parseBingWebVideosHtml(html, rawQuery, coreSubject, weight).take(10) else emptyList()
-            }.getOrDefault(emptyList())
+        // Shared non-blocking sub-deadline (1850ms) so multi-source YouTube/Pexels/Canva/Facebook/Web video feeds land reliably!
+        val videoSubDeadlineMs = start + 1850L
+        suspend fun awaitVideoWithinBudget(deferred: Deferred<List<VideoSearchResult>>): List<VideoSearchResult> {
+            val remaining = (videoSubDeadlineMs - System.currentTimeMillis()).coerceAtLeast(20L)
+            return withTimeoutOrNull(remaining) {
+                runCatching { deferred.await() }.getOrDefault(emptyList())
+            } ?: run {
+                deferred.cancel()
+                emptyList()
+            }
+        }
+
+        val youtubeResults = awaitVideoWithinBudget(youtubeVideosDeferred)
+        val bingWebVids = awaitVideoWithinBudget(bingWebVideosDeferred)
+        val stockCreativeVids = awaitVideoWithinBudget(pexelsCanvaVideosDeferred)
+        val facebookVids = awaitVideoWithinBudget(facebookVideosDeferred)
+        val yahooWebVids = awaitVideoWithinBudget(yahooWebVideosDeferred)
+        val dailymotionVids = awaitVideoWithinBudget(dailymotionVideosDeferred)
+        val redditVids = awaitVideoWithinBudget(redditVideosDeferred)
+        val peertubeVids = awaitVideoWithinBudget(peertubeVideosDeferred)
+        val iaVids = awaitVideoWithinBudget(iaVideosDeferred)
+        val wmVids = awaitVideoWithinBudget(wmVideosDeferred)
+
+        // 11. Dedicated YouTube Fallback via Bing Videos only if direct YouTube returned sparse items AND budget remains
+        val youtubeExtra = if (youtubeResults.size < 6 && (videoSubDeadlineMs - System.currentTimeMillis()) > 120L) {
+            withTimeoutOrNull(350L) {
+                runCatching {
+                    val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:youtube.com")}")
+                    if (html != null) parseBingWebVideosHtml(html, rawQuery, coreSubject, weight).take(16) else emptyList()
+                }.getOrDefault(emptyList())
+            } ?: emptyList()
         } else emptyList()
 
-        // Blend YouTube + Facebook + Pexels/Canva + Bing/Yahoo Web Videos + Dailymotion + Reddit + PeerTube + Archive + capped Wikimedia
+        // Blend YouTube + Stock Footage (Pexels/Pixabay/Mixkit/Coverr/Videvo/Canva/Vimeo) + Facebook + Bing/Yahoo + Dailymotion + Reddit + PeerTube + Archive + capped Wikimedia
         val combinedVideos = (
-            youtubeResults +
+            (if (isCreativeVideoQuery) stockCreativeVids + youtubeResults else youtubeResults + stockCreativeVids) +
                 youtubeExtra +
-                facebookVideosDeferred.await() +
-                pexelsCanvaVideosDeferred.await() +
-                bingWebVideosDeferred.await() +
-                yahooWebVideosDeferred.await() +
-                dailymotionVideosDeferred.await() +
-                redditVideosDeferred.await() +
-                peertubeVideosDeferred.await() +
-                iaVideosDeferred.await().take(5) +
-                wmVideosDeferred.await().take(2)
+                facebookVids +
+                bingWebVids +
+                yahooWebVids +
+                dailymotionVids +
+                redditVids +
+                peertubeVids +
+                iaVids.take(10) +
+                wmVids.take(2)
             )
             .distinctBy { it.videoPageUrl.lowercase() }
             .sortedByDescending { it.score }
@@ -2268,7 +2339,7 @@ class LiveInternetSearchEngine {
             videos = combinedVideos,
             telemetry = NodeTelemetry(
                 nodeId = "internet_archive_media",
-                nodeName = "Multi-Source Videos (YouTube, Facebook, Pexels, Canva, Vimeo, Dailymotion & Web)",
+                nodeName = "Multi-Source Videos (YouTube, Stock Footage, Facebook, Vimeo, Dailymotion & Web)",
                 latencyMs = elapsed,
                 resultCount = combinedVideos.size,
                 isLiveInternet = true,
@@ -2277,10 +2348,25 @@ class LiveInternetSearchEngine {
         )
     }
 
+    private fun isCreativeAssetQuery(query: String): Boolean {
+        val lower = query.lowercase()
+        return CREATIVE_ASSET_QUERY_TERMS.any { term -> lower.contains(term) }
+    }
+
+    private val CREATIVE_ASSET_QUERY_TERMS = listOf(
+        "logo", "brand kit", "icon", "icons", "svg", "vector", "illustration", "lottie",
+        "stock photo", "stock video", "stock footage", "b-roll", "broll", "3d model", "3d asset",
+        "texture", "hdri", "pbr", "mockup", "font", "typeface", "typography", "color palette",
+        "gradient", "ui kit", "design system", "figma", "canva", "template", "shader", "webgl",
+        "webgpu", "photo editor", "video editor", "sfx", "sound effect", "royalty free",
+        "print on demand", "merch", "packaging", "dieline", "thumbnail", "banner", "poster"
+    )
+
     /**
-     * 5B. Live 230-Category Master Directory Post & Media Indexer:
-     * Identifies the highest-domain-authority curated sites from the user's 230 categories for ANY topic
-     * and fetches real individual posts/articles from those sites ranked by domain authority.
+     * 5B. Live 460-Category Master Directory Post, Newsroom & Media Indexer:
+     * Identifies the highest-domain-authority curated sites + verified global/Nepal/specialist
+     * newsrooms from all 460 categories for ANY topic and fetches real individual posts,
+     * breaking dispatches, and thumbnails across parallel batches.
      */
     suspend fun fetchMasterDirectory230LivePosts(
         rawQuery: String,
@@ -2290,40 +2376,99 @@ class LiveInternetSearchEngine {
     ): LiveNodeBundle = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val websites = mutableListOf<WebsiteSearchResult>()
+        val newsItems = mutableListOf<NewsSearchResult>()
+        val images = mutableListOf<ImageSearchResult>()
         try {
             val matchedSites = com.example.data.PivaMasterDirectoryEngine.findAuthoritativeDomainsForTopic(
                 rawQuery = coreSubject,
                 regionFilter = regionFilter,
-                maxDomains = 6
+                maxDomains = 8
             )
-            if (matchedSites.isNotEmpty()) {
-                val siteClause = matchedSites.take(4).joinToString(" OR ") { "site:${it.domain}" }
-                val targetedQuery = "$coreSubject ($siteClause)"
-                val crawled = PivaLiveWebSearchCrawler.searchLiveOpenWeb(
-                    rawQuery = targetedQuery,
-                    coreSubject = coreSubject,
-                    nodeWeight = weight * 1.18,
-                    regionFilter = regionFilter,
-                    timeRange = com.example.data.SearchTimeRange.ANY_TIME
-                )
-                crawled.websites.forEach { site ->
+            val matchedNewsrooms = com.example.data.PivaMasterDirectoryEngine.findVerifiedNewsroomsWithSocialHandles(
+                query = coreSubject,
+                region = regionFilter,
+                limit = 4
+            )
+            val combinedTargets = (matchedSites + matchedNewsrooms)
+                .distinctBy { it.domain.lowercase() }
+                .take(12)
+
+            if (combinedTargets.isNotEmpty()) {
+                val batches = combinedTargets.chunked(4).take(3)
+                val crawledWebsites = coroutineScope {
+                    batches.map { batch ->
+                        async {
+                            runCatching {
+                                val siteClause = batch.joinToString(" OR ") { "site:${it.domain}" }
+                                val targetedQuery = "$coreSubject ($siteClause)"
+                                PivaLiveWebSearchCrawler.searchLiveOpenWeb(
+                                    rawQuery = targetedQuery,
+                                    coreSubject = coreSubject,
+                                    nodeWeight = weight * 1.18,
+                                    regionFilter = regionFilter,
+                                    timeRange = com.example.data.SearchTimeRange.ANY_TIME
+                                ).websites
+                            }.getOrDefault(emptyList())
+                        }
+                    }.flatMap { it.await() }
+                }.distinctBy { it.url.lowercase().trimEnd('/') }
+
+                val seenImgs = HashSet<String>()
+                crawledWebsites.forEach { site ->
                     val curated = com.example.data.PivaMasterDirectoryEngine.lookupByDomain(site.domain)
+                    val isNewsroom = curated != null && (curated.categoryId in 421..490 || curated.hasVerifiedSocialHandles())
                     val daBoost = if (curated != null) {
-                        (1.18 - (curated.rankInCategory * 0.002)).coerceIn(1.04, 1.18)
+                        (1.20 - (curated.rankInCategory * 0.002)).coerceIn(1.05, 1.20)
                     } else 1.0
                     val updatedScore = site.score.copy(
-                        domainAuthority = maxOf(site.score.domainAuthority, if (curated != null) 0.94 else 0.88),
+                        domainAuthority = maxOf(site.score.domainAuthority, if (curated != null) 0.95 else 0.88),
                         totalScore = site.score.totalScore * daBoost
                     )
-                    val extraTag = curated?.let { "230-Cat: ${it.categoryName.take(22)}" } ?: "Authority Post"
+                    val extraTag = curated?.let { "490-Cat: ${it.categoryName.take(22)}" } ?: "Authority Post"
                     websites.add(
                         site.copy(
-                            id = "cat230_post_${site.url.hashCode()}",
+                            id = "cat490_post_${site.url.hashCode()}",
                             sourceNode = curated?.let { "Live Authority • ${it.categoryName.take(26)}" } ?: site.sourceNode,
                             tags = (listOf(extraTag, "Live Post") + site.tags).distinct(),
                             score = updatedScore
                         )
                     )
+                    val thumb = site.thumbnailUrl?.takeIf { it.startsWith("http") }
+                    if (isNewsroom && curated != null) {
+                        newsItems.add(
+                            NewsSearchResult(
+                                id = "cat490_news_${site.url.hashCode()}",
+                                title = site.title.substringBefore(" — ").substringBefore(" | ").take(140),
+                                url = site.url,
+                                domain = site.domain,
+                                summary = site.snippet.take(240),
+                                authorOrOutlet = curated.brandName,
+                                publishedDate = site.publishedHint?.takeIf { it.isNotBlank() } ?: "Live Desk",
+                                engagementLabel = curated.xHandle.takeIf { it.isNotBlank() }?.let { "Verified $it" } ?: "Live News",
+                                sourceNode = "490-Category Live Newsroom",
+                                score = updatedScore.totalScore + 8.0,
+                                imageUrl = thumb
+                            )
+                        )
+                    }
+                    if (thumb != null && seenImgs.add(thumb.lowercase())) {
+                        images.add(
+                            ImageSearchResult(
+                                id = "cat490_post_img_${thumb.hashCode()}",
+                                title = site.title.substringBefore(" — ").substringBefore(" - ").take(120),
+                                imageUrl = thumb,
+                                thumbnailUrl = thumb,
+                                sourcePageUrl = site.url,
+                                domain = site.domain,
+                                width = 960,
+                                height = 640,
+                                mimeType = "image/jpeg",
+                                authorOrLicense = "Live Post Media • ${site.domain}",
+                                sourceNode = site.domain,
+                                score = updatedScore.totalScore + 6.0
+                            )
+                        )
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -2331,13 +2476,15 @@ class LiveInternetSearchEngine {
         val elapsed = System.currentTimeMillis() - start
         LiveNodeBundle(
             websites = websites,
+            newsItems = newsItems,
+            images = images,
             telemetry = NodeTelemetry(
                 nodeId = "master_dir_230_posts",
-                nodeName = "230-Category Authority Posts",
+                nodeName = "490-Category Authority & Newsroom Posts",
                 latencyMs = elapsed,
-                resultCount = websites.size,
+                resultCount = websites.size + newsItems.size + images.size,
                 isLiveInternet = true,
-                status = if (websites.isNotEmpty()) "LIVE" else "STANDBY"
+                status = if (websites.isNotEmpty() || newsItems.isNotEmpty() || images.isNotEmpty()) "LIVE" else "STANDBY"
             )
         )
     }
@@ -4869,7 +5016,11 @@ class LiveInternetSearchEngine {
                     if (isCore && res.websites.isNotEmpty()) coreWebDone.set(true)
                     if (isImagesNode) imagesNodeDone.set(true)
                     if (isVideosNode) videosNodeDone.set(true)
-                    if (coreWebDone.get() && imagesNodeDone.get() && videosNodeDone.get() && totalWeb >= 18) {
+                    if (coreWebDone.get() && totalWeb >= 10 && (
+                            (imagesNodeDone.get() && videosNodeDone.get()) ||
+                                (System.currentTimeMillis() - startTs >= 850L)
+                            )
+                    ) {
                         quorumReady.complete(Unit)
                     }
                 } else {
@@ -4887,7 +5038,7 @@ class LiveInternetSearchEngine {
         val jobs = buildList {
             // 1. Primary General Open-Web, 22-Vertical Authority & Geo-News Live Crawler
             if (isEnabled("live_general_web_crawl")) {
-                add(launchNode(1650L, isCore = true) {
+                add(launchNode(1450L, isCore = true) {
                     PivaLiveWebSearchCrawler.searchLiveOpenWeb(
                         rawQuery = rawQuery,
                         coreSubject = coreSubject,
@@ -4897,8 +5048,8 @@ class LiveInternetSearchEngine {
                     )
                 })
             }
-            // 1B. Live 230-Category Master Directory Posts across matching high-authority sites
-            add(launchNode(1650L, isCore = false) {
+            // 1B. Live 490-Category Master Directory Posts, Newsrooms & Media across matching high-authority sites
+            add(launchNode(1350L, isCore = false) {
                 fetchMasterDirectory230LivePosts(
                     rawQuery = rawQuery,
                     coreSubject = coreSubject,
@@ -4908,17 +5059,17 @@ class LiveInternetSearchEngine {
             })
             // 2. Dedicated Live Medical & Clinical Authority APIs (NIH MedlinePlus + PubMed) for Health queries
             if (isHealthQuery) {
-                add(launchNode(1400L, isCore = true) {
+                add(launchNode(1300L, isCore = true) {
                     fetchLiveMedicalAndHealthAuthority(rawQuery, coreSubject, 1.35)
                 })
             }
             // 3. Universal open-knowledge & high-authority encyclopedia nodes (Wikipedia + Britannica)
             if (isEnabled("mediawiki_live")) {
-                add(launchNode(1400L, isCore = true) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) })
+                add(launchNode(1250L, isCore = true) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) })
             }
-            add(launchNode(1450L, isCore = false) { fetchBritannicaLive(rawQuery, coreSubject, 1.25) })
+            add(launchNode(1250L, isCore = false) { fetchBritannicaLive(rawQuery, coreSubject, 1.25) })
             if (isEnabled("duckduckgo_instant")) {
-                add(launchNode(1100L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) })
+                add(launchNode(1050L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) })
             }
             // 4. Developer, AI Model & Open-Source GitHub Nodes (also active for AI/tech/brand/entity lookups like DeepSeek)
             val lowerQ = coreSubject.lowercase()
@@ -4932,7 +5083,7 @@ class LiveInternetSearchEngine {
                 add(launchNode(1200L, isCore = true) { fetchStackExchangeTechnicalQnA(rawQuery, coreSubject, weightOf("stackoverflow_technical")) })
             }
             if (allowGitHubEntityProbe && isEnabled("github_open_source")) {
-                add(launchNode(1450L) { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) })
+                add(launchNode(1250L) { fetchGitHubOpenSourceRepos(rawQuery, coreSubject, weightOf("github_open_source")) })
             }
             if ((allowCodingNodes || nlpAnalysis.vertical == com.example.data.PivaNlpVertical.CAREER_BUSINESS) && isEnabled("algolia_hn_web")) {
                 add(launchNode(1100L) { fetchAlgoliaWebIndex(rawQuery, coreSubject, weightOf("algolia_hn_web")) })
@@ -4947,36 +5098,35 @@ class LiveInternetSearchEngine {
             if (isAcademicOrScience && isEnabled("openalex_academic_graph")) {
                 add(launchNode(1200L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) })
             }
-            // 6. Visual Media (Multi-Source Images & Videos — NEVER cancelled prematurely!), Live News, Lexicon & Community
+            // 6. Visual Media (Multi-Source Images & Videos — ultra-fast bounded fetch), Live News, Lexicon & Community
             if (isEnabled("wikimedia_commons")) {
-                add(launchNode(1950L, isImagesNode = true) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
+                add(launchNode(1450L, isImagesNode = true) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
             }
             if (isEnabled("internet_archive_media")) {
-                add(launchNode(1950L, isVideosNode = true) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
+                add(launchNode(1450L, isVideosNode = true) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
             }
             if (isEnabled("live_news_feed")) {
-                add(launchNode(1350L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
+                add(launchNode(1250L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
             }
             if (isEnabled("open_knowledge_lexicon")) {
                 add(launchNode(1050L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) })
             }
             if (isEnabled("reddit_community_web") && !isHealthQuery) {
-                add(launchNode(1350L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
+                add(launchNode(1200L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
             }
         }
 
         expectedNodes = jobs.size
         if (completedNodes.get() >= expectedNodes) quorumReady.complete(Unit)
 
-        // Adaptive Quorum Early-Flush: waits until web + multi-source images + multi-source videos are ready
-        // (up to 2100ms ceiling) so Bing/Yahoo/Openverse/Reddit images & YouTube/Web/Dailymotion videos always land!
-        val hitQuorumEarly = withTimeoutOrNull(2100L) {
+        // Adaptive Fast Quorum Early-Flush: returns as soon as core web lands (max 1450ms ceiling for ultra-fast display!)
+        val hitQuorumEarly = withTimeoutOrNull(1450L) {
             quorumReady.await()
             true
         } ?: false
         if (hitQuorumEarly && jobs.any { it.isActive }) {
-            val remainingBudget = (2100L - (System.currentTimeMillis() - startTs)).coerceIn(0L, 180L)
-            if (remainingBudget > 15L) delay(remainingBudget)
+            val remainingBudget = (1450L - (System.currentTimeMillis() - startTs)).coerceIn(0L, 120L)
+            if (remainingBudget > 10L) delay(remainingBudget)
         }
         jobs.forEach { if (it.isActive) it.cancel() }
         collected.toList()
