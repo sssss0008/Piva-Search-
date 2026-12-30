@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.icons.PivaIcons
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -354,7 +355,7 @@ fun PivaPowerSuite120Dialog(
                                                     .testTag("power_tool_run_button")
                                             ) {
                                                 Icon(
-                                                    imageVector = if (feature.actionType == PowerFeatureActionType.LAUNCH_AI_PROMPT) Icons.Default.AutoAwesome else Icons.Default.PlayArrow,
+                                                    imageVector = if (feature.actionType == PowerFeatureActionType.LAUNCH_AI_PROMPT) PivaIcons.PivaAi else Icons.Default.PlayArrow,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(18.dp)
                                                 )
@@ -457,7 +458,7 @@ fun PivaPowerSuite120Dialog(
                                                             },
                                                             modifier = Modifier.fillMaxWidth()
                                                         ) {
-                                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Icon(PivaIcons.PivaAi, contentDescription = null, modifier = Modifier.size(16.dp))
                                                             Spacer(modifier = Modifier.width(6.dp))
                                                             Text("Send to Live-Crawling Piva AI Chatbot")
                                                         }
@@ -566,7 +567,7 @@ fun PivaPowerSuite120Dialog(
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             Icon(
-                                                                imageVector = if (spec.actionType == PowerFeatureActionType.LAUNCH_AI_PROMPT) Icons.Default.AutoAwesome else Icons.Default.Bolt,
+                                                                imageVector = if (spec.actionType == PowerFeatureActionType.LAUNCH_AI_PROMPT) PivaIcons.PivaAi else Icons.Default.Bolt,
                                                                 contentDescription = null,
                                                                 tint = Color(spec.category.accentHex),
                                                                 modifier = Modifier.size(16.dp)

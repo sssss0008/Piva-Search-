@@ -615,7 +615,8 @@ class PivaRankerEngineTest {
             nepalSummary.overviewParagraph.contains("portal update", ignoreCase = true)
         )
         assertTrue(nepalSummary.overviewParagraph.contains("Himalayas", ignoreCase = true))
-        assertTrue(nepalSummary.overviewParagraph.contains("[1]"))
+        assertFalse(nepalSummary.overviewParagraph.contains("[1]"))
+        assertTrue(nepalSummary.citations.isNotEmpty())
 
         // Case 2: DeepSeek -> summary grounds on official site + GitHub repo metadata
         val deepSeekDocs = listOf(
@@ -841,17 +842,17 @@ class PivaRankerEngineTest {
             )
         )
         val summary = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.synthesizeGroundedTopSummary(
-            query = "Nepal",
+            query = "Latest Nepal news",
             rankedResults = docs,
             latestNewsItems = liveNews
         )
         assertTrue(
-            "Summary should weave latest live news headline",
-            summary.overviewParagraph.contains("Latest live update from Reuters", ignoreCase = true)
+            "News-intent summary should weave latest live news headline (got: ${summary.overviewParagraph})",
+            summary.overviewParagraph.contains("Reuters", ignoreCase = true)
         )
         assertTrue(
-            "Key facts should surface live highlight",
-            summary.keyBulletPoints.any { it.startsWith("Live (Reuters") }
+            "Key facts should surface live highlight for news-intent query (got: ${summary.keyBulletPoints})",
+            summary.keyBulletPoints.any { it.contains("Reuters", ignoreCase = true) }
         )
     }
 

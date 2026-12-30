@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Public
@@ -51,8 +52,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,8 +70,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.MasterDirectoryCategory
 import com.example.data.MasterDirectoryGroup
 import com.example.data.MasterDirectorySite
+import com.example.data.PivaContinuousCrawlerEngine
 import com.example.data.PivaGlobalTopSitesRegistry
 import com.example.data.PivaMasterDirectoryEngine
+import com.example.data.local.CrawledPageEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen Material 3 Explorer & Category Manager for Piva's 120-Category Master Web Directory
@@ -90,7 +98,10 @@ fun PivaMasterDirectoryExplorerDialog(
 ) {
     val directoryStatus by PivaMasterDirectoryEngine.status.collectAsState()
     val globalStatus by PivaGlobalTopSitesRegistry.status.collectAsState()
+    val crawlerTelemetry by PivaContinuousCrawlerEngine.telemetry.collectAsState()
+    val coroutineScope = rememberCoroutineScope()
 
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = All Reference Sites, 1 = Indexed Posts & Meta
     var selectedGroup by remember { mutableStateOf(MasterDirectoryGroup.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryId by remember { mutableStateOf(initialCategoryId) }
@@ -98,6 +109,20 @@ fun PivaMasterDirectoryExplorerDialog(
     var customBrandInput by remember { mutableStateOf("") }
     var customUrlInput by remember { mutableStateOf("") }
     var managerFeedback by remember { mutableStateOf<String?>(null) }
+    var crawlRefreshTick by remember { mutableIntStateOf(0) }
+    var isIndexingBatch by remember { mutableStateOf(false) }
+
+    val indexedPagesSnapshot: List<CrawledPageEntity> = remember(
+        searchQuery,
+        crawlerTelemetry.indexSize,
+        crawlerTelemetry.pagesCrawledTotal,
+        crawlRefreshTick
+    ) {
+        PivaContinuousCrawlerEngine.getAllIndexedPagesSnapshot(
+            queryFilter = searchQuery,
+            limit = 250
+        )
+    }
 
     val allCategories = remember(
         directoryStatus.totalCategories,
@@ -229,7 +254,11 @@ fun PivaMasterDirectoryExplorerDialog(
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            text = "Filter 12,000+ sites (e.g. Firecrawl, Quant, OpenXR, Nepal)…",
+                            text = if (activeTab == 0) {
+                                "Filter ${directoryStatus.totalEntries}+ sites & ${directoryStatus.totalCategories} categories…"
+                            } else {
+                                "Search indexed <title>, <meta description> & crawled posts…"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -281,6 +310,215 @@ fun PivaMasterDirectoryExplorerDialog(
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
+
+                // Primary View Switcher: All Reference Sites vs Live Indexed Posts & Meta Descriptions
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("master_directory_view_tabs"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "All Sites (${directoryStatus.totalEntries})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (activeTab == 0) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("master_directory_tab_all_sites")
+                    )
+                    FilterChip(
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Article,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "Indexed Posts (${crawlerTelemetry.indexSize})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (activeTab == 1) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("master_directory_tab_indexed_posts")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                if (activeTab == 1) {
+                    // Live Indexed Sites, Crawled Posts, Authentic <title> & <meta name="description"> Viewer
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${indexedPagesSnapshot.size} indexed pages & posts (${crawlerTelemetry.indexSize} total)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Showing real crawled HTML <title>, <meta description> & headings",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        FilledTonalButton(
+                            enabled = !isIndexingBatch,
+                            onClick = {
+                                isIndexingBatch = true
+                                managerFeedback = "Crawling reference site titles, meta descriptions & posts…"
+                                coroutineScope.launch {
+                                    val count = withContext(Dispatchers.IO) {
+                                        PivaContinuousCrawlerEngine.runSingleCrawlCycle(maxBatchSize = 6)
+                                    }
+                                    crawlRefreshTick++
+                                    isIndexingBatch = false
+                                    managerFeedback = "Indexed $count live page(s) & posts with <title> + <meta description>."
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("indexed_posts_crawl_batch_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isIndexingBatch) "Indexing…" else "Index Batch",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (!managerFeedback.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = managerFeedback!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    if (indexedPagesSnapshot.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            ) {
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) {
+                                        "No indexed posts match \"${searchQuery.trim()}\""
+                                    } else {
+                                        "No crawled pages & posts in the live index yet"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Tap below to crawl top reference sites and extract their real <title>, <meta description>, and sitemap posts.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    enabled = !isIndexingBatch,
+                                    onClick = {
+                                        isIndexingBatch = true
+                                        managerFeedback = "Indexing top reference sites & posts now…"
+                                        coroutineScope.launch {
+                                            val count = withContext(Dispatchers.IO) {
+                                                PivaContinuousCrawlerEngine.runSingleCrawlCycle(maxBatchSize = 6)
+                                            }
+                                            crawlRefreshTick++
+                                            isIndexingBatch = false
+                                            managerFeedback = "Indexed $count live page(s) & posts."
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("indexed_posts_empty_crawl_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isIndexingBatch) "Indexing…" else "Index Top Reference Sites Now")
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .testTag("indexed_posts_meta_list"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(vertical = 6.dp)
+                        ) {
+                            items(indexedPagesSnapshot, key = { it.canonicalUrl }) { page ->
+                                IndexedPostMetaCard(
+                                    page = page,
+                                    onOpenPage = {
+                                        onDismiss()
+                                        onOpenFullBrowser(
+                                            page.title.ifBlank { page.domainHost },
+                                            page.canonicalUrl,
+                                            page.domainHost
+                                        )
+                                    },
+                                    onSearchTopic = {
+                                        onDismiss()
+                                        onRunSearch(page.title.ifBlank { page.domainHost })
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
 
                 // Industry Super-Group Strip (organizes all 120 categories cleanly)
                 LazyRow(
@@ -663,12 +901,38 @@ fun PivaMasterDirectoryExplorerDialog(
                         contentPadding = PaddingValues(vertical = 6.dp)
                     ) {
                         items(displayedSites, key = { it.id }) { site ->
+                            val cachedPage = remember(site.url, crawlRefreshTick, crawlerTelemetry.indexSize) {
+                                PivaContinuousCrawlerEngine.getCachedCrawledPage(site.url)
+                            }
+                            val indexedPostCount = remember(site.domain, crawlRefreshTick, crawlerTelemetry.indexSize) {
+                                PivaContinuousCrawlerEngine.getIndexedPostsForDomain(site.domain, limit = 20).size
+                            }
                             MasterDirectorySiteRow(
                                 site = site,
+                                cachedPage = cachedPage,
+                                indexedPostCount = indexedPostCount,
                                 showCategoryBadge = selectedCategoryId == null,
                                 onOpenSite = {
                                     onDismiss()
-                                    onOpenFullBrowser(site.brandName, site.url, site.domain)
+                                    onOpenFullBrowser(
+                                        cachedPage?.title?.takeIf { it.isNotBlank() } ?: site.brandName,
+                                        site.url,
+                                        site.domain
+                                    )
+                                },
+                                onCrawlSiteNow = {
+                                    managerFeedback = "Crawling <title>, <meta description> & posts for ${site.brandName}…"
+                                    coroutineScope.launch {
+                                        val count = withContext(Dispatchers.IO) {
+                                            PivaContinuousCrawlerEngine.crawlSiteTitleMetaAndPostsNow(site.url)
+                                        }
+                                        crawlRefreshTick++
+                                        managerFeedback = if (count > 0) {
+                                            "Indexed $count page(s) & posts for ${site.brandName} — view in Indexed Posts tab."
+                                        } else {
+                                            "Queued ${site.domain} for polite retry (site may rate-limit direct crawls)."
+                                        }
+                                    }
                                 },
                                 onSearchSite = {
                                     onDismiss()
@@ -678,6 +942,7 @@ fun PivaMasterDirectoryExplorerDialog(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -686,16 +951,25 @@ fun PivaMasterDirectoryExplorerDialog(
 @Composable
 private fun MasterDirectorySiteRow(
     site: MasterDirectorySite,
+    cachedPage: CrawledPageEntity?,
+    indexedPostCount: Int,
     showCategoryBadge: Boolean,
     onOpenSite: () -> Unit,
+    onCrawlSiteNow: () -> Unit,
     onSearchSite: () -> Unit
 ) {
+    val hasMeta = cachedPage != null && cachedPage.metaDescription.length >= 24
+    val displayTitle = cachedPage?.title?.takeIf { it.length >= 4 } ?: site.brandName
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        border = BorderStroke(
+            1.dp,
+            if (hasMeta) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -705,9 +979,9 @@ private fun MasterDirectorySiteRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -733,14 +1007,34 @@ private fun MasterDirectorySiteRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = site.brandName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (hasMeta || indexedPostCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = if (indexedPostCount > 1) "$indexedPostCount posts" else "Meta",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = site.hostPath,
                     style = MaterialTheme.typography.labelSmall,
@@ -748,7 +1042,15 @@ private fun MasterDirectorySiteRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (showCategoryBadge) {
+                if (hasMeta) {
+                    Text(
+                        text = cachedPage!!.metaDescription,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (showCategoryBadge) {
                     Text(
                         text = "${site.categoryId}. ${site.categoryName}",
                         style = MaterialTheme.typography.labelSmall,
@@ -759,6 +1061,19 @@ private fun MasterDirectorySiteRow(
                 }
             }
 
+            // 48dp accessible touch-target icon button to crawl site <title>, <meta description> & posts live
+            IconButton(
+                onClick = onCrawlSiteNow,
+                modifier = Modifier.testTag("master_directory_crawl_site_${site.categoryId}_${site.rankInCategory}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Index title, meta description and posts for ${site.brandName}",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
             // 48dp accessible touch-target icon button to search this brand on Piva
             IconButton(
                 onClick = onSearchSite,
@@ -767,6 +1082,136 @@ private fun MasterDirectorySiteRow(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search Piva for ${site.brandName}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndexedPostMetaCard(
+    page: CrawledPageEntity,
+    onOpenPage: () -> Unit,
+    onSearchTopic: () -> Unit
+) {
+    val hasMeta = page.metaDescription.length >= 20
+    val pathPart = page.canonicalUrl.substringAfter("://").substringAfter("/", "")
+    val isDeepPost = pathPart.length >= 4
+    val snippetText = when {
+        hasMeta -> page.metaDescription
+        page.bodyText.isNotBlank() -> page.bodyText.take(220)
+        else -> "Indexed page from ${page.domainHost}"
+    }
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (hasMeta) MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpenPage)
+            .testTag("indexed_post_card_${page.canonicalUrl.hashCode()}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PivaBrandLogoBadge(
+                domain = page.domainHost,
+                brandName = page.title.ifBlank { page.domainHost },
+                size = 28.dp
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = page.title.ifBlank { page.domainHost },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = page.canonicalUrl,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = snippetText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hasMeta) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "Title+Meta",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = if (isDeepPost) "Post Page" else "Site Root",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (page.headingsH1H3.isNotBlank()) {
+                        Text(
+                            text = page.headingsH1H3.substringBefore(" | "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = onSearchTopic,
+                modifier = Modifier.testTag("indexed_post_search_${page.canonicalUrl.hashCode()}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search Piva for ${page.title.ifBlank { page.domainHost }}",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(19.dp)
                 )

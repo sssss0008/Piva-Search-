@@ -2070,6 +2070,12 @@ object Bm25RankingEngine {
      * and NASA rank at the top as they stream in.
      */
     fun buildVerticalAuthorityImages(
+        @Suppress("UNUSED_PARAMETER") rawQuery: String,
+        @Suppress("UNUSED_PARAMETER") coreSubject: String
+    ): List<ImageSearchResult> = emptyList()
+
+    @Suppress("UNUSED")
+    private fun legacyUnusedBuildVerticalAuthorityImages(
         rawQuery: String,
         coreSubject: String
     ): List<ImageSearchResult> {
@@ -2241,6 +2247,12 @@ object Bm25RankingEngine {
      * full MediaController scrubbing, play/pause, and duration display.
      */
     fun buildVerticalAuthorityVideos(
+        @Suppress("UNUSED_PARAMETER") rawQuery: String,
+        @Suppress("UNUSED_PARAMETER") coreSubject: String
+    ): List<VideoSearchResult> = emptyList()
+
+    @Suppress("UNUSED")
+    private fun legacyUnusedBuildVerticalAuthorityVideos(
         rawQuery: String,
         coreSubject: String
     ): List<VideoSearchResult> {

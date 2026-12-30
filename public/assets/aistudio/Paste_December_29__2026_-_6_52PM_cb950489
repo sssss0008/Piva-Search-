@@ -1,0 +1,932 @@
+# **Piva Browser – Complete Advanced Feature List**
+
+This is the combined feature list, including the original features and all newly added capabilities from Firecrawl, OpenClaw, Brave, Mozilla Firefox, plus advanced search, AI research, social media discovery, e-commerce intelligence and browser productivity.
+
+## **A. Firecrawl**
+
+Advanced website crawling, scraping and data extraction
+
+**Website crawling**
+
+- Full website crawling and URL discovery.
+- Recursive URL discovery.
+- Subdomain discovery and crawling.
+- Sitemap and sitemap-index discovery.
+- Internal and external link discovery.
+- Robots.txt interpretation.
+- Domain-specific crawling.
+- Crawl depth configuration.
+- URL pattern filtering.
+- URL prioritization.
+- Batch crawling and scraping.
+- Distributed website crawling.
+- Concurrent crawling.
+- Crawl queue management.
+- Crawl checkpointing and resume.
+- Automatic crawl retry and recovery.
+- Crawl rate limiting.
+- Pagination detection.
+- Infinite scrolling extraction.
+- Dynamic website crawling.
+- Single-page application crawling.
+- JavaScript-rendered website scraping.
+- Automatic redirect following.
+- Crawl scheduling.
+- Automatic recrawling.
+- Incremental crawling.
+
+**Advanced content extraction**
+
+- Main article content extraction.
+- Clean webpage text extraction.
+- HTML-to-Markdown conversion.
+- HTML-to-JSON conversion.
+- Structured JSON extraction.
+- Custom extraction schemas.
+- Table extraction.
+- Product information extraction.
+- Product price extraction.
+- Product availability extraction.
+- Business information extraction.
+- Company contact information extraction.
+- Author identification.
+- Publisher identification.
+- Publication date extraction.
+- Modification date extraction.
+- Metadata extraction.
+- Open Graph extraction.
+- Schema.org extraction.
+- JSON-LD extraction.
+- Microdata extraction.
+- Image URL and metadata extraction.
+- Video metadata extraction.
+- Social sharing metadata extraction.
+- Automatic language detection.
+- Multi-language extraction.
+- Automatic content categorization.
+
+**Document extraction**
+
+- PDF extraction.
+- PDF table extraction.
+- Scanned PDF OCR.
+- DOCX extraction.
+- XLSX extraction.
+- PPTX extraction.
+- CSV extraction.
+- XML extraction.
+- JSON document extraction.
+- Image OCR.
+- Audio transcription.
+- Video transcript extraction.
+- Document metadata extraction.
+- Multi-document comparison.
+
+**Website intelligence**
+
+- Website structure mapping.
+- Internal link graph generation.
+- External link graph generation.
+- Broken link detection.
+- Duplicate URL detection.
+- Duplicate content detection.
+- Near-duplicate content detection.
+- Canonical URL identification.
+- Redirect chain identification.
+- Thin-content detection.
+- Boilerplate content removal.
+- Content quality analysis.
+- Content freshness detection.
+- Website technology detection.
+- CMS identification.
+- Website language identification.
+- Page importance scoring.
+- Website relationship mapping.
+- Historical webpage snapshots.
+- Webpage version tracking.
+- Website change monitoring.
+- Content difference detection.
+- Price change monitoring.
+- Product availability monitoring.
+- New article detection.
+- Website update notifications.
+- Automatic recrawl prioritization.
+
+**Crawling and extraction APIs**
+
+- Crawl API.
+- Scrape API.
+- Search API.
+- Map API.
+- Extract API.
+- Batch processing API.
+- Search and source extraction APIs.
+- Webhook notifications.
+- API authentication.
+- API rate limiting.
+- Crawl job status API.
+- API usage monitoring.
+
+Reference: [Firecrawl GitHub repository](https://github.com/firecrawl/firecrawl?utm_source=chatgpt.com)
+
+## **B. OpenClaw**
+
+Autonomous AI agents and intelligent browser automation
+
+**AI agent capabilities**
+
+- Natural-language task execution.
+- Autonomous research agent.
+- Multi-step task planning.
+- Complex task decomposition.
+- AI website navigation.
+- Browser automation.
+- Intelligent webpage interaction.
+- Automated information gathering.
+- Automated research workflows.
+- Context-aware browsing.
+- AI-powered form interaction.
+- Automatic task recovery.
+- Background agent execution.
+- Parallel task execution.
+- Long-running research tasks.
+- Task prioritization.
+- Task dependency management.
+- Task execution history.
+- Screenshot analysis.
+- PDF analysis.
+- Webpage question answering.
+- Intelligent webpage summarization.
+- Research report generation.
+
+**Specialized AI agents**
+
+- Research agent.
+- Search agent.
+- Web crawling agent.
+- Data extraction agent.
+- Fact-checking agent.
+- Financial research agent.
+- E-commerce research agent.
+- Academic research agent.
+- News monitoring agent.
+- Website security agent.
+- SEO analysis agent.
+- Document analysis agent.
+- Translation agent.
+- Report generation agent.
+- Coding research agent.
+- Social media research agent.
+- Market intelligence agent.
+- Data analysis agent.
+
+**Multi-agent collaboration**
+
+- Multiple specialized AI agents.
+- Agent-to-agent communication.
+- Agent delegation.
+- Shared research context.
+- Shared task information.
+- Automatic task assignment.
+- Parallel agent execution.
+- Agent collaboration.
+- Agent execution monitoring.
+- Agent performance evaluation.
+- Agent result verification.
+- Agent conflict resolution.
+
+**AI memory**
+
+- Conversation memory.
+- Persistent research memory.
+- Website context memory.
+- Task history memory.
+- User preference memory.
+- Saved research sessions.
+- Cross-session task continuation.
+- Context-aware recommendations.
+- Previous task retrieval.
+- Memory search.
+- Memory editing and deletion.
+- Automatic context summarization.
+
+**Automation**
+
+- Scheduled AI tasks.
+- Background automation.
+- Automatic daily research.
+- Automatic news collection.
+- Website monitoring automation.
+- Price monitoring automation.
+- Automatic report generation.
+- Recurring research workflows.
+- Conditional task execution.
+- Event-triggered automation.
+- Notification-based automation.
+- Custom workflow builder.
+- Reusable automation templates.
+- Custom tools and skills.
+- External application integrations.
+- MCP-compatible tool integration where supported.
+
+**AI model integrations**
+
+- Multiple AI model providers.
+- Model-provider switching.
+- Model selection by task.
+- Local AI model integration.
+- Cloud AI model integration.
+- Custom API integration.
+- Tool calling.
+- Plugin support.
+- Custom agent configuration.
+
+**AI research outputs**
+
+- Research reports.
+- Source-linked summaries.
+- Comparative reports.
+- Structured research tables.
+- PDF research exports.
+- Markdown exports.
+- JSON exports.
+- Research citations.
+- Evidence collection.
+- Contradiction identification.
+- Confidence indicators.
+- Source verification.
+
+References: [OpenClaw repository](https://github.com/openclaw/openclaw?utm_source=chatgpt.com) · [Browser automation documentation](https://github.com/openclaw/openclaw/blob/main/docs/tools/browser.md?utm_source=chatgpt.com)
+
+## **C. Brave Browser**
+
+Privacy, security and advanced browsing protection
+
+**Advertisement blocking**
+
+- Advanced advertisement blocking.
+- Network-level advertisement blocking.
+- Third-party advertisement blocking.
+- Cosmetic advertisement blocking.
+- Pop-up blocking.
+- Malicious advertisement detection.
+- Third-party advertising script blocking.
+- Video advertisement filtering where supported.
+- Custom filter lists.
+- Custom blocking rules.
+- Element hiding rules.
+- Per-website advertisement settings.
+- Blocked advertisement statistics.
+
+**Tracker protection**
+
+- Third-party tracker blocking.
+- Cross-site tracking prevention.
+- Tracking script detection.
+- Tracking pixel blocking.
+- Suspicious third-party request detection.
+- Third-party cookie restrictions.
+- Referrer protection.
+- Browser storage isolation.
+- Tracking protection reports.
+- Custom tracking filters.
+
+**Fingerprinting protection**
+
+- Canvas fingerprinting protection.
+- WebGL fingerprinting protection.
+- Audio fingerprinting protection.
+- Browser identification fingerprinting protection.
+- Device information exposure controls.
+- Screen information protection.
+- Browser API fingerprinting protection.
+
+**Secure browsing**
+
+- HTTPS upgrading.
+- HTTPS-only mode.
+- Phishing website detection.
+- Malware domain detection.
+- Suspicious URL detection.
+- Dangerous download warnings.
+- Suspicious redirect detection.
+- Certificate validation.
+- Mixed-content warnings.
+- Domain reputation checking.
+- Malicious script detection.
+- Security event history.
+- Real-time security notifications.
+- Safe browsing integration.
+
+**Password and identity protection**
+
+- Secure password manager.
+- Password generation.
+- Password autofill.
+- Password strength evaluation.
+- Weak password warnings.
+- Reused password detection.
+- Compromised credential alerts through supported services.
+- Secure credential storage.
+- Biometric password vault access.
+- Password import and export.
+
+**Network protection**
+
+- DNS-over-HTTPS.
+- Secure DNS configuration.
+- DNS request protection.
+- Proxy configuration.
+- VPN integration where supported.
+- Network request blocking.
+- Custom DNS providers.
+- Connection security information.
+- Certificate information viewer.
+- Network activity statistics.
+
+**Privacy dashboard**
+
+- Tracker blocking statistics.
+- Advertisement blocking statistics.
+- HTTPS usage statistics.
+- Blocked request history.
+- Per-site privacy reports.
+- Privacy configuration overview.
+- Security alerts.
+- Website permission overview.
+
+Reference: [Brave browser features](https://brave.com/features/?utm_source=chatgpt.com)
+
+Additional source code: [Brave Core](https://github.com/brave/brave-core?utm_source=chatgpt.com)
+
+## **D. Mozilla Firefox**
+
+Advanced browser functionality, customization and rendering
+
+**Advanced tab management**
+
+- Advanced tab management.
+- Tab groups.
+- Vertical tabs.
+- Tab search.
+- Tab pinning.
+- Tab duplication.
+- Tab muting.
+- Tab sleeping.
+- Tab restoration.
+- Recently closed tab recovery.
+- Tab session management.
+- Tab-specific permissions.
+- Tab synchronization.
+- Drag-and-drop tab organization.
+- Automatic tab grouping.
+- Tab previews.
+
+**Advanced address bar**
+
+- Intelligent URL suggestions.
+- Search suggestions.
+- Bookmark suggestions.
+- History suggestions.
+- Open-tab suggestions.
+- Search engine shortcuts.
+- Keyword-based search.
+- Direct website navigation.
+- URL autocomplete.
+- Search query suggestions.
+- Custom search providers.
+- Search result categorization.
+
+**Browser customization**
+
+- Custom themes.
+- Custom toolbar.
+- Configurable navigation controls.
+- Custom home page.
+- Custom new-tab page.
+- Custom search settings.
+- Custom shortcuts.
+- Configurable browsing layout.
+- Website-specific settings.
+- Advanced appearance controls.
+
+**Reading and accessibility**
+
+- Reader mode.
+- Distraction-free reading.
+- Adjustable font size.
+- Custom font families.
+- Line spacing adjustment.
+- Text contrast adjustment.
+- Dark reading mode.
+- Text-to-speech.
+- Read-aloud controls.
+- Website translation.
+- Offline article saving.
+- Reading progress tracking.
+- Screen reader compatibility.
+- Accessibility navigation.
+
+**Developer tools**
+
+- HTML inspection.
+- DOM inspection.
+- CSS inspection.
+- JavaScript console.
+- Network monitor.
+- HTTP header viewer.
+- Cookie inspector.
+- Storage inspector.
+- JavaScript debugging.
+- Performance profiling.
+- Responsive design inspection.
+- Page resource viewer.
+- WebSocket inspection.
+- Request and response analysis.
+
+**Extension ecosystem**
+
+- Extension marketplace integration.
+- WebExtensions API compatibility.
+- Extension installation.
+- Extension permission control.
+- Extension background processes.
+- Content scripts.
+- Extension storage.
+- Extension settings.
+- Extension updates.
+- Extension isolation.
+- Extension security validation.
+- Developer extension loading.
+
+**Browser engine and rendering**
+
+- Improved webpage rendering.
+- Modern CSS support.
+- WebAssembly support.
+- WebGL support.
+- WebRTC support.
+- HTTP/2 support.
+- HTTP/3 support where supported.
+- QUIC support where supported.
+- Improved JavaScript performance.
+- Modern web standards compatibility.
+- Rendering performance optimization.
+- Memory management.
+- Network connection optimization.
+
+Reference: [Mozilla Firefox repository](https://github.com/mozilla-firefox/firefox?utm_source=chatgpt.com)
+
+## **E. Advanced Search Engine Features**
+
+Intelligent search, ranking and discovery
+
+**Search algorithms**
+
+- BM25 keyword ranking.
+- Semantic vector search.
+- Hybrid search combining keyword and vector retrieval.
+- Reciprocal Rank Fusion.
+- Cross-encoder reranking.
+- AI-powered query understanding.
+- Search intent detection.
+- Query expansion.
+- Synonym recognition.
+- Typo correction.
+- Autocomplete suggestions.
+- Query recommendations.
+- Entity-based search.
+- Knowledge graph search.
+- Context-aware search.
+
+**Search ranking**
+
+- Search relevance scoring.
+- Domain diversity ranking.
+- Source credibility ranking.
+- Freshness-based ranking.
+- Location-aware ranking.
+- Language-aware ranking.
+- Topic-specific ranking.
+- Content quality ranking.
+- Page importance scoring.
+- Duplicate result removal.
+- Spam detection.
+- Low-quality content filtering.
+- Search result explanations.
+- Personalized ranking controls.
+- Search result verification.
+
+**Search categories**
+
+- General web search.
+- News search.
+- Image search.
+- Video search.
+- Academic search.
+- Product search.
+- Business search.
+- Document search.
+- Social media search.
+- Forum search.
+- Community discussion search.
+- Code search.
+- Financial search.
+- Health information search.
+- Educational search.
+- E-commerce search.
+
+**AI search**
+
+- Natural-language search.
+- AI-generated search summaries.
+- AI answer engine.
+- Source-linked answers.
+- Multi-source answer generation.
+- Search result clustering.
+- Related search suggestions.
+- Search result comparison.
+- Automatic fact-checking.
+- Evidence-based answers.
+- Multimodal search.
+- Image-based search.
+- Conversational search.
+
+## **F. Social Media and Community Search**
+
+Public content discovery and cross-platform information retrieval
+
+- Public Reddit post search.
+- Public YouTube video search.
+- YouTube transcript search.
+- Public X post search through authorized access.
+- Public Threads content search where available.
+- Public LinkedIn content search where authorized.
+- Public Instagram content search where authorized.
+- Public Facebook content search where authorized.
+- Public forum search.
+- Blog post search.
+- Community discussion search.
+- Public comment search where permitted.
+- Social media author information.
+- Publication date extraction.
+- Engagement metadata extraction where available.
+- Trending topic detection.
+- Hashtag discovery.
+- Discussion clustering.
+- Duplicate post detection.
+- Cross-platform content comparison.
+- Social content monitoring.
+- Public discussion summarization.
+- Social media topic analysis.
+- Public video metadata extraction.
+- Social source credibility analysis.
+
+## **G. E-commerce and Shopping Intelligence**
+
+Product discovery, comparison and price monitoring
+
+- Product discovery.
+- Product comparison.
+- Price comparison.
+- Historical price tracking.
+- Product availability monitoring.
+- Product specification extraction.
+- Merchant comparison.
+- Product review extraction.
+- Review sentiment analysis.
+- Product rating comparison.
+- Product category classification.
+- Similar product discovery.
+- Price drop alerts.
+- Product update monitoring.
+- E-commerce website crawling.
+- Product image discovery.
+- Product variant extraction.
+- Brand comparison.
+- Shopping research reports.
+- Duplicate product identification.
+- Product catalog monitoring.
+- Product description comparison.
+- Shipping information extraction.
+- Return policy comparison.
+- Discount and promotion monitoring.
+
+## **H. Research and Knowledge Management**
+
+Advanced research workspace and knowledge organization
+
+- AI research workspace.
+- Saved research collections.
+- Research folders.
+- Source management.
+- Citation management.
+- Automatic reference extraction.
+- Multi-source summarization.
+- Research timeline.
+- Research notes.
+- Webpage annotations.
+- Text highlighting.
+- Knowledge graph generation.
+- Entity relationship mapping.
+- Research document comparison.
+- Automatic bibliography generation.
+- Evidence-based answer generation.
+- Source reliability indicators.
+- Historical research comparison.
+- Research export.
+- Collaborative research spaces.
+- Research task tracking.
+- Source bookmarking.
+- Research history.
+- Topic-based information organization.
+- Automatic knowledge categorization.
+
+## **I. Media and Document Capabilities**
+
+Document processing and multimedia productivity
+
+- Full-page screenshot capture.
+- Screenshot annotation.
+- Screenshot OCR.
+- Image reverse-search integration.
+- Image metadata viewer.
+- Image format conversion.
+- Video picture-in-picture.
+- Video transcript extraction.
+- Video chapter detection.
+- Audio transcription.
+- Audio playback controls.
+- PDF viewing.
+- PDF annotation.
+- PDF highlighting.
+- PDF search.
+- PDF page extraction.
+- PDF merging.
+- PDF splitting.
+- PDF compression.
+- PDF-to-text conversion.
+- PDF form support.
+- Document summarization.
+- Spreadsheet preview.
+- Spreadsheet data extraction.
+- Presentation preview.
+- Document comparison.
+- Document conversion.
+- Document organization.
+- Offline document storage.
+
+## **J. Synchronization and Productivity**
+
+Cross-device browsing and personal productivity
+
+- Cross-device bookmark synchronization.
+- Cross-device history synchronization.
+- Tab synchronization.
+- Saved password synchronization.
+- Reading list synchronization.
+- Research synchronization.
+- Browser settings synchronization.
+- Secure encrypted synchronization.
+- Browser profile management.
+- Multiple user profiles.
+- Browsing session backup.
+- Automatic session restoration.
+- Cloud-based saved pages.
+- Offline webpage storage.
+- Custom browser shortcuts.
+- Smart clipboard.
+- Quick search panel.
+- Floating browsing window.
+- Split-screen browsing.
+- Custom start page.
+- Website shortcuts.
+- Notification management.
+- Custom browsing workspaces.
+- Recently accessed website organization.
+- Automatic browsing data cleanup.
+
+## **K. Website and SEO Intelligence**
+
+Website analysis, SEO research and competitive intelligence
+
+- Website technology detection.
+- CMS identification.
+- Domain information extraction.
+- Sitemap analysis.
+- Robots.txt analysis.
+- Meta title analysis.
+- Meta description analysis.
+- Heading structure analysis.
+- Internal link analysis.
+- External link analysis.
+- Broken link reporting.
+- Redirect analysis.
+- Canonical tag analysis.
+- Structured data validation.
+- Schema markup detection.
+- Website performance analysis.
+- Page loading analysis.
+- Image optimization analysis.
+- Mobile compatibility analysis.
+- Accessibility analysis.
+- SEO content analysis.
+- Website change tracking.
+- Competitor website monitoring.
+- Keyword extraction.
+- Topic clustering.
+- Content gap analysis.
+- Backlink discovery.
+- Website authority analysis.
+- Website traffic information integration where available.
+
+## **L. Advanced Browser Security and Control**
+
+Security monitoring and user-controlled browsing
+
+- Malicious URL intelligence.
+- Suspicious download detection.
+- File type validation.
+- Website certificate inspection.
+- Permission auditing.
+- Cookie auditing.
+- Third-party script auditing.
+- Website security reports.
+- Download quarantine where supported.
+- Safe browsing integration.
+- DNS security.
+- Secure browsing profiles.
+- Private session management.
+- Data cleanup automation.
+- Website access restrictions.
+- Custom domain blocking.
+- Custom allowlists.
+- Security event logging.
+- Browser integrity checks.
+- Website permission history.
+- Suspicious website warnings.
+- Unsafe content detection.
+- Network request security analysis.
+- Secure file handling.
+- Browser security notifications.
+
+## **M. Differentiating Features for Piva Browser**
+
+Specialized modes combining the capabilities above
+
+1. **AI Research Mode** – Research topics across multiple websites and generate source-linked reports.
+2. **Website Intelligence Mode** – Analyze an entire website, including its pages, links, structure and content.
+3. **Deep Crawl Mode** – Discover and extract information across large websites.
+4. **AI Comparison Mode** – Compare information from different websites and identify differences.
+5. **Live Monitoring Mode** – Monitor websites and notify users about important changes.
+6. **Universal Extraction Mode** – Extract structured information from supported webpages.
+7. **Social Discovery Mode** – Search permitted public content across multiple social platforms.
+8. **Knowledge Graph Mode** – Build relationships between companies, people, products, websites and topics.
+9. **AI Shopping Research Mode** – Compare products, prices, merchants and reviews.
+10. **Academic Research Mode** – Discover research papers, extract findings and organize references.
+11. **Financial Research Mode** – Research companies, financial reports, markets and business news.
+12. **Developer Research Mode** – Search documentation, code repositories, technical discussions and programming solutions.
+13. **Automatic Fact-Checking Mode** – Compare claims against independent sources and identify contradictions.
+14. **Website Change Intelligence** – Detect meaningful website updates rather than merely detecting HTML changes.
+15. **Personal AI Browser Agent** – Delegate complex browsing and research tasks to an AI agent.
+16. **Universal Search Workspace** – Search across websites, documents, bookmarks, history and authorized social sources.
+17. **AI Knowledge Assistant** – Ask questions about previously saved research and documents.
+18. **Smart Web Archive** – Save, organize and search historical webpage versions.
+19. **Live Information Dashboard** – Combine news, website updates, market information and monitored topics.
+20. **Autonomous Research Pipeline** – Discover sources, crawl pages, extract evidence, verify claims and produce reports.
+
+## **N. Additional Advanced Features**
+
+**Features for making Piva Browser more competitive**
+
+- Webpage-to-interactive-data conversion.
+- Automatic website sitemap visualization.
+- Visual website structure explorer.
+- Website relationship graph.
+- Real-time website availability monitoring.
+- Website uptime monitoring.
+- Website response-time monitoring.
+- Automatic website screenshot comparison.
+- Visual webpage difference detection.
+- Website content change notifications.
+- Automatic article discovery.
+- Topic-based news aggregation.
+- Breaking news monitoring.
+- Multiple-source news comparison.
+- News credibility analysis.
+- Article bias and perspective comparison.
+- Automatic content translation.
+- Side-by-side translated webpage viewing.
+- Multilingual search.
+- Multilingual document indexing.
+- Voice-based AI research.
+- Voice-based website navigation.
+- Natural-language browser commands.
+- AI-generated website summaries.
+- AI-generated webpage questions.
+- Automatic webpage tagging.
+- Automatic bookmark tagging.
+- Smart bookmark recommendations.
+- Duplicate bookmark cleanup.
+- Smart browsing history search.
+- Browsing activity insights.
+- Website usage statistics.
+- Automatic tab organization.
+- Research workspace tabs.
+- Temporary browsing workspaces.
+- Website-specific AI assistants.
+- Website-specific automation rules.
+- Browser automation recorder.
+- Reusable browser macros.
+- Workflow sharing.
+- Custom user scripts where safely supported.
+- Browser shortcut customization.
+- Custom start-page widgets.
+- Website notification subscriptions.
+- Smart download categorization.
+- Download integrity verification.
+- File duplicate detection.
+- Offline website snapshots.
+- Automatic saved-page indexing.
+- Cross-document semantic search.
+- AI-powered spreadsheet analysis.
+- AI-powered PDF question answering.
+- AI-powered image understanding.
+- Search by uploaded document.
+- Search by screenshot.
+- Search by voice query.
+- Search by natural-language description.
+- Automatic entity extraction.
+- People and organization relationship discovery.
+- Company profile aggregation.
+- Domain ownership information integration.
+- Public technology stack identification.
+- Public API documentation discovery.
+- Developer documentation indexing.
+- Code repository discovery.
+- Programming error research.
+- Public forum solution discovery.
+- Public research paper indexing.
+- Research citation verification.
+- Automatic research reference organization.
+- Custom monitoring dashboards.
+- Personalized information feeds.
+- User-configurable research alerts.
+- Automated topic tracking.
+- Intelligent notification prioritization.
+
+## **O. Technical Capabilities and Infrastructure**
+
+**Supporting technologies and platform capabilities**
+
+- Modular browser architecture.
+- Extensible crawling infrastructure.
+- Distributed crawler workers.
+- Asynchronous task queues.
+- Intelligent crawl scheduling.
+- Content processing pipelines.
+- HTML parsing and normalization.
+- JavaScript rendering workers.
+- OCR processing pipeline.
+- Document processing pipeline.
+- Vector embedding generation.
+- Semantic indexing.
+- Hybrid search infrastructure.
+- Search reranking.
+- Entity extraction pipeline.
+- Knowledge graph storage.
+- Content deduplication.
+- URL normalization.
+- Domain reputation database.
+- Content freshness scoring.
+- Search analytics.
+- Crawl analytics.
+- API management.
+- Webhook infrastructure.
+- Background job processing.
+- Distributed caching.
+- Incremental indexing.
+- Automatic service recovery.
+- Rate limiting.
+- Secure authentication.
+- Role-based access control.
+- Encrypted data storage.
+- API key management.
+- Service monitoring.
+- Error tracking.
+- Performance monitoring.
+- Backup and recovery.
+- Data retention controls.
+- User privacy controls.
+
+## **Reference repositories and resources**
+
+| Project         | Main focus                  | Reference                                                                   |
+| --------------- | --------------------------- | --------------------------------------------------------------------------- |
+| Firecrawl       | Crawling and extraction     | [GitHub](https://github.com/firecrawl/firecrawl?utm_source=chatgpt.com)     |
+| OpenClaw        | AI agents and automation    | [GitHub](https://github.com/openclaw/openclaw?utm_source=chatgpt.com)       |
+| Brave           | Privacy-focused browser     | [GitHub](https://github.com/brave/brave-browser?utm_source=chatgpt.com)     |
+| Brave Core      | Browser implementation      | [GitHub](https://github.com/brave/brave-core?utm_source=chatgpt.com)        |
+| Mozilla Firefox | Browser engine and features | [GitHub](https://github.com/mozilla-firefox/firefox?utm_source=chatgpt.com) |
+
+**Implementation consideration:** These are capabilities to investigate and integrate, not claims that every feature can be directly copied into an Android browser. Some require a compatible browser engine, external APIs, backend services or platform-specific support. Social-platform access must use authorized methods, and security and privacy features must be tested rather than merely displayed.

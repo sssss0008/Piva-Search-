@@ -1,0 +1,1206 @@
+# MASTER PROMPT: Build an All-in-One AI-Powered Search Engine and AI Platform
+
+## 1. Project objective
+
+I am building an advanced, all-in-one search engine and AI platform.
+
+The platform should combine the capabilities of:
+- Google-style web search.
+- Bing-style search.
+- Pinterest-style image discovery.
+- YouTube-style video discovery.
+- Social media post discovery.
+- AI-powered research and summarization.
+- ChatGPT-style conversational AI.
+- AI document analysis.
+- AI image generation and editing.
+- AI video generation.
+- AI voice and audio tools.
+- AI coding assistance.
+- AI agents and workflow automation.
+
+I already have Google Cloud Console and Firebase Authentication configured.
+
+**Important: Do not replace my existing Firebase Authentication, Google Cloud project, or existing search engine without first inspecting the current implementation.**
+
+Your task is to examine the available open-source projects and technologies below, identify the most suitable components, and integrate them into a coherent, production-oriented system.
+
+Do not blindly install every repository. Evaluate, compare, test, and select the most appropriate projects.
+
+---
+
+# 2. WEB CRAWLER AND SEARCH ENGINE REPOSITORIES
+
+Investigate these crawler frameworks and determine which are most suitable for building a continuous, scalable, multi-format web crawler.
+
+### Distributed and continuous crawlers
+
+1. Apache StormCrawler  
+https://github.com/apache/stormcrawler
+
+2. YaCy Search Engine  
+https://github.com/yacy/yacy_search_server
+
+3. Crawl4AI  
+https://github.com/unclecode/crawl4ai
+
+4. Firecrawl  
+https://github.com/firecrawl/firecrawl
+
+5. GhostSearch  
+https://github.com/GotSunny/GhostSearch
+
+6. Scrapy  
+https://github.com/scrapy/scrapy
+
+7. Crawlee  
+https://github.com/apify/crawlee
+
+8. Apache Nutch  
+https://github.com/apache/nutch
+
+9. Colly  
+https://github.com/gocolly/colly
+
+10. Heritrix  
+https://github.com/internetarchive/heritrix3
+
+11. Browsertrix Crawler  
+https://github.com/webrecorder/browsertrix-crawler
+
+### Crawler extensions and browser automation
+
+12. Scrapy Playwright  
+https://github.com/scrapy-plugins/scrapy-playwright
+
+13. Scrapy Redis  
+https://github.com/rmax/scrapy-redis
+
+14. Microsoft Playwright  
+https://github.com/microsoft/playwright
+
+15. URLFrontier  
+https://github.com/ukwa/url-frontier
+
+16. Scrapy Images Pipeline  
+https://docs.scrapy.org/en/latest/topics/media-pipeline.html
+
+### Required crawler capabilities
+
+Implement a crawler capable of discovering and indexing:
+
+- Website pages.
+- News articles.
+- Blogs.
+- Documentation.
+- Public social media posts.
+- Images.
+- Videos.
+- Audio metadata.
+- PDF files.
+- Word documents.
+- Excel spreadsheets.
+- PowerPoint presentations.
+- RSS feeds.
+- Atom feeds.
+- XML sitemaps.
+- Public discussion pages.
+- Product pages.
+- Educational content.
+- Research papers.
+
+Required engineering features:
+
+- Continuous crawling.
+- Distributed crawler workers.
+- URL frontier and priority queues.
+- Automatic link discovery.
+- JavaScript rendering.
+- Intelligent recrawling.
+- Content-change detection.
+- URL and content deduplication.
+- Canonical URL identification.
+- Crawl scheduling.
+- Retry and error recovery.
+- Per-domain rate limiting.
+- Robots.txt compliance.
+- Conditional HTTP requests using ETag and Last-Modified.
+- Crawl progress monitoring.
+- Incremental indexing.
+- Duplicate image detection.
+- Media metadata extraction.
+- Crawl analytics.
+
+Do not build a batch-only crawler when continuous indexing is required.
+
+---
+
+# 3. CONTENT EXTRACTION AND DOCUMENT PROCESSING
+
+Evaluate these projects for extracting clean, structured and searchable content.
+
+1. Trafilatura  
+https://github.com/adbar/trafilatura
+
+2. Newspaper4k  
+https://github.com/AndyTheFactory/newspaper4k
+
+3. Apache Tika  
+https://github.com/apache/tika
+
+4. Mozilla Readability  
+https://github.com/mozilla/readability
+
+5. Docling  
+https://github.com/docling-project/docling
+
+6. MinerU  
+https://github.com/opendatalab/MinerU
+
+7. Marker  
+https://github.com/datalab-to/marker
+
+8. PaddleOCR  
+https://github.com/PaddlePaddle/PaddleOCR
+
+9. Unstructured  
+https://github.com/Unstructured-IO/unstructured
+
+### Requirements
+
+Build a comprehensive content extraction pipeline that can:
+
+- Remove navigation, advertisements and unnecessary HTML.
+- Extract article titles and main content.
+- Extract publication dates and authors.
+- Extract headings and paragraphs.
+- Preserve table structures.
+- Extract image URLs, captions and alt text.
+- Extract video URLs and metadata.
+- Read scanned documents using OCR.
+- Extract document tables and figures.
+- Identify content language.
+- Detect duplicate content.
+- Preserve original source URLs.
+- Retain page-level and document-level metadata.
+
+Use multiple extractors where necessary, with a fallback mechanism when one extraction engine fails.
+
+---
+
+# 4. SOCIAL MEDIA AND PUBLIC CONTENT INDEXING
+
+Build separate connectors for supported public content sources.
+
+References:
+
+Reddit API:
+https://developers.reddit.com/docs/capabilities/server/reddit-api
+
+Mastodon Search API:
+https://docs.joinmastodon.org/methods/search/
+
+Mastodon Timelines API:
+https://docs.joinmastodon.org/methods/timelines/
+
+YouTube Data API:
+https://developers.google.com/youtube/v3
+
+YouTube Search API:
+https://developers.google.com/youtube/v3/docs/search/list
+
+WordPress:
+https://wordpress.org/
+
+### Required features
+
+- Public post discovery.
+- Post title and text extraction.
+- Author and profile metadata.
+- Publication date.
+- Hashtags.
+- Public comments where permitted.
+- Media attachments.
+- Video thumbnails.
+- Original post links.
+- Source attribution.
+- Duplicate post detection.
+- Post update detection.
+
+Use official APIs, RSS feeds and authorized public access. Respect access restrictions, copyright, API quotas, rate limits and platform terms.
+
+Do not bypass authentication or private-content restrictions.
+
+---
+
+# 5. SEARCH ENGINE AND INDEXING SYSTEM
+
+Primary search backend:
+
+OpenSearch:
+https://github.com/opensearch-project/OpenSearch
+
+Build separate logical search collections or indexes for:
+
+- Web pages.
+- News.
+- Images.
+- Videos.
+- Public posts.
+- Documents.
+- Audio metadata.
+- Products.
+- AI summaries.
+
+### Required search capabilities
+
+- Full-text search.
+- Semantic search.
+- Hybrid search.
+- Fuzzy search.
+- Autocomplete.
+- Query suggestions.
+- Typo correction.
+- Related searches.
+- Language-aware indexing.
+- Freshness ranking.
+- Relevance ranking.
+- Domain authority signals.
+- Duplicate filtering.
+- Search snippets.
+- AI-generated summaries.
+- Content classification.
+- Entity recognition.
+- Search filters.
+- Pagination.
+- Search analytics.
+
+Do not make the AI summarizer responsible for search ranking.
+
+Keep crawling, indexing, summarization and ranking independent.
+
+---
+
+# 6. AI SUMMARIZATION SYSTEM
+
+Investigate these repositories and pretrained models.
+
+### Extractive summarization
+
+1. Verbatim-Sum 24M  
+https://huggingface.co/Uddipan242/verbatim-sum-24m
+
+2. BERT Extractive Summarizer  
+https://github.com/dmmiller612/bert-extractive-summarizer
+
+3. Sumy  
+https://github.com/miso-belica/sumy
+
+4. Sentence Transformers  
+https://github.com/UKPLab/sentence-transformers
+
+5. PyTextRank  
+https://github.com/DerwenAI/pytextrank
+
+### Complete summarizer applications
+
+6. Briefen  
+https://github.com/lucaslra/briefen
+
+7. Web Summarizer  
+https://github.com/machang-bit/web-summarizer
+
+8. Aibys Research Summarizer  
+https://github.com/Arlchoose-code/aibys-research-summarizer
+
+### Generative summarization models
+
+9. BART Large CNN  
+https://huggingface.co/facebook/bart-large-cnn
+
+10. PEGASUS CNN/DailyMail  
+https://huggingface.co/google/pegasus-cnn_dailymail
+
+11. LongT5 Local Base  
+https://huggingface.co/google/long-t5-local-base
+
+### Required summarization system
+
+Create an independent summarization service that receives the content already extracted and indexed by the crawler.
+
+It must support:
+
+- News summarization.
+- Article summarization.
+- Blog summarization.
+- Research paper summarization.
+- PDF summarization.
+- Website summarization.
+- Document summarization.
+- Long-document summarization.
+- Social post summarization.
+- Video transcript summarization.
+- Comparison of multiple sources.
+
+Implement two summarization stages:
+
+**Stage 1: Extractive summarization**
+
+Select important sentences from the original source.
+
+**Stage 2: Generative summarization**
+
+Generate a natural-language summary based on the extracted sentences and source context.
+
+### Factuality requirements
+
+- Never invent facts.
+- Preserve names, dates, numbers and percentages.
+- Do not mix content from different URLs into one webpage summary.
+- Verify generated statements against the original source.
+- Preserve the original page link.
+- Include source references.
+- Fall back to extractive summaries when verification fails.
+- Detect changed webpage content using content hashes.
+- Cache previously generated summaries.
+- Regenerate summaries only when necessary.
+
+Display AI summaries directly inside search result cards.
+
+---
+
+# 7. AI CHATBOT AND RAG SYSTEM
+
+Investigate these frameworks.
+
+1. Firebase Genkit  
+https://github.com/firebase/genkit
+
+2. LlamaIndex  
+https://github.com/run-llama/llama_index
+
+3. Haystack  
+https://github.com/deepset-ai/haystack
+
+4. RAGFlow  
+https://github.com/infiniflow/ragflow
+
+5. Dify  
+https://github.com/langgenius/dify
+
+6. AnythingLLM  
+https://github.com/Mintplex-Labs/anything-llm
+
+7. LangGraph  
+https://github.com/langchain-ai/langgraph
+
+### Main chatbot requirements
+
+Build an advanced conversational AI assistant with:
+
+- Streaming responses.
+- Conversation history.
+- Multiple chat sessions.
+- Context-aware responses.
+- Follow-up questions.
+- Multilingual responses.
+- Web search integration.
+- Document-based answers.
+- Source citations.
+- Tool calling.
+- Image understanding.
+- File uploads.
+- Audio input.
+- AI-generated content.
+- User preferences.
+- Chat export.
+- Conversation deletion.
+- Feedback and reporting.
+
+### Search-connected RAG
+
+The chatbot must use my existing search index.
+
+When users ask questions:
+
+1. Understand the query.
+2. Search the existing OpenSearch index.
+3. Retrieve relevant documents.
+4. Apply semantic and keyword retrieval.
+5. Rerank the results.
+6. Extract relevant passages.
+7. Generate an answer using retrieved information.
+8. Cite the original source URLs.
+9. Show publication dates where available.
+10. Allow users to open original sources.
+
+Do not create unnecessary duplicate copies of the complete search database.
+
+Start with Firebase Genkit and use LlamaIndex or Haystack only if additional retrieval capabilities are needed.
+
+---
+
+# 8. AI DOCUMENT ANALYZER
+
+Investigate:
+
+Docling:
+https://github.com/docling-project/docling
+
+MinerU:
+https://github.com/opendatalab/MinerU
+
+Marker:
+https://github.com/datalab-to/marker
+
+PaddleOCR:
+https://github.com/PaddlePaddle/PaddleOCR
+
+Unstructured:
+https://github.com/Unstructured-IO/unstructured
+
+### Features
+
+- PDF analysis.
+- Word document analysis.
+- Excel analysis.
+- PowerPoint analysis.
+- Scanned document OCR.
+- Document chat.
+- Document summaries.
+- Chapter-wise summaries.
+- Table extraction.
+- Figure extraction.
+- Financial statement analysis.
+- Invoice analysis.
+- Contract analysis.
+- Research paper analysis.
+- Document comparison.
+- Question generation.
+- Flashcard generation.
+- Quiz generation.
+- Document translation.
+- Information extraction.
+- Downloadable reports.
+
+Allow users to upload multiple documents and ask questions across those documents.
+
+Answers must include original document page references whenever possible.
+
+---
+
+# 9. AI IMAGE GENERATOR AND IMAGE EDITOR
+
+Investigate:
+
+ComfyUI:
+https://github.com/comfy-org/ComfyUI
+
+Hugging Face Diffusers:
+https://github.com/huggingface/diffusers
+
+InvokeAI:
+https://github.com/invoke-ai/InvokeAI
+
+Stable Diffusion 3.5:
+https://huggingface.co/stabilityai/stable-diffusion-3.5-large
+
+Google Gemini image generation:
+https://ai.google.dev/gemini-api/docs/image-generation
+
+### Features
+
+- Text-to-image.
+- Image-to-image.
+- AI image editing.
+- Background replacement.
+- Background removal.
+- Object removal.
+- Image expansion.
+- Outpainting.
+- Inpainting.
+- Image enhancement.
+- Upscaling.
+- Product photography.
+- Logo generation.
+- Illustration generation.
+- Portrait generation.
+- Social media graphics.
+- YouTube thumbnail creation.
+- Multiple aspect ratios.
+- Image history.
+- Prompt history.
+- Downloadable high-quality images.
+
+Provide a prompt editor, aspect ratio selector, model selector, generation history and image gallery.
+
+---
+
+# 10. AI VIDEO GENERATOR AND VIDEO EDITOR
+
+Investigate:
+
+ComfyUI:
+https://github.com/comfy-org/ComfyUI
+
+HunyuanVideo 1.5:
+https://github.com/Tencent-Hunyuan/HunyuanVideo-1.5
+
+LTX-2 / LTX-2.5:
+https://github.com/Lightricks/LTX-2
+
+Google Veo 3.1 documentation:
+https://docs.cloud.google.com/gemini/platform/models/veo/3-1-generate
+
+Google Gemini video generation:
+https://docs.cloud.google.com/gemini/platform/models/video
+
+### Features
+
+- Text-to-video.
+- Image-to-video.
+- Video extension.
+- First-frame and last-frame generation.
+- Reference image guided generation.
+- AI-generated sound.
+- AI advertisements.
+- Product videos.
+- Cinematic videos.
+- Short social media videos.
+- Animated stories.
+- Video summarization.
+- Video captions.
+- Automatic subtitles.
+- Video translation.
+- AI dubbing.
+- Highlight generation.
+- Basic video editing.
+- Video export.
+
+Use hosted video generation APIs initially and support self-hosted video models as an optional future backend.
+
+Implement generation as asynchronous jobs with:
+- Job IDs.
+- Queues.
+- Progress tracking.
+- Cancellation.
+- Failure recovery.
+- Output storage.
+- Download links.
+- Usage accounting.
+
+Do not assume that ordinary Cloud Run instances can run high-memory GPU models without additional GPU infrastructure.
+
+---
+
+# 11. AI VISUAL UNDERSTANDING
+
+Qwen3-VL:
+https://github.com/QwenLM/Qwen3-VL
+
+### Features
+
+- Image recognition.
+- Image description.
+- OCR.
+- Screenshot analysis.
+- Chart interpretation.
+- Diagram understanding.
+- Object recognition.
+- Image comparison.
+- Video understanding.
+- Video question answering.
+- Visual document understanding.
+- Image caption creation.
+- Product identification.
+
+Allow users to upload pictures and videos and ask questions about their contents.
+
+---
+
+# 12. AI VOICE AND AUDIO STUDIO
+
+Investigate:
+
+OpenAI Whisper:
+https://github.com/openai/whisper
+
+Faster Whisper:
+https://github.com/SYSTRAN/faster-whisper
+
+Coqui TTS:
+https://github.com/coqui-ai/TTS
+
+Chatterbox:
+https://github.com/resemble-ai/chatterbox
+
+Google Text-to-Speech:
+https://cloud.google.com/text-to-speech
+
+Google Speech-to-Text:
+https://cloud.google.com/speech-to-text
+
+### Features
+
+- Speech recognition.
+- Speech-to-text.
+- Text-to-speech.
+- AI voice chat.
+- Audio transcription.
+- Audio summarization.
+- Meeting transcription.
+- Speaker diarization.
+- Audio translation.
+- Podcast creation.
+- AI narration.
+- Subtitle creation.
+- Video dubbing.
+- Voice-based document analysis.
+
+Require proper consent for voice cloning and implement safeguards against impersonation.
+
+---
+
+# 13. AI TRANSLATION
+
+Investigate:
+
+Argos Translate:
+https://github.com/argosopentech/argos-translate
+
+LibreTranslate:
+https://github.com/LibreTranslate/LibreTranslate
+
+M2M-100:
+https://github.com/facebookresearch/fairseq/tree/main/examples/m2m_100
+
+Google Cloud Translation:
+https://cloud.google.com/translate
+
+### Features
+
+- Text translation.
+- Website translation.
+- Document translation.
+- Audio translation.
+- Video subtitles translation.
+- Automatic language detection.
+- Multilingual chatbot responses.
+- Formatting preservation.
+
+Include English and other widely used languages, including Nepali, and evaluate the actual language support and translation quality of each selected model.
+
+---
+
+# 14. AI CODING ASSISTANT
+
+Investigate:
+
+Continue:
+https://github.com/continuedev/continue
+
+Aider:
+https://github.com/Aider-AI/aider
+
+OpenHands:
+https://github.com/All-Hands-AI/OpenHands
+
+Pandas:
+https://github.com/pandas-dev/pandas
+
+### Features
+
+- Code generation.
+- Code explanation.
+- Bug fixing.
+- Code debugging.
+- Code review.
+- SQL assistance.
+- HTML and CSS generation.
+- JavaScript and TypeScript generation.
+- React development assistance.
+- Kotlin assistance.
+- Python assistance.
+- Flutter assistance.
+- API generation.
+- Test generation.
+- Documentation generation.
+
+Run generated code and tests in isolated sandboxes with controlled network and filesystem access.
+
+---
+
+# 15. AI RESEARCH ASSISTANT
+
+Use:
+
+LangGraph:
+https://github.com/langchain-ai/langgraph
+
+LlamaIndex:
+https://github.com/run-llama/llama_index
+
+Haystack:
+https://github.com/deepset-ai/haystack
+
+Firebase Genkit:
+https://github.com/firebase/genkit
+
+### Features
+
+- Deep web research.
+- Research across indexed websites.
+- Multi-source comparison.
+- News analysis.
+- Research report generation.
+- Company research.
+- Product comparison.
+- Historical information discovery.
+- Source credibility assessment.
+- Conflicting information detection.
+- Research paper analysis.
+- Automatic citations.
+- Exportable research reports.
+
+Make the research system cite original source pages and distinguish factual information from AI-generated interpretations.
+
+---
+
+# 16. AI SPREADSHEET AND DATA ANALYST
+
+Pandas:
+https://github.com/pandas-dev/pandas
+
+### Features
+
+- CSV analysis.
+- Excel analysis.
+- Financial ratio calculation.
+- Revenue analysis.
+- Profit margin calculation.
+- Data cleaning.
+- Missing-value detection.
+- Statistical analysis.
+- Anomaly detection.
+- Charts and visualizations.
+- Spreadsheet formula assistance.
+- Multi-file comparison.
+- Report generation.
+- Natural-language data queries.
+
+Use safe, isolated execution for data-processing operations.
+
+---
+
+# 17. ADDITIONAL AI FEATURES
+
+Investigate and implement appropriate technologies for:
+
+### AI presentations
+
+PptxGenJS:
+https://github.com/gitbrent/PptxGenJS
+
+Generate and export editable PowerPoint presentations.
+
+### AI workflow diagrams and mind maps
+
+Mermaid:
+https://github.com/mermaid-js/mermaid
+
+React Flow:
+https://github.com/xyflow/xyflow
+
+Generate flowcharts, architecture diagrams, mind maps and process visualizations.
+
+### AI safety and guardrails
+
+NVIDIA NeMo Guardrails:
+https://github.com/NVIDIA/NeMo-Guardrails
+
+Implement input validation, output checking, policy controls, tool permission checks and unsafe-content safeguards.
+
+### Additional features to consider
+
+- AI writing assistant.
+- AI email writer.
+- AI resume builder.
+- AI SEO assistant.
+- AI social media post generator.
+- AI quiz maker.
+- AI flashcard maker.
+- AI math solver.
+- AI website builder.
+- AI product comparison.
+- AI news analyst.
+- AI knowledge base.
+- AI meeting assistant.
+- AI background remover.
+- AI image enhancer.
+- AI 3D creation.
+- AI agent automation.
+- AI personal productivity assistant.
+
+---
+
+# 18. FIREBASE AND GOOGLE CLOUD INFRASTRUCTURE
+
+I already have Firebase Authentication and Google Cloud Console configured.
+
+Do not replace them.
+
+Use the existing project configuration and inspect the current implementation before modifying anything.
+
+### Official Firebase and Google Cloud documentation
+
+Firebase Genkit:
+https://firebase.google.com/docs/genkit
+
+Firebase Genkit callable functions:
+https://firebase.google.com/docs/functions/oncallgenkit
+
+Firebase Authentication:
+https://firebase.google.com/docs/auth
+
+Firebase App Check:
+https://firebase.google.com/docs/app-check
+
+Firebase Firestore:
+https://firebase.google.com/docs/firestore
+
+Firebase Storage:
+https://firebase.google.com/docs/storage
+
+Cloud Run autoscaling:
+https://docs.cloud.google.com/run/docs/about-instance-autoscaling
+
+Cloud Run maximum instances:
+https://docs.cloud.google.com/run/docs/configuring/max-instances
+
+Cloud Run concurrency:
+https://docs.cloud.google.com/run/docs/about-concurrency
+
+Google Cloud Tasks:
+https://cloud.google.com/tasks/docs
+
+Google Cloud Pub/Sub:
+https://cloud.google.com/pubsub/docs
+
+Google Cloud Logging:
+https://cloud.google.com/logging/docs
+
+Google Cloud Monitoring:
+https://cloud.google.com/monitoring/docs
+
+### Recommended infrastructure
+
+- Firebase Authentication for login.
+- Firebase App Check for app verification.
+- Firebase Genkit for AI orchestration.
+- Cloud Functions for Firebase for callable AI endpoints.
+- Cloud Run for scalable backend services.
+- Firestore for conversations and job metadata.
+- Cloud Storage for documents and generated media.
+- Cloud Tasks and Pub/Sub for asynchronous processing.
+- Google-hosted AI APIs for supported model inference.
+- OpenSearch for search and retrieval.
+- Cloud Logging and Monitoring for observability.
+
+### Traffic and scaling requirements
+
+- Autoscaling.
+- Controlled maximum instances.
+- Concurrency configuration.
+- Rate limiting.
+- Per-user usage limits.
+- API quotas.
+- Token accounting.
+- Billing alerts.
+- Retry mechanisms.
+- Background queues.
+- Secure secrets management.
+- Abuse prevention.
+- Request timeouts.
+- Database connection management.
+
+Do not assume that Google Cloud provides unlimited resources or unlimited AI model inference.
+
+---
+
+# 19. REQUIRED SYSTEM ARCHITECTURE
+
+Build a modular architecture with these major services:
+
+1. Web Crawler Service.
+2. URL Discovery Service.
+3. Content Extraction Service.
+4. Image Indexing Service.
+5. Video Indexing Service.
+6. Social Post Indexing Service.
+7. Document Processing Service.
+8. AI Summarization Service.
+9. Search API.
+10. Search Ranking Service.
+11. Chatbot Service.
+12. RAG Retrieval Service.
+13. Document Analyzer.
+14. Image Generation Service.
+15. Video Generation Service.
+16. Audio and Speech Service.
+17. Translation Service.
+18. Research Agent Service.
+19. Coding Assistant Service.
+20. AI Workflow Service.
+21. Unified AI API Gateway.
+22. User and Usage Management Service.
+
+Each service should have separate responsibilities and clearly defined interfaces.
+
+Avoid unnecessarily splitting simple functionality into too many microservices.
+
+Use asynchronous workers for resource-intensive tasks.
+
+---
+
+# 20. IMPORTANT DEVELOPMENT REQUIREMENTS
+
+Before coding:
+
+1. Inspect my existing repository and application architecture.
+2. Identify the programming language and framework.
+3. Identify the current database and backend.
+4. Inspect existing Firebase Authentication.
+5. Inspect my Google Cloud configuration without exposing secrets.
+6. Identify my existing crawler and search indexing implementation.
+7. Identify existing APIs and reusable components.
+8. Check whether any listed technologies are already installed.
+9. Compare the maintenance status and licenses of candidate repositories.
+10. Identify model hardware and deployment requirements.
+
+Do not replace functioning systems unnecessarily.
+
+Do not duplicate existing implementations.
+
+Do not claim that an integration is complete merely because a dependency has been installed.
+
+### Repository evaluation
+
+For each candidate repository, examine:
+
+- Current maintenance activity.
+- Recent releases.
+- Open issues.
+- Documentation quality.
+- Dependency compatibility.
+- License.
+- Commercial usage conditions.
+- Model weight license.
+- Hardware requirements.
+- Security considerations.
+- Production suitability.
+
+Important: A repository's code license and the license for its model weights may be different. Check both before commercial use.
+
+### Implementation requirements
+
+- Production-quality code.
+- Modular architecture.
+- Proper error handling.
+- Input validation.
+- Authentication and authorization.
+- Secure API design.
+- Structured logging.
+- Database migrations.
+- Unit tests.
+- Integration tests.
+- API documentation.
+- Environment-variable management.
+- Docker support where appropriate.
+- Deployment documentation.
+- Performance monitoring.
+
+---
+
+# 21. REQUIRED DEVELOPMENT WORKFLOW
+
+Work in stages.
+
+### Phase 1: Existing project audit
+
+Inspect the complete existing codebase and document:
+
+- Existing application structure.
+- Backend architecture.
+- Firebase integration.
+- Search system.
+- Crawler.
+- Search database.
+- Existing AI integrations.
+- Current performance limitations.
+
+Identify what can be reused.
+
+### Phase 2: Technology selection
+
+Compare all relevant repositories listed in this prompt.
+
+Create a comparison table showing:
+
+- Project name.
+- Repository URL.
+- Main functionality.
+- Language.
+- License.
+- Maintenance.
+- Hardware requirements.
+- Advantages.
+- Limitations.
+- Commercial deployment considerations.
+
+Choose the best technology for each component. Avoid integrating duplicate frameworks.
+
+### Phase 3: Architecture
+
+Create the complete system architecture.
+
+Define:
+
+- Service boundaries.
+- Database schema.
+- API endpoints.
+- Background workers.
+- Job queues.
+- Authentication.
+- AI model routing.
+- Search retrieval.
+- Storage.
+- Monitoring.
+- Scaling.
+
+### Phase 4: Core implementation
+
+Prioritize:
+
+1. Existing search engine improvements.
+2. Continuous crawler.
+3. Multi-format content extraction.
+4. Image and video indexing.
+5. Search-result summarization.
+6. Search-connected chatbot.
+7. Document analyzer.
+8. Image generation.
+9. Video generation.
+10. Other AI features.
+
+### Phase 5: Testing
+
+Test every implemented feature.
+
+Verify:
+
+- Correct crawling.
+- Accurate indexing.
+- Search relevance.
+- Summary factuality.
+- Source citations.
+- Chat context.
+- File uploads.
+- Document extraction.
+- Image generation.
+- Video jobs.
+- Voice transcription.
+- Authentication.
+- User isolation.
+- API security.
+- Rate limits.
+- Scaling behavior.
+- Error recovery.
+
+### Phase 6: Deployment
+
+Prepare:
+
+- Deployment configurations.
+- Dockerfiles.
+- Cloud Run services.
+- Firebase functions.
+- Background worker deployments.
+- Database indexes.
+- Environment variables.
+- Secret Manager integration.
+- Monitoring dashboards.
+- Billing safeguards.
+
+Never deploy untested or insecure code.
+
+---
+
+# 22. FINAL EXPECTED RESULT
+
+I want a complete, integrated search and AI platform, not a collection of disconnected demos.
+
+My final application should provide:
+
+**Search engine**
+- Web search.
+- Image search.
+- Video search.
+- News search.
+- Public social post search.
+- Document search.
+
+**AI intelligence**
+- AI summaries in search results.
+- Conversational AI.
+- Deep research.
+- Document analyzer.
+- Multi-document chat.
+- Image understanding.
+- Video understanding.
+
+**AI creation**
+- Image generator.
+- Image editor.
+- Video generator.
+- Audio generator.
+- Voice assistant.
+- Presentation generator.
+- Writing assistant.
+- Coding assistant.
+
+**AI productivity**
+- Translation.
+- Data analysis.
+- SEO assistance.
+- Research reports.
+- AI agents.
+- Workflow automation.
+- Quiz and flashcard generation.
+
+**Infrastructure**
+- Existing Firebase Authentication.
+- Google Cloud deployment.
+- Secure API gateway.
+- Cloud autoscaling.
+- Background processing.
+- Usage tracking.
+- Cost controls.
+- Monitoring.
+
+## Final instructions
+
+Do not simply return a list of repository names or recommendations.
+
+Study the repositories and their documentation, compare their actual capabilities, verify compatibility, inspect my existing application, and select the best combination.
+
+Do not integrate all the listed projects merely because they are included.
+
+Prioritize reliability, factual accuracy, search quality, performance, maintainability, security and commercial deployment compatibility.
+
+Preserve existing functionality.
+
+When implementation begins, work with the actual project code. Provide complete, working integrations rather than pseudocode, placeholder endpoints or frontend-only demonstrations.
+
+Clearly distinguish features that are fully implemented, partially implemented, externally dependent, and not yet implemented.
+
+The ultimate goal is to build a scalable, reliable, multi-format search engine and a comprehensive all-in-one AI platform using my existing Firebase and Google Cloud infrastructure.

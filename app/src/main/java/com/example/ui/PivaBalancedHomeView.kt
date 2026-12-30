@@ -2,6 +2,7 @@ package com.example.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import com.example.ui.icons.PivaIcons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -126,8 +129,13 @@ fun PivaBalancedHomeView(
     onOpenFullBrowser: (title: String, url: String, sourceNode: String) -> Unit = { _, _, _ -> },
     activeRegionPriority: com.example.data.SearchRegionFilter = com.example.data.SearchRegionFilter.GLOBAL,
     onSelectRegionPriority: (com.example.data.SearchRegionFilter) -> Unit = {},
+    selectedCountryCode: String = "ALL",
+    onSelectWorldCountry: (com.example.data.PivaWorldCountriesEngine.WorldCountrySpec) -> Unit = {},
     onCrawlGlobalBatchNow: () -> Unit = {},
-    onCrawlMasterDirectoryCategory: (Int, String) -> Unit = { _, _ -> }
+    onCrawlMasterDirectoryCategory: (Int, String) -> Unit = { _, _ -> },
+    onOpenFirecrawlStudio: () -> Unit = {},
+    onOpenOpenClawAgent: () -> Unit = {},
+    onOpenBrowserWorkspace: () -> Unit = {}
 ) {
     var showEngineDropdown by remember { mutableStateOf(false) }
     var showRegionDropdown by remember { mutableStateOf(false) }
@@ -138,6 +146,18 @@ fun PivaBalancedHomeView(
     var showPowerToolsPanel by remember { mutableStateOf(false) }
     val globalCorpusStatus by com.example.data.PivaGlobalTopSitesRegistry.status.collectAsState()
     val masterDirectoryStatus by com.example.data.PivaMasterDirectoryEngine.status.collectAsState()
+
+    if (showRegionDropdown) {
+        PivaCountryPickerDialog(
+            selectedCountryCode = selectedCountryCode,
+            onSelectCountry = { country ->
+                onSelectWorldCountry(country)
+                onSelectRegionPriority(country.mappedRegion)
+                showRegionDropdown = false
+            },
+            onDismiss = { showRegionDropdown = false }
+        )
+    }
 
     if (showAll50TopicsDialog) {
         PivaAll50TopicsDialog(
@@ -262,70 +282,45 @@ fun PivaBalancedHomeView(
                             }
                         }
 
-                        // Compact 1-Tap Region Priority Pill (Global / Nepal / India + All Regions)
-                        Box {
-                            val isRegionalBoostActive = activeRegionPriority != com.example.data.SearchRegionFilter.GLOBAL
-                            Surface(
-                                onClick = { showRegionDropdown = true },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (isRegionalBoostActive) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                                },
-                                modifier = Modifier.testTag("home_region_priority_pill")
+                        // Compact 1-Tap World Country & Local Index Selector Pill (Global + Searchable 195 Countries with Flags)
+                        val activeCountry = remember(selectedCountryCode, activeRegionPriority) {
+                            com.example.data.PivaWorldCountriesEngine.findByCode(selectedCountryCode)
+                                ?: com.example.data.PivaWorldCountriesEngine.findByLegacyRegion(activeRegionPriority)
+                        }
+                        val isRegionalBoostActive = !activeCountry.isGlobal
+                        Surface(
+                            onClick = { showRegionDropdown = true },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isRegionalBoostActive) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            },
+                            modifier = Modifier.testTag("home_region_priority_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = activeRegionPriority.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isRegionalBoostActive) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "Select regional priority",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            DropdownMenu(
-                                expanded = showRegionDropdown,
-                                onDismissRequest = { showRegionDropdown = false }
-                            ) {
-                                val orderedRegions = listOf(
-                                    com.example.data.SearchRegionFilter.GLOBAL,
-                                    com.example.data.SearchRegionFilter.NEPAL,
-                                    com.example.data.SearchRegionFilter.INDIA,
-                                    com.example.data.SearchRegionFilter.USA,
-                                    com.example.data.SearchRegionFilter.UK,
-                                    com.example.data.SearchRegionFilter.EUROPE,
-                                    com.example.data.SearchRegionFilter.JAPAN
+                                Text(
+                                    text = activeCountry.displayPillLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (isRegionalBoostActive) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
                                 )
-                                orderedRegions.forEach { region ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = region.label,
-                                                fontWeight = if (region == activeRegionPriority) FontWeight.ExtraBold else FontWeight.Normal
-                                            )
-                                        },
-                                        onClick = {
-                                            onSelectRegionPriority(region)
-                                            showRegionDropdown = false
-                                        }
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Select country or global search",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -564,11 +559,64 @@ fun PivaBalancedHomeView(
 
                 androidx.compose.animation.AnimatedVisibility(visible = showPowerToolsPanel) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Compact Shield & Proof Actions inside Power Tools
+                        // Integrated Native Piva Browser, Shield, AI Research & Site Crawler Actions
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Surface(
+                                onClick = onOpenOpenClawAgent,
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier.testTag("home_openclaw_agent_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PivaIcons.PivaAi,
+                                        contentDescription = "Piva AI Research Modes",
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Piva AI Modes",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = onOpenFirecrawlStudio,
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier.testTag("home_firecrawl_studio_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PivaIcons.SiteRadar,
+                                        contentDescription = "Site Intelligence & Crawler",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Site Crawler",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
                             Surface(
                                 onClick = onOpenPrivacyHub,
                                 shape = RoundedCornerShape(999.dp),
@@ -582,16 +630,42 @@ fun PivaBalancedHomeView(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Shield,
+                                        imageVector = PivaIcons.ShieldCheck,
                                         contentDescription = "Privacy shield status",
                                         tint = Color(0xFF10B981),
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Zero-Log • $totalShielded Blocked",
+                                        text = "Shield • $totalShielded",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = onOpenBrowserWorkspace,
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.testTag("home_browser_workspace_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = PivaIcons.TabsStack,
+                                        contentDescription = "Browser Tabs & Settings",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Browser Tabs",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
@@ -608,7 +682,7 @@ fun PivaBalancedHomeView(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.VerifiedUser,
+                                        imageVector = PivaIcons.VerifiedCheck,
                                         contentDescription = "Open Zero-Log Proof Viewer",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(15.dp)

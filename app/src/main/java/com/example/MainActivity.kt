@@ -10,7 +10,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.SearchRepository
@@ -19,19 +21,21 @@ import com.example.data.remote.PivaCloudFirestoreRepository
 import com.example.ui.PivaGoogleAuthScreen
 import com.example.ui.SearchViewModel
 import com.example.ui.ZeroTraceSearchScreen
+import com.example.ui.attemptAutoSignIn
+import com.example.ui.signOutGoogleAccount
 import com.example.ui.theme.MyApplicationTheme
 import coil.Coil
 import com.example.ui.PivaSafeImageLoader
+import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
-            PivaSafeImageLoader.clearMemoryCache(applicationContext)
-            runCatching { com.example.data.PivaContinuousCrawlerEngine.trimMemoryForLowRam() }
-            runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
+            com.example.ui.SafeWebViewSupport.performEmergencyMemoryTrim(applicationContext)
         }
     }
 
@@ -42,6 +46,7 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { configureAppCheck(this, intent) }
         enableEdgeToEdge()
+        runCatching { com.example.data.PivaPersistentSearchCache.initialize(applicationContext) }
 
         val database = SearchIndexDatabase.getInstance(applicationContext)
         val repository = SearchRepository(database.searchIndexDao())
@@ -65,9 +70,26 @@ class MainActivity : ComponentActivity() {
                 runCatching { searchViewModel.initialize24x7AutonomousSystem(applicationContext) }
             }
 
-            val auth = remember { runCatching { FirebaseAuth.getInstance() }.getOrNull() }
+            val auth = remember { runCatching { Firebase.auth }.getOrNull() }
+            val authScope = rememberCoroutineScope()
+            val credentialManager = remember { CredentialManager.create(this@MainActivity) }
             var currentUser by remember { mutableStateOf<FirebaseUser?>(auth?.currentUser) }
             var showGoogleSignInModal by remember { mutableStateOf(false) }
+
+            LaunchedEffect(auth) {
+                if (auth != null && auth.currentUser == null) {
+                    attemptAutoSignIn(
+                        context = this@MainActivity,
+                        credentialManager = credentialManager,
+                        onAuthSuccess = {
+                            currentUser = auth.currentUser
+                            showGoogleSignInModal = false
+                        },
+                        onUnauthenticated = { },
+                        scope = authScope
+                    )
+                }
+            }
 
             DisposableEffect(auth) {
                 val firebaseAuth = auth
@@ -211,14 +233,27 @@ class MainActivity : ComponentActivity() {
                         signedInUserEmail = currentUser?.email,
                         onRequestGoogleSignIn = { showGoogleSignInModal = true },
                         onSignOutGoogle = {
-                            runCatching { auth?.signOut() }
                             searchViewModel.attachCloudRepository(null)
+                            if (auth != null) {
+                                signOutGoogleAccount(
+                                    credentialManager = credentialManager,
+                                    scope = authScope,
+                                    auth = auth,
+                                    onSignOutComplete = { currentUser = null }
+                                )
+                            }
                         },
                         onSelectSearchEngine = searchViewModel::selectSearchEngine,
                         onToggleDirectEngineWebViewMode = searchViewModel::toggleDirectEngineWebViewMode,
                         onSetShowSiteScanner = searchViewModel::setShowSiteScannerDialog,
                         onScanAndIndexWebsite = searchViewModel::scanAndIndexUserWebsite,
-                        onGenerateAiEnhancedSummary = searchViewModel::generateAiEnhancedSummaryForQuery,
+                        onGenerateAiEnhancedSummary = { q ->
+                            searchViewModel.generateAiEnhancedSummaryForQuery(
+                                query = q,
+                                isAutoBackground = false,
+                                forceDeepResynthesis = true
+                            )
+                        },
                         onSetShowPowerSuite = searchViewModel::setShowPowerSuite120Dialog,
                         onLaunchPowerSuiteAiWorkflow = searchViewModel::launchPowerSuiteAiWorkflow,
                         onSetShowSuperHub = searchViewModel::setShowSuperHubDialog,
@@ -263,11 +298,30 @@ class MainActivity : ComponentActivity() {
                         onSetVerticalQuickFilter = searchViewModel::setVerticalQuickFilter,
                         onApplyOperatorChip = searchViewModel::applyOperatorChip,
                         onSelectRegionPriority = searchViewModel::setRegionPriority,
+                        onSelectWorldCountry = searchViewModel::selectWorldCountry,
                         onCrawlGlobalBatchNow = { searchViewModel.crawlGlobalSiteBatchNow() },
                         onCrawlMasterDirectoryCategory = searchViewModel::crawlMasterDirectoryCategory,
                         onOpenNewPrivateTab = searchViewModel::openNewPrivateTab,
                         onBurnAllPrivateTabs = searchViewModel::burnAllPrivateTabs,
-                        onSaveToResearchCollection = searchViewModel::saveItemToResearchCollection
+                        onSaveToResearchCollection = searchViewModel::saveItemToResearchCollection,
+                        pivaAiStudioCallbacks = com.example.ui.PivaAiStudioCallbacks(
+                            onSelectTab = searchViewModel::selectAiStudioTab,
+                            onCreateNewChatSession = searchViewModel::createNewAiChatSession,
+                            onSwitchChatSession = searchViewModel::switchAiChatSession,
+                            onAttachChatImageUri = { uri -> searchViewModel.attachChatImageFromUri(applicationContext, uri) },
+                            onClearChatAttachedImage = searchViewModel::clearChatAttachedImage,
+                            onUploadDocumentUris = { uris -> searchViewModel.uploadDocumentsForAiAnalyzer(applicationContext, uris) },
+                            onRemoveDocument = searchViewModel::removeUploadedDocument,
+                            onClearAllDocuments = searchViewModel::clearUploadedDocuments,
+                            onRunDocumentAnalysis = searchViewModel::runDocumentAnalysis,
+                            onPickImageEditSourceUri = { uri -> searchViewModel.pickImageStudioEditSource(applicationContext, uri) },
+                            onSetImageEditSourceBitmap = searchViewModel::setImageStudioEditSourceBitmap,
+                            onGenerateOrEditImage = searchViewModel::generateOrEditAiImage,
+                            onPickVideoReferenceImageUri = { uri -> searchViewModel.pickVideoStudioReferenceImage(applicationContext, uri) },
+                            onClearVideoReferenceImage = searchViewModel::clearVideoStudioReferenceImage,
+                            onStartVideoJob = searchViewModel::startVideoProductionJob,
+                            onCancelVideoJob = searchViewModel::cancelVideoProductionJob
+                        )
                     )
                 }
             }

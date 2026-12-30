@@ -138,10 +138,11 @@ object PivaCryptographicZeroLogProofEngine {
         // 4. Audit Cloud Firestore user search history collection (live query if signed in)
         val cloudAuditPair: Pair<Int, String> = runCatching {
             val uid = FirebaseAuth.getInstance().currentUser?.uid
-            if (uid.isNullOrBlank()) {
+            val dbId = context?.runCatching { getString(com.example.R.string.firestore_database_id) }?.getOrNull()
+            if (uid.isNullOrBlank() || dbId.isNullOrBlank()) {
                 0 to "Guest Zero-Cloud Mode: no Firebase account signed in; 0 cloud query history documents"
             } else {
-                val snap = FirebaseFirestore.getInstance()
+                val snap = FirebaseFirestore.getInstance(dbId)
                     .collection("users")
                     .document(uid)
                     .collection("search_history")
@@ -253,8 +254,9 @@ object PivaCryptographicZeroLogProofEngine {
         // Wipe Cloud Firestore search_history collection if signed in
         runCatching {
             val uid = FirebaseAuth.getInstance().currentUser?.uid
-            if (!uid.isNullOrBlank()) {
-                val col = FirebaseFirestore.getInstance()
+            val dbId = context?.runCatching { getString(com.example.R.string.firestore_database_id) }?.getOrNull()
+            if (!uid.isNullOrBlank() && !dbId.isNullOrBlank()) {
+                val col = FirebaseFirestore.getInstance(dbId)
                     .collection("users")
                     .document(uid)
                     .collection("search_history")

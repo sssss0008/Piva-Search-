@@ -1,8 +1,11 @@
 package com.example.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -13,7 +16,9 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -21,6 +26,16 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
@@ -234,11 +249,20 @@ class PivaGeckoTabController(
             is PivaInAppNavigationPolicy.NavigationDecision.RedirectInApp -> decision.safeHttpsUrl
             PivaInAppNavigationPolicy.NavigationDecision.BlockExternalEscape -> return
         }
-        val targetToLoad = PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(rawTarget).cleanUrl
+        val isAuthTarget = PivaOAuthWebSupport.shouldBypassPrivacyRewritesForAuth(rawTarget)
+        val targetToLoad = if (isAuthTarget) {
+            rawTarget
+        } else {
+            PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(rawTarget).cleanUrl
+        }
         if (targetToLoad.isNotBlank()) {
             val wv = webViewProvider()
             if (wv != null) {
-                runCatching { wv.loadUrl(targetToLoad, PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders()) }
+                if (isAuthTarget) {
+                    runCatching { wv.loadUrl(targetToLoad) }
+                } else {
+                    runCatching { wv.loadUrl(targetToLoad, PivaPageGraphAndBrowserCoreEngine.buildPrivacyHeaders()) }
+                }
             } else {
                 nativeActionsProvider()?.loadUrl?.invoke(targetToLoad)
             }
@@ -293,6 +317,246 @@ class PivaGeckoTabController(
             }
         } else {
             nativeActionsProvider()?.reload?.invoke()
+        }
+    }
+
+    /** Brave Shields: Block Scripts (NoScript) live toggle */
+    fun setScriptsBlocked(blocked: Boolean) {
+        val wv = webViewProvider() ?: return
+        runCatching {
+            wv.settings.javaScriptEnabled = !blocked
+            wv.reload()
+        }
+    }
+
+    /** Firefox Total Cookie Protection / Brave Shields 3rd-party cookie blocking */
+    fun setThirdPartyCookiesBlocked(blocked: Boolean) {
+        val wv = webViewProvider() ?: return
+        runCatching {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !blocked)
+            CookieManager.getInstance().flush()
+        }
+    }
+
+    /** Firefox / Brave Live Page Text Zoom (50% .. 200%) */
+    fun setTextZoomPercent(zoomPercent: Int) {
+        val wv = webViewProvider() ?: return
+        runCatching {
+            wv.settings.textZoom = zoomPercent.coerceIn(50, 200)
+        }
+    }
+
+    /** Live Brave/Firefox Force Dark Reader CSS injection & removal */
+    fun setForceWebDarkMode(enabled: Boolean) {
+        val wv = webViewProvider() ?: return
+        if (SafeWebViewSupport.isWebViewRendererUnsafe()) return
+        runCatching {
+            if (enabled) {
+                wv.evaluateJavascript(PIVA_FORCE_DARK_JS, null)
+            } else {
+                wv.evaluateJavascript(
+                    "(function(){var el=document.getElementById('piva-force-dark-style'); if(el) el.remove();})();",
+                    null
+                )
+            }
+        }
+    }
+
+    /** Brave Shred / Firefox Forget Site: immediately wipes cookies, WebStorage, and cache */
+    fun shredCurrentSiteData() {
+        val wv = webViewProvider()
+        runCatching {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        }
+        runCatching { WebStorage.getInstance().deleteAllData() }
+        if (wv != null && !SafeWebViewSupport.isWebViewRendererUnsafe()) {
+            runCatching {
+                wv.clearCache(true)
+                wv.clearFormData()
+                wv.clearHistory()
+            }
+        }
+    }
+
+    /** Extracts live rendered page text for Piva AI summarization & translation */
+    fun extractLivePageTextForAi(onResult: (String) -> Unit) {
+        val wv = webViewProvider()
+        if (wv == null || SafeWebViewSupport.isWebViewRendererUnsafe()) {
+            onResult("")
+            return
+        }
+        runCatching {
+            wv.evaluateJavascript(
+                "(function(){try{return (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 12000);}catch(e){return '';}})();"
+            ) { raw ->
+                val cleaned = raw.orEmpty()
+                    .trim()
+                    .removeSurrounding("\"")
+                    .replace("\\n", "\n")
+                    .replace("\\t", " ")
+                    .replace("\\\"", "\"")
+                onResult(cleaned)
+            }
+        }.onFailure { onResult("") }
+    }
+
+    /** Brave Cosmetic Annoyance & Popup Zapper: removes sticky cookie banners, popups & scroll-locks */
+    fun zapAnnoyingElements(onZapped: (Int) -> Unit = {}) {
+        val wv = webViewProvider()
+        if (wv == null || SafeWebViewSupport.isWebViewRendererUnsafe()) {
+            onZapped(0)
+            return
+        }
+        val js = """
+            (function(){
+              var removed = 0;
+              var sel = '[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],[id*="newsletter" i],[class*="newsletter" i],[id*="paywall" i],[class*="paywall" i],[class*="modal-backdrop" i],[class*="popup" i],[role="dialog"]';
+              try {
+                document.querySelectorAll(sel).forEach(function(el){
+                  var style = window.getComputedStyle(el);
+                  if (style.position === 'fixed' || style.position === 'sticky' || Number(style.zIndex) > 50 || el.getAttribute('role') === 'dialog') {
+                    el.remove();
+                    removed++;
+                  }
+                });
+                document.documentElement.style.overflow = 'auto';
+                if (document.body) document.body.style.overflow = 'auto';
+              } catch(e) {}
+              return removed;
+            })();
+        """.trimIndent()
+        runCatching {
+            wv.evaluateJavascript(js) { raw ->
+                val count = raw?.trim()?.toIntOrNull() ?: 0
+                onZapped(count)
+            }
+        }.onFailure { onZapped(0) }
+    }
+
+    /** Brave Media Catcher / Playlist: extracts playable video, audio, and embedded media URLs on the live page */
+    fun extractPageMediaStreams(onResult: (List<String>) -> Unit) {
+        val wv = webViewProvider()
+        if (wv == null || SafeWebViewSupport.isWebViewRendererUnsafe()) {
+            onResult(emptyList())
+            return
+        }
+        val js = """
+            (function(){
+              var out = [];
+              try {
+                document.querySelectorAll('video,audio,source').forEach(function(el){
+                  var u = el.currentSrc || el.src;
+                  if (u && u.indexOf('http') === 0 && out.indexOf(u) === -1) out.push(u);
+                });
+                document.querySelectorAll('iframe').forEach(function(f){
+                  var s = f.src || '';
+                  if ((s.indexOf('youtube.com/embed') !== -1 || s.indexOf('vimeo.com/video') !== -1) && out.indexOf(s) === -1) out.push(s);
+                });
+              } catch(e) {}
+              return out.slice(0, 12).join('|');
+            })();
+        """.trimIndent()
+        runCatching {
+            wv.evaluateJavascript(js) { raw ->
+                val cleaned = raw.orEmpty().trim().removeSurrounding("\"")
+                val list = cleaned.split("|").map { it.trim() }.filter { it.startsWith("http", true) }
+                onResult(list)
+            }
+        }.onFailure { onResult(emptyList()) }
+    }
+
+    /** Live JavaScript Console evaluator for built-in Browser DevTools */
+    fun evaluateConsoleJs(expression: String, onResult: (String) -> Unit) {
+        val wv = webViewProvider()
+        if (wv == null || SafeWebViewSupport.isWebViewRendererUnsafe()) {
+            onResult("Console unavailable on current view.")
+            return
+        }
+        val escaped = expression.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+        val wrapped = "(function(){try{var r=eval(\"$escaped\");return typeof r==='object'?JSON.stringify(r,null,2):String(r);}catch(e){return 'Error: '+e.message;}})();"
+        runCatching {
+            wv.evaluateJavascript(wrapped) { raw ->
+                val cleaned = raw.orEmpty()
+                    .trim()
+                    .removeSurrounding("\"")
+                    .replace("\\n", "\n")
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+                onResult(cleaned.ifBlank { "undefined" })
+            }
+        }.onFailure { onResult("Error: ${it.message}") }
+    }
+
+    /** Live DOM, HTML, Resource/Network, Cookie, Storage & Performance Inspector for DevTools */
+    fun inspectLivePageDiagnostics(onResult: (String) -> Unit) {
+        val wv = webViewProvider()
+        if (wv == null || SafeWebViewSupport.isWebViewRendererUnsafe()) {
+            onResult("{}")
+            return
+        }
+        val js = """
+            (function(){
+                try {
+                    var perf = window.performance && performance.timing ? {
+                        dnsMs: Math.max(0, performance.timing.domainLookupEnd - performance.timing.domainLookupStart),
+                        ttfbMs: Math.max(0, performance.timing.responseStart - performance.timing.requestStart),
+                        domReadyMs: Math.max(0, performance.timing.domContentLoadedEventEnd - performance.timing.navigationStart)
+                    } : {dnsMs:0, ttfbMs:0, domReadyMs:0};
+                    var resources = window.performance && performance.getEntriesByType ?
+                        performance.getEntriesByType('resource').slice(0, 40).map(function(r){
+                            return {name: r.name, type: r.initiatorType || 'other', ms: Math.round(r.duration || 0)};
+                        }) : [];
+                    var lsKeys = [];
+                    try { for(var i=0; i<Math.min(localStorage.length, 30); i++){ lsKeys.push(localStorage.key(i)); } } catch(e){}
+                    var cookies = (document.cookie || '').split(';').map(function(c){return c.trim();}).filter(Boolean).slice(0, 25);
+                    var scripts = Array.prototype.slice.call(document.scripts || []).map(function(s){return s.src || '[inline]';}).slice(0, 20);
+                    var headings = Array.prototype.slice.call(document.querySelectorAll('h1,h2,h3')).slice(0, 20).map(function(h){return h.tagName + ': ' + (h.innerText || '').trim().slice(0, 80);});
+                    var metaCount = document.querySelectorAll('meta').length;
+                    var linkCount = document.querySelectorAll('a[href]').length;
+                    var imgCount = document.querySelectorAll('img').length;
+                    var domNodes = document.getElementsByTagName('*').length;
+                    var htmlHead = (document.documentElement ? document.documentElement.outerHTML : '').slice(0, 3500);
+                    return JSON.stringify({
+                        url: location.href,
+                        title: document.title,
+                        domNodes: domNodes,
+                        metaCount: metaCount,
+                        linkCount: linkCount,
+                        imgCount: imgCount,
+                        perf: perf,
+                        cookies: cookies,
+                        localStorageKeys: lsKeys,
+                        scripts: scripts,
+                        headings: headings,
+                        resources: resources,
+                        htmlPreview: htmlHead
+                    });
+                } catch(e) {
+                    return JSON.stringify({error: String(e)});
+                }
+            })();
+        """.trimIndent()
+        runCatching {
+            wv.evaluateJavascript(js) { raw ->
+                val cleaned = raw.orEmpty()
+                    .trim()
+                    .removeSurrounding("\"")
+                    .replace("\\n", "\n")
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+                onResult(cleaned.ifBlank { "{}" })
+            }
+        }.onFailure { onResult("{}") }
+    }
+
+    /** Mutes or unmutes all live HTML5 video & audio elements on the active tab */
+    fun setTabAudioMuted(muted: Boolean) {
+        val wv = webViewProvider() ?: return
+        if (SafeWebViewSupport.isWebViewRendererUnsafe()) return
+        runCatching {
+            val js = "(function(){document.querySelectorAll('video,audio').forEach(function(m){m.muted=${if (muted) "true" else "false"};});})();"
+            wv.evaluateJavascript(js, null)
         }
     }
 
@@ -474,6 +738,7 @@ fun PivaGeckoWebPane(
     var recoveryGeneration by remember { mutableIntStateOf(0) }
     var consecutiveRendererCrashes by remember { mutableIntStateOf(0) }
     var awaitingManualReload by remember { mutableStateOf(false) }
+    var leanRecoveryMode by remember { mutableStateOf(false) }
 
     val rendererCrashTick by SafeWebViewSupport.rendererCrashCountFlow.collectAsState()
     val rendererStateVersion by SafeWebViewSupport.rendererStateVersionFlow.collectAsState()
@@ -481,10 +746,108 @@ fun PivaGeckoWebPane(
         SafeWebViewSupport.isWebViewRendererUnsafe()
     }
 
-    // Use a clean standard mobile Chrome UA without prematurely spinning up Chromium native internals
-    val defaultMobileUa = remember {
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    // Use a clean modern Chrome Mobile UA (zero "; wv" token so Google/Gmail OAuth never returns 403 disallowed_useragent)
+    val defaultMobileUa = remember { PivaOAuthWebSupport.CLEAN_CHROME_MOBILE_UA }
+
+    // Camera / Webcam / Microphone runtime permission state for WebRTC & voice recording sites
+    var pendingWebPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+    val webMediaPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val req = pendingWebPermissionRequest
+        pendingWebPermissionRequest = null
+        if (req != null) {
+            val grantedResources = req.resources.filter { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> grants[Manifest.permission.CAMERA] == true ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> grants[Manifest.permission.RECORD_AUDIO] == true ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    else -> true
+                }
+            }
+            mainHandler.post {
+                runCatching {
+                    if (grantedResources.isNotEmpty()) {
+                        req.grant(grantedResources.toTypedArray())
+                    } else {
+                        req.deny()
+                    }
+                }
+            }
+        }
     }
+
+    // Zero-permission Photo Picker + Camera TakePicture + Document Picker for <input type="file"> & camera capture
+    var pendingFilePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingCameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun deliverChosenFiles(uris: Array<Uri>?) {
+        val cb = pendingFilePathCallback
+        pendingFilePathCallback = null
+        runCatching { cb?.onReceiveValue(uris) }
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val captured = pendingCameraCaptureUri
+        pendingCameraCaptureUri = null
+        if (saved && captured != null) {
+            deliverChosenFiles(arrayOf(captured))
+        } else {
+            deliverChosenFiles(null)
+        }
+    }
+
+    fun launchCameraPhotoCapture() {
+        val photoUri = runCatching {
+            val captureDir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+            val photoFile = File(captureDir, "piva_photo_${System.currentTimeMillis()}.jpg")
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+        }.getOrNull()
+        if (photoUri != null) {
+            pendingCameraCaptureUri = photoUri
+            runCatching { takePictureLauncher.launch(photoUri) }
+                .onFailure {
+                    pendingCameraCaptureUri = null
+                    deliverChosenFiles(null)
+                }
+        } else {
+            deliverChosenFiles(null)
+        }
+    }
+
+    val cameraForFileInputPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraPhotoCapture()
+        } else {
+            deliverChosenFiles(null)
+        }
+    }
+
+    val pickSingleVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        deliverChosenFiles(if (uri != null) arrayOf(uri) else null)
+    }
+
+    val pickMultipleVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        deliverChosenFiles(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+    }
+
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        deliverChosenFiles(if (uri != null) arrayOf(uri) else null)
+    }
+
+    // Inline OAuth Popup WebView (enables Google / Gmail Sign-In popups on Claude.ai, Google Cloud, ChatGPT, Auth0, etc.)
+    var oauthPopupWebView by remember { mutableStateOf<WebView?>(null) }
 
     val controller = remember(defaultMobileUa) {
         PivaGeckoTabController(
@@ -506,10 +869,14 @@ fun PivaGeckoWebPane(
     // Load only when the caller's target URL genuinely changes to a new address (never duplicates factory load).
     LaunchedEffect(url) {
         val trimmed = url.trim()
-        val debounced = PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(trimmed).cleanUrl
-        val sanitized = runCatching {
-            PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(debounced).first
-        }.getOrDefault(debounced)
+        val sanitized = if (PivaOAuthWebSupport.shouldBypassPrivacyRewritesForAuth(trimmed)) {
+            trimmed
+        } else {
+            val debounced = PivaPageGraphAndBrowserCoreEngine.sanitizeNavigationUrl(trimmed).cleanUrl
+            runCatching {
+                PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(debounced).first
+            }.getOrDefault(debounced)
+        }
         if (sanitized.isNotBlank() && sanitized != lastLoadedTargetUrl) {
             consecutiveRendererCrashes = 0
             awaitingManualReload = false
@@ -556,9 +923,10 @@ fun PivaGeckoWebPane(
         }
     }
 
-    // Whenever Chromium's sandboxed renderer crashes (aw_browser_terminator code -1), latch immediately
-    // into our crash-free native page renderer so the user keeps browsing smoothly with zero crash loops.
+    // On headless/virtualized emulators or after a Chromium renderer crash (aw_browser_terminator code -1),
+    // render immediately with our fast crash-free native page engine (zero black screen, zero crash loops).
     if (rendererUnsafe || awaitingManualReload) {
+        val hadRealCrash = SafeWebViewSupport.getRendererCrashCount() > 0 || awaitingManualReload
         Column(modifier = modifier.fillMaxSize()) {
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
@@ -572,7 +940,11 @@ fun PivaGeckoWebPane(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Crash-safe live page engine active",
+                        text = if (hadRealCrash) {
+                            "Crash-safe live page engine active"
+                        } else {
+                            "Fast Native Web Engine • Ad & Tracker Free"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -581,6 +953,7 @@ fun PivaGeckoWebPane(
                     TextButton(
                         onClick = {
                             PivaSafeImageLoader.clearMemoryCache(context)
+                            runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory() }
                             consecutiveRendererCrashes = 0
                             awaitingManualReload = false
                             SafeWebViewSupport.resetRendererCrashLatch()
@@ -594,7 +967,10 @@ fun PivaGeckoWebPane(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Retry Browser", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = if (hadRealCrash) "Retry Browser" else "Full WebView",
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
                 }
             }
@@ -623,21 +999,21 @@ fun PivaGeckoWebPane(
 
     val surfaceBgColor = MaterialTheme.colorScheme.surface
     val surfaceBgArgb = surfaceBgColor.toArgb()
-    var hasPaintedFirstFrame by remember(recoveryGeneration) { mutableStateOf(false) }
-
-    // Safety timeout so even slow-hydrating pages always reveal cleanly without lingering overlay
-    LaunchedEffect(currentKnownUrl, recoveryGeneration) {
-        if (!hasPaintedFirstFrame) {
-            kotlinx.coroutines.delay(1_150L)
-            hasPaintedFirstFrame = true
-        }
+    val isLowRamEmulator = remember { SafeWebViewSupport.shouldUseSoftwareLayer() }
+    var readyToMountWebView by remember(recoveryGeneration) {
+        mutableStateOf(!isLowRamEmulator)
     }
 
-    val loadingHostLabel = remember(currentKnownUrl, url) {
-        val rawTarget = currentKnownUrl.ifBlank { url }
-        runCatching { java.net.URI(rawTarget).host.orEmpty().removePrefix("www.") }
-            .getOrDefault("")
-            .ifBlank { rawTarget.removePrefix("https://").removePrefix("http://").substringBefore("/") }
+    // On virtualized/low-RAM emulators, let Compose finish unmounting the search list's Coil bitmaps
+    // and reclaim crawler/OkHttp RAM (120ms while the smooth 1%->100% progress bar runs) BEFORE
+    // WebView forks Chromium's sandboxed renderer process (prevents LMK code -1 kills).
+    LaunchedEffect(recoveryGeneration, rendererUnsafe) {
+        if (!rendererUnsafe && !readyToMountWebView) {
+            SafeWebViewSupport.performEmergencyMemoryTrim(context)
+            onProgressChanged?.invoke(10)
+            kotlinx.coroutines.delay(120L)
+            readyToMountWebView = true
+        }
     }
 
     Box(
@@ -645,6 +1021,7 @@ fun PivaGeckoWebPane(
             .fillMaxSize()
             .background(surfaceBgColor)
     ) {
+        if (readyToMountWebView) {
         key(recoveryGeneration) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -653,8 +1030,7 @@ fun PivaGeckoWebPane(
                     if (liveBrowserSlotAcquired.compareAndSet(false, true)) {
                         SafeWebViewSupport.onLiveBrowserOpened(ctx)
                     } else {
-                        PivaSafeImageLoader.clearMemoryCache(ctx)
-                        runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory() }
+                        SafeWebViewSupport.performEmergencyMemoryTrim(ctx)
                     }
                     runCatching {
                         WebView(ctx).apply {
@@ -673,17 +1049,18 @@ fun PivaGeckoWebPane(
                             }
                             runCatching {
                                 val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(!usePrivateMode)
-                                cm.setAcceptThirdPartyCookies(this, false)
+                                cm.setAcceptCookie(!usePrivateMode || PivaOAuthWebSupport.isAuthOrCloudLoginUrl(currentKnownUrl))
+                                // Allow third-party cookies in standard tabs so Google/Gmail OAuth on Cloud & Claude.ai works cleanly
+                                cm.setAcceptThirdPartyCookies(this, !usePrivateMode)
                             }
 
                             val ecoSettings = PivaBrowserEcosystemStore.state.value.settings
                             settings.apply {
                                 javaScriptEnabled = true
-                                domStorageEnabled = !usePrivateMode
-                                databaseEnabled = false
+                                domStorageEnabled = true
+                                databaseEnabled = !usePrivateMode
                                 setGeolocationEnabled(false)
-                                cacheMode = if (usePrivateMode || isEmulatorEnv || consecutiveRendererCrashes > 0) {
+                                cacheMode = if (usePrivateMode) {
                                     WebSettings.LOAD_NO_CACHE
                                 } else {
                                     WebSettings.LOAD_DEFAULT
@@ -693,10 +1070,11 @@ fun PivaGeckoWebPane(
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
                                 allowFileAccess = false
-                                allowContentAccess = false
-                                javaScriptCanOpenWindowsAutomatically = false
-                                setSupportMultipleWindows(false)
-                                mediaPlaybackRequiresUserGesture = true
+                                allowContentAccess = true
+                                // Enable in-app OAuth popups (intercepted cleanly inside Piva's inline popup dialog)
+                                javaScriptCanOpenWindowsAutomatically = true
+                                setSupportMultipleWindows(true)
+                                mediaPlaybackRequiresUserGesture = false
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                     offscreenPreRaster = false
@@ -720,33 +1098,165 @@ fun PivaGeckoWebPane(
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 val pct = newProgress.coerceIn(0, 100)
-                                if (pct >= 30 && !hasPaintedFirstFrame) {
-                                    hasPaintedFirstFrame = true
-                                }
                                 onProgressChanged?.invoke(pct)
                             }
 
-                        override fun onReceivedTitle(view: WebView?, title: String?) {
-                            val cleanTitle = title?.trim().orEmpty()
-                            if (cleanTitle.isNotBlank()) {
-                                onTitleChanged?.invoke(cleanTitle)
+                            override fun onReceivedTitle(view: WebView?, title: String?) {
+                                val cleanTitle = title?.trim().orEmpty()
+                                if (cleanTitle.isNotBlank()) {
+                                    onTitleChanged?.invoke(cleanTitle)
+                                }
                             }
-                        }
 
-                        override fun onCreateWindow(
-                            view: WebView?,
-                            isDialog: Boolean,
-                            isUserGesture: Boolean,
-                            resultMsg: Message?
-                        ): Boolean {
-                            // Never spawn external windows or hand off popups externally
-                            val href = view?.hitTestResult?.extra
-                            if (!href.isNullOrBlank()) {
-                                controller.loadUrl(href)
+                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                if (request == null) return
+                                val requestedAndroidPermissions = mutableListOf<String>()
+                                request.resources.forEach { res ->
+                                    when (res) {
+                                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                                requestedAndroidPermissions.add(Manifest.permission.CAMERA)
+                                            }
+                                        }
+                                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                                requestedAndroidPermissions.add(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        }
+                                    }
+                                }
+                                mainHandler.post {
+                                    if (requestedAndroidPermissions.isEmpty()) {
+                                        runCatching { request.grant(request.resources) }
+                                    } else {
+                                        pendingWebPermissionRequest?.let { runCatching { it.deny() } }
+                                        pendingWebPermissionRequest = request
+                                        runCatching {
+                                            webMediaPermissionLauncher.launch(requestedAndroidPermissions.distinct().toTypedArray())
+                                        }.onFailure {
+                                            pendingWebPermissionRequest = null
+                                            runCatching { request.deny() }
+                                        }
+                                    }
+                                }
                             }
-                            return false
+
+                            override fun onShowFileChooser(
+                                webView: WebView?,
+                                filePathCallback: ValueCallback<Array<Uri>>?,
+                                fileChooserParams: FileChooserParams?
+                            ): Boolean {
+                                if (filePathCallback == null) return false
+                                pendingFilePathCallback?.let { runCatching { it.onReceiveValue(null) } }
+                                pendingFilePathCallback = filePathCallback
+
+                                val acceptTypes = fileChooserParams?.acceptTypes.orEmpty().map { it.lowercase() }
+                                val wantsCapture = fileChooserParams?.isCaptureEnabled == true
+                                val wantsImage = acceptTypes.any { it.startsWith("image/") || it == "image/*" }
+                                val wantsVideo = acceptTypes.any { it.startsWith("video/") || it == "video/*" }
+                                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+
+                                mainHandler.post {
+                                    when {
+                                        wantsCapture && (wantsImage || acceptTypes.all { it.isBlank() }) -> {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                launchCameraPhotoCapture()
+                                            } else {
+                                                runCatching {
+                                                    cameraForFileInputPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                }.onFailure { deliverChosenFiles(null) }
+                                            }
+                                        }
+                                        wantsImage || wantsVideo -> {
+                                            val mediaType = when {
+                                                wantsImage && wantsVideo -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                                                wantsVideo -> ActivityResultContracts.PickVisualMedia.VideoOnly
+                                                else -> ActivityResultContracts.PickVisualMedia.ImageOnly
+                                            }
+                                            runCatching {
+                                                if (allowMultiple) {
+                                                    pickMultipleVisualMediaLauncher.launch(PickVisualMediaRequest(mediaType))
+                                                } else {
+                                                    pickSingleVisualMediaLauncher.launch(PickVisualMediaRequest(mediaType))
+                                                }
+                                            }.onFailure { deliverChosenFiles(null) }
+                                        }
+                                        else -> {
+                                            val mimeTypes = acceptTypes.filter { it.contains("/") }.ifEmpty { listOf("*/*") }.toTypedArray()
+                                            runCatching { openDocumentLauncher.launch(mimeTypes) }
+                                                .onFailure { deliverChosenFiles(null) }
+                                        }
+                                    }
+                                }
+                                return true
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport
+                                if (transport != null && view != null) {
+                                    val popup = runCatching {
+                                        WebView(view.context).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            setBackgroundColor(surfaceBgArgb)
+                                            runCatching {
+                                                val cm = CookieManager.getInstance()
+                                                cm.setAcceptCookie(true)
+                                                cm.setAcceptThirdPartyCookies(this, true)
+                                            }
+                                            settings.apply {
+                                                javaScriptEnabled = true
+                                                domStorageEnabled = true
+                                                useWideViewPort = true
+                                                loadWithOverviewMode = true
+                                                javaScriptCanOpenWindowsAutomatically = true
+                                                setSupportMultipleWindows(false)
+                                                userAgentString = defaultMobileUa
+                                            }
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onCloseWindow(window: WebView?) {
+                                                    mainHandler.post {
+                                                        val closing = oauthPopupWebView
+                                                        oauthPopupWebView = null
+                                                        closing?.let { SafeWebViewSupport.destroySafely(it) }
+                                                    }
+                                                }
+                                            }
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(
+                                                    popupView: WebView?,
+                                                    req: WebResourceRequest?
+                                                ): Boolean {
+                                                    val next = req?.url?.toString().orEmpty()
+                                                    if (next.startsWith("http://", true) || next.startsWith("https://", true)) {
+                                                        return false
+                                                    }
+                                                    return true
+                                                }
+                                            }
+                                        }
+                                    }.getOrNull()
+                                    if (popup != null) {
+                                        oauthPopupWebView = popup
+                                        transport.webView = popup
+                                        resultMsg.sendToTarget()
+                                        return true
+                                    }
+                                }
+                                val href = view?.hitTestResult?.extra
+                                if (!href.isNullOrBlank()) {
+                                    controller.loadUrl(href)
+                                }
+                                return false
+                            }
                         }
-                    }
 
                     val pendingBlockedDelta = java.util.concurrent.atomic.AtomicInteger(0)
                     val pendingAdsDelta = java.util.concurrent.atomic.AtomicLong(0L)
@@ -781,17 +1291,27 @@ fun PivaGeckoWebPane(
                             view: WebView?,
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString()
+                                ?: return super.shouldInterceptRequest(view, request)
+                            val isMainFrame = request.isForMainFrame
+                            // Never interfere with Google / Gmail / Claude / Cloud OAuth authentication flows
+                            val siteKey = currentUrlAtomic.get().orEmpty().ifBlank { reqUrl }
+                            if (PivaOAuthWebSupport.shouldBypassPrivacyRewritesForAuth(reqUrl) ||
+                                PivaOAuthWebSupport.shouldBypassPrivacyRewritesForAuth(siteKey)
+                            ) {
+                                return super.shouldInterceptRequest(view, request)
+                            }
+                            if (SafeWebViewSupport.shouldBlockHeavySubResource(
+                                    requestUrl = reqUrl,
+                                    isForMainFrame = isMainFrame,
+                                    isLowRamEnv = isEmulatorEnv || leanRecoveryMode
+                                )
+                            ) {
+                                return PivaPageGraphAndBrowserCoreEngine.createBlockedWebResourceResponse(reqUrl)
+                            }
                             if (!trackingFlag.get()) {
                                 return super.shouldInterceptRequest(view, request)
                             }
-                            val reqUrl = request?.url?.toString()
-                                ?: return super.shouldInterceptRequest(view, request)
-                            val lowerReq = reqUrl.lowercase()
-                            if (lowerReq.endsWith(".js.map") || lowerReq.endsWith(".css.map")) {
-                                return PivaPageGraphAndBrowserCoreEngine.createBlockedWebResourceResponse(reqUrl)
-                            }
-                            // Thread-safe read from AtomicReference (never touch Compose state on Chromium IO thread)
-                            val siteKey = currentUrlAtomic.get().orEmpty().ifBlank { reqUrl }
                             if (!PivaPersonalizedRankingEngine.isShieldEnabledForUrl(siteKey)) {
                                 return super.shouldInterceptRequest(view, request)
                             }
@@ -820,6 +1340,19 @@ fun PivaGeckoWebPane(
                             request: WebResourceRequest?
                         ): Boolean {
                             val rawTarget = request?.url?.toString()?.trim().orEmpty()
+                            // Allow Google / Gmail / Claude / Cloud OAuth navigations untouched (preserve all auth params & cookies)
+                            if (PivaOAuthWebSupport.shouldBypassPrivacyRewritesForAuth(rawTarget)) {
+                                runCatching {
+                                    val cm = CookieManager.getInstance()
+                                    cm.setAcceptCookie(true)
+                                    view?.let { cm.setAcceptThirdPartyCookies(it, true) }
+                                }
+                                currentKnownUrl = rawTarget
+                                currentUrlAtomic.set(rawTarget)
+                                onUrlChanged?.invoke(rawTarget)
+                                onSecurityChanged?.invoke(rawTarget.startsWith("https://", ignoreCase = true))
+                                return false
+                            }
                             when (val decision = PivaInAppNavigationPolicy.evaluateNavigationUri(rawTarget)) {
                                 PivaInAppNavigationPolicy.NavigationDecision.BlockExternalEscape -> {
                                     // Return true = consumed & blocked; NEVER delegates to Chrome/external apps
@@ -907,14 +1440,14 @@ fun PivaGeckoWebPane(
 
                         override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
                             super.onPageCommitVisible(view, pageUrl)
-                            hasPaintedFirstFrame = true
                         }
 
                         override fun onPageFinished(view: WebView?, pageUrl: String?) {
                             super.onPageFinished(view, pageUrl)
-                            hasPaintedFirstFrame = true
                             val clean = pageUrl?.trim().orEmpty().ifBlank { currentKnownUrl }
-                            if (clean.startsWith("http", ignoreCase = true)) {
+                            val isHttpPage = clean.startsWith("http://", ignoreCase = true) ||
+                                clean.startsWith("https://", ignoreCase = true)
+                            if (isHttpPage) {
                                 currentKnownUrl = clean
                                 currentUrlAtomic.set(clean)
                                 onUrlChanged?.invoke(clean)
@@ -923,7 +1456,9 @@ fun PivaGeckoWebPane(
                             onHistoryStateChanged?.invoke(view?.canGoBack() == true, view?.canGoForward() == true)
                             onProgressChanged?.invoke(100)
 
-                            if (SafeWebViewSupport.isWebViewRendererUnsafe()) return
+                            if (!isHttpPage || SafeWebViewSupport.isWebViewRendererUnsafe() || leanRecoveryMode) return
+                            // Skip JS injections on Google / Gmail / Claude / Cloud OAuth flows so login never breaks
+                            if (PivaOAuthWebSupport.shouldBypassPrivacyRewritesForAuth(clean)) return
                             runCatching { view?.evaluateJavascript(PIVA_IN_APP_WINDOW_OPEN_GUARD_JS, null) }
                             val settingsSnapshot = PivaBrowserEcosystemStore.state.value.settings
                             val shieldOn = trackingFlag.get() && PivaPersonalizedRankingEngine.isShieldEnabledForUrl(clean)
@@ -958,17 +1493,29 @@ fun PivaGeckoWebPane(
                             } else {
                                 true
                             }
-                            Log.w("PivaBrowserPane", "Renderer process terminated (didCrash=$didCrash); latching crash-free native engine.")
-                            // Immediately engage global safety latch so no secondary WebView crash loop occurs
-                            SafeWebViewSupport.recordRendererCrash()
-                            PivaSafeImageLoader.clearMemoryCache(context)
-                            runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory() }
-                            runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
+                            Log.w("PivaBrowserPane", "Renderer process terminated (didCrash=$didCrash, crashes=$consecutiveRendererCrashes); cleaning up safely.")
+                            SafeWebViewSupport.performEmergencyMemoryTrim(context)
                             val handleGone: () -> Unit = {
                                 view?.let { SafeWebViewSupport.destroySafely(it, rendererAlreadyGone = true) }
                                 if (webViewRef === view) webViewRef = null
+                                val canAutoRecoverOnce = !didCrash && consecutiveRendererCrashes == 0
                                 consecutiveRendererCrashes += 1
-                                awaitingManualReload = true
+                                if (canAutoRecoverOnce) {
+                                    // Transient Android LMK kill (code -1): reclaim memory and auto-recover once in lean mode
+                                    leanRecoveryMode = true
+                                    val retryTask = Runnable {
+                                        pendingRecoveryRunnable.set(null)
+                                        if (!SafeWebViewSupport.isWebViewRendererUnsafe()) {
+                                            recoveryGeneration += 1
+                                        }
+                                    }
+                                    pendingRecoveryRunnable.getAndSet(retryTask)?.let { mainHandler.removeCallbacks(it) }
+                                    mainHandler.postDelayed(retryTask, 450L)
+                                } else {
+                                    // True renderer crash or repeated LMK kill: latch crash-free native engine (zero crash loop)
+                                    SafeWebViewSupport.recordRendererCrash()
+                                    awaitingManualReload = true
+                                }
                             }
                             if (Looper.myLooper() == Looper.getMainLooper()) {
                                 handleGone()
@@ -982,9 +1529,19 @@ fun PivaGeckoWebPane(
 
                     webViewRef = this
                     val initialTarget = currentKnownUrl.ifBlank { url }.trim()
-                    val sanitizedInitial = runCatching {
+                    val sanitizedBase = runCatching {
                         PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(initialTarget).first
                     }.getOrDefault(initialTarget)
+                    val settingsSnap = PivaBrowserEcosystemStore.state.value.settings
+                    val sanitizedInitial = if (settingsSnap.httpsOnlyUpgrade &&
+                        sanitizedBase.startsWith("http://", ignoreCase = true) &&
+                        !sanitizedBase.contains("127.0.0.1") &&
+                        !sanitizedBase.contains("10.0.2.2")
+                    ) {
+                        "https://" + sanitizedBase.removePrefix("http://").removePrefix("HTTP://")
+                    } else {
+                        sanitizedBase
+                    }
                     if (sanitizedInitial.isNotBlank()) {
                         lastLoadedTargetUrl = sanitizedInitial
                         currentKnownUrl = sanitizedInitial
@@ -1005,92 +1562,57 @@ fun PivaGeckoWebPane(
             }
         )
         }
-
-        // Instant themed loading surface prevents any opaque black flash before Chromium paints frame 1
-        AnimatedVisibility(
-            visible = !hasPaintedFirstFrame,
-            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Surface(
-                color = surfaceBgColor,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("webview_instant_loading_surface")
+        }
+        // Inline OAuth / Sign-In Popup Dialog (keeps Google / Gmail / Claude / Cloud login 100% in-app)
+        oauthPopupWebView?.let { activePopup ->
+            Dialog(
+                onDismissRequest = {
+                    val closing = oauthPopupWebView
+                    oauthPopupWebView = null
+                    closing?.let { SafeWebViewSupport.destroySafely(it) }
+                },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
             ) {
-                Column(
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        .fillMaxWidth(0.95f)
+                        .fillMaxSize(0.86f)
+                        .testTag("piva_oauth_popup_dialog")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier.size(40.dp),
-                                contentAlignment = Alignment.Center
+                            Text(
+                                text = "Secure Sign-In",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            IconButton(
+                                onClick = {
+                                    val closing = oauthPopupWebView
+                                    oauthPopupWebView = null
+                                    closing?.let { SafeWebViewSupport.destroySafely(it) }
+                                },
+                                modifier = Modifier.testTag("piva_oauth_popup_close_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Language,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close sign-in window"
                                 )
                             }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (loadingHostLabel.isNotBlank()) "Opening $loadingHostLabel" else "Opening live page",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Zero-Trace Shield active • Loading live page…",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    // Clean lightweight page skeleton lines
-                    val skeletonTint = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.85f)
-                            .height(22.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(skeletonTint)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(skeletonTint.copy(alpha = 0.45f))
-                    )
-                    repeat(4) { idx ->
-                        Box(
+                        AndroidView(
+                            factory = { activePopup },
                             modifier = Modifier
-                                .fillMaxWidth(if (idx == 3) 0.62f else 1f)
-                                .height(14.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(skeletonTint.copy(alpha = 0.55f))
+                                .fillMaxWidth()
+                                .weight(1f)
                         )
                     }
                 }

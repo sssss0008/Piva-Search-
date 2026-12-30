@@ -223,8 +223,8 @@ object PivaMasterDirectoryEngine {
     }
 
     private fun parseStream(inputStream: InputStream): Pair<List<MasterDirectoryCategory>, List<MasterDirectorySite>> {
-        val catList = ArrayList<MasterDirectoryCategory>(500)
-        val siteList = ArrayList<MasterDirectorySite>(38_000)
+        val catList = ArrayList<MasterDirectoryCategory>(640)
+        val siteList = ArrayList<MasterDirectorySite>(48_000)
         var currentCatId = 0
         var currentCatName = ""
         var currentCatCount = 0
@@ -825,8 +825,14 @@ object PivaMasterDirectoryEngine {
             }
 
             if (score <= 0.0) continue
-            if (qTokens.size > 1 && matchedTokens == qTokens.size) {
-                score += 36.0
+            if (qTokens.size > 1) {
+                val matchRatio = matchedTokens.toDouble() / qTokens.size.toDouble()
+                if (matchedTokens == qTokens.size) {
+                    score += 46.0
+                } else if (brandOrDomainHits == 0 && matchRatio < 0.50) {
+                    // Demote loose 1-token category overlaps on multi-word user queries
+                    score *= 0.42
+                }
             }
             if (brandOrDomainHits == 0 && categoryHits > 0) {
                 // Pure category search — preserve curated rank order within category (#1..#100)
@@ -923,30 +929,77 @@ object PivaMasterDirectoryEngine {
 
     /**
      * Converts any curated directory entry into a rich WebsiteSearchResult ready for Piva Search Ranker v6.
+     * Automatically fuses authentic HTML <title>, <meta name="description">, and H1 headings whenever
+     * the 24/7 crawler or fast <head> metadata indexer has indexed this reference site.
      */
-    fun toWebsiteSearchResult(site: MasterDirectorySite, query: String): WebsiteSearchResult {
+    fun toWebsiteSearchResult(
+        site: MasterDirectorySite,
+        query: String,
+        crawledOverride: com.example.data.local.CrawledPageEntity? = null
+    ): WebsiteSearchResult {
+        val crawled = crawledOverride ?: PivaContinuousCrawlerEngine.getCachedCrawledPage(site.url)
+        val hasRealTitle = crawled != null && crawled.title.length >= 6 &&
+            !crawled.title.equals(site.domain, ignoreCase = true)
+        val hasRealMeta = crawled != null && crawled.metaDescription.length >= 28
+
+        val resolvedTitle = if (hasRealTitle) {
+            crawled!!.title
+        } else {
+            "${site.brandName} — ${site.categoryName}"
+        }
+        val resolvedSnippet = when {
+            hasRealMeta -> {
+                val h1Hint = crawled!!.headingsH1H3.split("|").firstOrNull()?.trim().orEmpty()
+                if (h1Hint.length >= 8 && !crawled.metaDescription.contains(h1Hint, ignoreCase = true)) {
+                    "${crawled.metaDescription.take(220)} • $h1Hint"
+                } else {
+                    crawled.metaDescription.take(250)
+                }
+            }
+            crawled != null && crawled.bodyText.length >= 40 -> crawled.bodyText.take(240)
+            else -> "${site.brandName} (${site.hostPath}) — Authoritative #${site.rankInCategory} resource in ${site.categoryName}."
+        }
         val trustPct = (98 - (site.rankInCategory / 12)).coerceIn(88, 98)
         val cleanTerms = tokenizeText(query).take(4)
-        val totalCats = categories.size.coerceAtLeast(120)
+        val bm = Bm25RankingEngine.scoreDocument(
+            rawQuery = query,
+            title = resolvedTitle,
+            snippet = resolvedSnippet,
+            urlOrDomain = "${site.domain} ${site.url}",
+            keywords = "${site.brandName} ${site.categoryName} ${crawled?.headingsH1H3.orEmpty()}",
+            baseDomainAuthority = trustPct / 100.0,
+            nodeWeight = if (hasRealMeta) 1.24 else 1.05
+        )
+        val tags = buildList {
+            add(buildShortCategoryName(site.categoryName))
+            add("Master Directory")
+            if (hasRealMeta) {
+                add("Title+Meta Indexed")
+                add("24/7 Live Crawled")
+            }
+            add("Top #${site.rankInCategory}")
+        }.distinct()
+
         return WebsiteSearchResult(
             id = "master_dir_${site.categoryId}_${site.domain.hashCode()}",
-            title = "${site.brandName} — ${site.categoryName}",
+            title = resolvedTitle,
             url = site.url,
             domain = site.domain,
-            snippet = "Curated #${site.rankInCategory} in ${site.categoryName} (${site.hostPath}) • Indexed in Piva's $totalCats-Category Master Web Directory for sub-millisecond discovery and 24/7 live crawling.",
-            sourceNode = "Piva Master Directory • ${buildShortCategoryName(site.categoryName)}",
+            snippet = resolvedSnippet,
+            sourceNode = if (hasRealMeta) {
+                "Indexed Reference (Title+Meta) • ${buildShortCategoryName(site.categoryName)}"
+            } else {
+                "Piva Master Directory • ${buildShortCategoryName(site.categoryName)}"
+            },
             faviconUrl = "https://${site.domain}/favicon.ico",
-            publishedHint = "Curated #${site.rankInCategory}",
-            tags = listOf(buildShortCategoryName(site.categoryName), "Master Directory", "Top #${site.rankInCategory}"),
-            score = ScoreBreakdown(
-                bm25Score = 6.8,
-                titleMatchBoost = 1.8,
+            publishedHint = if (hasRealMeta) "Title+Meta Indexed • #${site.rankInCategory}" else "Curated #${site.rankInCategory}",
+            tags = tags,
+            score = bm.copy(
                 domainAuthority = trustPct / 100.0,
-                matchedTerms = cleanTerms,
+                matchedTerms = bm.matchedTerms.ifEmpty { cleanTerms },
                 trustScorePercent = trustPct,
-                accuracyConfidencePercent = 94,
-                searchIntent = "${site.categoryName} • Official Site",
-                totalScore = 6.8
+                accuracyConfidencePercent = if (hasRealMeta) 96 else 92,
+                searchIntent = "${site.categoryName} • Official Reference"
             )
         )
     }
@@ -1090,8 +1143,14 @@ object PivaMasterDirectoryEngine {
         366, 370, 374, 390, 400, 413, 433, 445, 450, 462, 463, 470, 485, 490 -> MasterDirectoryGroup.MEDIA_CREATOR
         362, 371, 432, 444, 448, 453, 458, 465, 468, 471, 472, 477, 481 -> MasterDirectoryGroup.INDUSTRY_ENERGY
         365, 399, 408, 410, 415, 421, in 424..430, 434, in 436..439, in 441..443, 447, 449, 460, 480, 482, 489 -> MasterDirectoryGroup.CIVIC_SCIENCE
-        319, 414, 455, 474, 475 -> MasterDirectoryGroup.LIFESTYLE
-        422, 431, 435, 446, 459, 461, 469, 473, 476, 479, 483, 488 -> MasterDirectoryGroup.FINANCE_LEGAL
+        319, 414, 455, 474, 475, 495, 511, 512, 513, 519 -> MasterDirectoryGroup.LIFESTYLE
+        422, 431, 435, 446, 459, 461, 469, 473, 476, 479, 483, 488, 496, 509 -> MasterDirectoryGroup.FINANCE_LEGAL
+        491, 492, 493, 494, 497, 498, 510, 515, 516, 520 -> MasterDirectoryGroup.CIVIC_SCIENCE
+        499, 500, 501, 502, 503, 504, 517 -> MasterDirectoryGroup.MEDIA_CREATOR
+        505 -> MasterDirectoryGroup.INDUSTRY_ENERGY
+        506, 507, 514 -> MasterDirectoryGroup.TECH_HARDWARE
+        508 -> MasterDirectoryGroup.HEALTH_BIO
+        518 -> MasterDirectoryGroup.AI_DEV
         else -> {
             // Dynamic keyword-based grouping so scaling to 415+ categories automatically assigns clean groups
             val n = categoryName.lowercase(Locale.US)

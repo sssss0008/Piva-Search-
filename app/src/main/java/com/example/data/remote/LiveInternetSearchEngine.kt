@@ -1,6 +1,8 @@
 package com.example.data.remote
 
+import com.example.data.AudioSearchResult
 import com.example.data.Bm25RankingEngine
+import com.example.data.BookSearchResult
 import com.example.data.CodeRepoSearchResult
 import com.example.data.HyperlinkAnchor
 import com.example.data.ImageSearchResult
@@ -8,6 +10,7 @@ import com.example.data.KnowledgeOverview
 import com.example.data.NewsSearchResult
 import com.example.data.NodeTelemetry
 import com.example.data.OpenDataSearchResult
+import com.example.data.QaDiscussionResult
 import com.example.data.ScholarPaperSearchResult
 import com.example.data.VideoSearchResult
 import com.example.data.WebsiteSearchResult
@@ -742,6 +745,10 @@ class LiveInternetSearchEngine {
         val codeRepos: List<CodeRepoSearchResult> = emptyList(),
         val newsItems: List<NewsSearchResult> = emptyList(),
         val openData: List<OpenDataSearchResult> = emptyList(),
+        val qaDiscussions: List<QaDiscussionResult> = emptyList(),
+        val books: List<BookSearchResult> = emptyList(),
+        val audioItems: List<AudioSearchResult> = emptyList(),
+        val socialPosts: List<PivaSocialPost> = emptyList(),
         val knowledgeOverview: KnowledgeOverview? = null,
         val telemetry: NodeTelemetry
     )
@@ -958,7 +965,7 @@ class LiveInternetSearchEngine {
                             images.add(
                                 ImageSearchResult(
                                     id = "wiki_hero_${topPageTitle.hashCode()}",
-                                    title = "$topPageTitle — Wikipedia Visual",
+                                    title = topPageTitle,
                                     imageUrl = origImg ?: thumb,
                                     thumbnailUrl = thumb,
                                     sourcePageUrl = contentUrl,
@@ -966,8 +973,8 @@ class LiveInternetSearchEngine {
                                     width = 1200,
                                     height = 800,
                                     mimeType = "image/jpeg",
-                                    authorOrLicense = "Wikipedia • en.wikipedia.org",
-                                    sourceNode = "Wikipedia Media",
+                                    authorOrLicense = "en.wikipedia.org",
+                                    sourceNode = "en.wikipedia.org",
                                     score = 98.5
                                 )
                             )
@@ -1347,7 +1354,7 @@ class LiveInternetSearchEngine {
             val localWebsites = mutableListOf<WebsiteSearchResult>()
             try {
                 val gsrSearch = encode(coreSubject)
-                val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=$gsrSearch&gsrnamespace=6&gsrlimit=18&prop=imageinfo&iiprop=url|dimensions|mime|extmetadata&iiurlwidth=640&format=json"
+                val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=$gsrSearch&gsrnamespace=6&gsrlimit=24&prop=imageinfo&iiprop=url|dimensions|mime|extmetadata&iiurlwidth=640&format=json"
                 val body = getJson(url)
                 if (body != null) {
                     val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages")
@@ -1435,7 +1442,7 @@ class LiveInternetSearchEngine {
         val wikiPageImagesDeferred = async(Dispatchers.IO) {
             val localImages = mutableListOf<ImageSearchResult>()
             try {
-                val wikiImgUrl = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encode(coreSubject)}&gsrlimit=14&prop=pageimages|extracts&piprop=thumbnail|original&pithumbsize=640&exintro=1&explaintext=1&exchars=180&format=json"
+                val wikiImgUrl = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encode(coreSubject)}&gsrlimit=18&prop=pageimages|extracts&piprop=thumbnail|original&pithumbsize=640&exintro=1&explaintext=1&exchars=180&format=json"
                 val wikiImgBody = getJson(wikiImgUrl)
                 if (wikiImgBody != null) {
                     val pages = JSONObject(wikiImgBody).optJSONObject("query")?.optJSONObject("pages")
@@ -1466,7 +1473,7 @@ class LiveInternetSearchEngine {
                             localImages.add(
                                 ImageSearchResult(
                                     id = "wiki_pageimg_$key",
-                                    title = "$title — Visual Reference",
+                                    title = title,
                                     imageUrl = fullUrl.ifBlank { thumbUrl },
                                     thumbnailUrl = thumbUrl,
                                     sourcePageUrl = pageUrl,
@@ -1474,7 +1481,7 @@ class LiveInternetSearchEngine {
                                     width = width,
                                     height = height,
                                     mimeType = "image/jpeg",
-                                    authorOrLicense = "CC BY-SA 4.0 • en.wikipedia.org",
+                                    authorOrLicense = "en.wikipedia.org",
                                     sourceNode = "en.wikipedia.org",
                                     score = score.totalScore + 8.0
                                 )
@@ -1541,7 +1548,7 @@ class LiveInternetSearchEngine {
         val nasaImagesDeferred = async(Dispatchers.IO) {
             val localImages = mutableListOf<ImageSearchResult>()
             try {
-                val nasaUrl = "https://images-api.nasa.gov/search?q=${encode(coreSubject)}&media_type=image&page_size=8"
+                val nasaUrl = "https://images-api.nasa.gov/search?q=${encode(coreSubject)}&media_type=image&page_size=14"
                 val nasaBody = getJson(nasaUrl)
                 if (nasaBody != null) {
                     val items = JSONObject(nasaBody).optJSONObject("collection")?.optJSONArray("items") ?: JSONArray()
@@ -1602,7 +1609,7 @@ class LiveInternetSearchEngine {
         val openverseImagesDeferred = async(Dispatchers.IO) {
             val localImages = mutableListOf<ImageSearchResult>()
             try {
-                val ovUrl = "https://api.openverse.org/v1/images/?q=${encode(coreSubject)}&page_size=12&mature=false"
+                val ovUrl = "https://api.openverse.org/v1/images/?q=${encode(coreSubject)}&page_size=24&mature=false"
                 val ovBody = getJson(ovUrl)
                 if (ovBody != null) {
                     val results = JSONObject(ovBody).optJSONArray("results") ?: JSONArray()
@@ -1828,22 +1835,393 @@ class LiveInternetSearchEngine {
             }
         }
 
-        // 9. Facebook, YouTube & Social Visuals (Public Photos, Reels Previews & Channel Art)
+        // 9. Expanded Social Media Visuals (Facebook, Instagram, X/Twitter, TikTok, Pinterest, Threads, LinkedIn, YouTube)
         val socialMediaImagesDeferred = async(Dispatchers.IO) {
             try {
-                val socialHtml = getBrowserHtml("https://www.bing.com/images/search?q=${encode("$coreSubject site:facebook.com OR site:youtube.com OR site:instagram.com OR site:pinterest.com")}&first=1")
+                val socialHtml = getBrowserHtml(
+                    "https://www.bing.com/images/search?q=${encode("$coreSubject (site:instagram.com OR site:x.com OR site:facebook.com OR site:pinterest.com OR site:tiktok.com OR site:threads.net OR site:youtube.com OR site:linkedin.com)")}&first=1"
+                )
                 if (socialHtml != null) {
-                    parseBingWebImagesHtml(socialHtml, rawQuery, coreSubject, weight).take(22)
+                    parseBingWebImagesHtml(socialHtml, rawQuery, coreSubject, weight)
+                        .take(26)
+                        .map { img -> img.copy(sourceNode = "Social Media Visual (${img.domain})", score = img.score + 1.1) }
                 } else emptyList()
             } catch (_: Exception) {
                 emptyList()
             }
         }
 
-        // Shared non-blocking sub-deadline (1850ms) so multi-source web/Unsplash/Pexels/Canva galleries land reliably without stalling!
-        val subDeadlineMs = start + 1850L
+        // 9B. Direct Bluesky Public API Image Indexing (no auth required)
+        val blueskyImagesDeferred = async(Dispatchers.IO) {
+            val bskyImgs = mutableListOf<ImageSearchResult>()
+            try {
+                val bskyJson = getJson("https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encode(coreSubject)}&limit=18&sort=top")
+                if (bskyJson != null) {
+                    val posts = JSONObject(bskyJson).optJSONArray("posts")
+                    if (posts != null) {
+                        for (i in 0 until posts.length()) {
+                            val post = posts.optJSONObject(i) ?: continue
+                            val author = post.optJSONObject("author")
+                            val handle = author?.optString("handle", "").orEmpty()
+                            val displayName = author?.optString("displayName", handle).orEmpty().ifBlank { handle }
+                            val uri = post.optString("uri", "")
+                            val rkey = uri.substringAfterLast("/", "")
+                            val postUrl = if (handle.isNotBlank() && rkey.isNotBlank()) "https://bsky.app/profile/$handle/post/$rkey" else "https://bsky.app"
+                            val recordText = post.optJSONObject("record")?.optString("text", "").orEmpty()
+                            val embed = post.optJSONObject("embed") ?: continue
+                            val imagesArr = embed.optJSONArray("images")
+                                ?: embed.optJSONObject("media")?.optJSONArray("images")
+                                ?: continue
+                            for (j in 0 until imagesArr.length().coerceAtMost(2)) {
+                                val imgObj = imagesArr.optJSONObject(j) ?: continue
+                                val fullsize = imgObj.optString("fullsize", "")
+                                val thumb = imgObj.optString("thumb", fullsize).ifBlank { fullsize }
+                                if (!fullsize.startsWith("http")) continue
+                                val alt = imgObj.optString("alt", "").ifBlank { recordText }.take(140).ifBlank { "$coreSubject — @$handle" }
+                                val ar = imgObj.optJSONObject("aspectRatio")
+                                val w = ar?.optInt("width", 1080)?.takeIf { it > 0 } ?: 1080
+                                val h = ar?.optInt("height", 720)?.takeIf { it > 0 } ?: 720
+                                val bScore = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = alt,
+                                    snippet = recordText,
+                                    urlOrDomain = postUrl,
+                                    baseDomainAuthority = 0.86,
+                                    nodeWeight = weight
+                                ).totalScore + 2.1
+                                bskyImgs.add(
+                                    ImageSearchResult(
+                                        id = "bsky_img_${fullsize.hashCode()}_$j",
+                                        title = alt,
+                                        imageUrl = fullsize,
+                                        thumbnailUrl = thumb,
+                                        sourcePageUrl = postUrl,
+                                        domain = "bsky.app",
+                                        width = w,
+                                        height = h,
+                                        mimeType = "image/jpeg",
+                                        authorOrLicense = "Bluesky • @$handle ($displayName)",
+                                        sourceNode = "Bluesky Social Photos",
+                                        score = bScore
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            bskyImgs
+        }
+
+        // 9C. Direct Mastodon Public API Image Indexing (no auth required)
+        val mastodonImagesDeferred = async(Dispatchers.IO) {
+            val mastoImgs = mutableListOf<ImageSearchResult>()
+            try {
+                val mJson = getJson("https://mastodon.social/api/v2/search?q=${encode(coreSubject)}&type=statuses&limit=16")
+                if (mJson != null) {
+                    val statuses = JSONObject(mJson).optJSONArray("statuses")
+                    if (statuses != null) {
+                        for (i in 0 until statuses.length()) {
+                            val st = statuses.optJSONObject(i) ?: continue
+                            val postUrl = st.optString("url", "")
+                            val acct = st.optJSONObject("account")?.optString("acct", "mastodon").orEmpty()
+                            val cleanText = stripHtml(st.optString("content", "")).take(140)
+                            val mediaArr = st.optJSONArray("media_attachments") ?: continue
+                            for (j in 0 until mediaArr.length().coerceAtMost(2)) {
+                                val m = mediaArr.optJSONObject(j) ?: continue
+                                if (!m.optString("type", "").equals("image", ignoreCase = true)) continue
+                                val imgUrl = m.optString("url", "")
+                                val thumbUrl = m.optString("preview_url", imgUrl).ifBlank { imgUrl }
+                                if (!imgUrl.startsWith("http")) continue
+                                val title = m.optString("description", "").ifBlank { cleanText }.take(140).ifBlank { "$coreSubject — @$acct" }
+                                val bScore = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = title,
+                                    snippet = cleanText,
+                                    urlOrDomain = postUrl,
+                                    baseDomainAuthority = 0.84,
+                                    nodeWeight = weight
+                                ).totalScore + 1.9
+                                mastoImgs.add(
+                                    ImageSearchResult(
+                                        id = "masto_img_${imgUrl.hashCode()}_$j",
+                                        title = title,
+                                        imageUrl = imgUrl,
+                                        thumbnailUrl = thumbUrl,
+                                        sourcePageUrl = postUrl.ifBlank { "https://mastodon.social" },
+                                        domain = "mastodon.social",
+                                        width = 1024,
+                                        height = 768,
+                                        mimeType = "image/jpeg",
+                                        authorOrLicense = "Mastodon • @$acct",
+                                        sourceNode = "Mastodon Social Photos",
+                                        score = bScore
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            mastoImgs
+        }
+
+        // 9D. Flickr Public Feed API (free, no key required)
+        val flickrImagesDeferred = async(Dispatchers.IO) {
+            val flickrImgs = mutableListOf<ImageSearchResult>()
+            try {
+                val tags = coreSubject.trim().split(Regex("\\s+")).take(3).joinToString(",")
+                val fJson = getJson("https://api.flickr.com/services/feeds/photos_public.gne?format=json&nojsoncallback=1&tags=${encode(tags)}")
+                if (fJson != null) {
+                    val items = JSONObject(fJson).optJSONArray("items")
+                    if (items != null) {
+                        for (i in 0 until items.length().coerceAtMost(20)) {
+                            val item = items.optJSONObject(i) ?: continue
+                            val mediaM = item.optJSONObject("media")?.optString("m", "").orEmpty()
+                            if (!mediaM.startsWith("http")) continue
+                            val highRes = mediaM.replace("_m.jpg", "_b.jpg")
+                            val pageLink = item.optString("link", highRes)
+                            val title = item.optString("title", "").trim().ifBlank { "$coreSubject — Flickr Photo" }
+                            val author = item.optString("author", "Flickr Contributor")
+                                .substringAfter("(\"", "Flickr").substringBefore("\")")
+                            val bScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = item.optString("tags", coreSubject),
+                                urlOrDomain = pageLink,
+                                baseDomainAuthority = 0.87,
+                                nodeWeight = weight
+                            ).totalScore + 1.8
+                            flickrImgs.add(
+                                ImageSearchResult(
+                                    id = "flickr_img_${highRes.hashCode()}_$i",
+                                    title = title.take(140),
+                                    imageUrl = highRes,
+                                    thumbnailUrl = mediaM,
+                                    sourcePageUrl = pageLink,
+                                    domain = "flickr.com",
+                                    width = 1024,
+                                    height = 768,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "Flickr • $author",
+                                    sourceNode = "Flickr Public Photos",
+                                    score = bScore
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            flickrImgs
+        }
+
+        // 9E. Art Institute of Chicago Open IIIF API (high-resolution public art, history, architecture & culture)
+        val articImagesDeferred = async(Dispatchers.IO) {
+            val articImgs = mutableListOf<ImageSearchResult>()
+            try {
+                val aJson = getJson("https://api.artic.edu/api/v1/artworks/search?q=${encode(coreSubject)}&fields=id,title,image_id,artist_display&limit=8")
+                if (aJson != null) {
+                    val data = JSONObject(aJson).optJSONArray("data")
+                    if (data != null) {
+                        for (i in 0 until data.length()) {
+                            val art = data.optJSONObject(i) ?: continue
+                            val imageId = art.optString("image_id", "")
+                            if (imageId.isBlank() || imageId == "null") continue
+                            val artId = art.optInt("id", 0)
+                            val title = art.optString("title", "").ifBlank { "$coreSubject Artwork" }
+                            val artist = art.optString("artist_display", "Art Institute of Chicago").lineSequence().firstOrNull().orEmpty()
+                            val imgUrl = "https://www.artic.edu/iiif/2/$imageId/full/843,/0/default.jpg"
+                            val thumbUrl = "https://www.artic.edu/iiif/2/$imageId/full/400,/0/default.jpg"
+                            val pageUrl = "https://www.artic.edu/artworks/$artId"
+                            val bScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = artist,
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.89,
+                                nodeWeight = weight
+                            ).totalScore + 1.5
+                            articImgs.add(
+                                ImageSearchResult(
+                                    id = "artic_img_${imageId.hashCode()}",
+                                    title = title.take(140),
+                                    imageUrl = imgUrl,
+                                    thumbnailUrl = thumbUrl,
+                                    sourcePageUrl = pageUrl,
+                                    domain = "artic.edu",
+                                    width = 843,
+                                    height = 680,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "Art Institute of Chicago • $artist".take(90),
+                                    sourceNode = "Art Institute of Chicago",
+                                    score = bScore
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            articImgs
+        }
+
+        // 9F. Library of Congress Open Photos & Prints API (historical, government, geographic & archival photography)
+        val locImagesDeferred = async(Dispatchers.IO) {
+            val locImgs = mutableListOf<ImageSearchResult>()
+            try {
+                val lJson = getJson("https://www.loc.gov/photos/?q=${encode(coreSubject)}&fo=json&c=12")
+                if (lJson != null) {
+                    val results = JSONObject(lJson).optJSONArray("results")
+                    if (results != null) {
+                        for (i in 0 until results.length()) {
+                            val rec = results.optJSONObject(i) ?: continue
+                            val imgArr = rec.optJSONArray("image_url") ?: continue
+                            var bestUrl = ""
+                            for (j in imgArr.length() - 1 downTo 0) {
+                                val u = imgArr.optString(j, "")
+                                if (u.startsWith("http") && (u.endsWith(".jpg", true) || u.endsWith(".jpeg", true) || u.endsWith(".png", true))) {
+                                    bestUrl = u
+                                    break
+                                }
+                            }
+                            if (bestUrl.isBlank()) bestUrl = imgArr.optString(0, "")
+                            if (!bestUrl.startsWith("http")) continue
+                            val title = rec.optString("title", "").ifBlank { "$coreSubject — Library of Congress" }
+                            val pageUrl = rec.optString("url", bestUrl)
+                            val bScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = rec.optString("date", "Archival Photo"),
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.91,
+                                nodeWeight = weight
+                            ).totalScore + 1.4
+                            locImgs.add(
+                                ImageSearchResult(
+                                    id = "loc_img_${bestUrl.hashCode()}_$i",
+                                    title = title.take(140),
+                                    imageUrl = bestUrl,
+                                    thumbnailUrl = imgArr.optString(0, bestUrl).ifBlank { bestUrl },
+                                    sourcePageUrl = pageUrl,
+                                    domain = "loc.gov",
+                                    width = 1024,
+                                    height = 768,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "Library of Congress Prints & Photographs",
+                                    sourceNode = "Library of Congress Photos",
+                                    score = bScore
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            locImgs
+        }
+
+        // 9G. Global Visual Communities & Stock (Pixabay, Imgur, 500px, ArtStation, DeviantArt, Behance, Dribbble, Giphy)
+        val visualCommunitiesDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml(
+                    "https://www.bing.com/images/search?q=${encode("$coreSubject (site:pixabay.com OR site:imgur.com OR site:500px.com OR site:artstation.com OR site:deviantart.com OR site:behance.net OR site:dribbble.com OR site:giphy.com)")}&first=1"
+                )
+                if (html != null) {
+                    parseBingWebImagesHtml(html, rawQuery, coreSubject, weight)
+                        .take(24)
+                        .map { img -> img.copy(sourceNode = "Visual Communities & Stock (${img.domain})", score = img.score + 1.2) }
+                } else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 9H. Metropolitan Museum of Art Open Access API (free HD cultural, historical, geographic & art photography)
+        val metMuseumImagesDeferred = async(Dispatchers.IO) {
+            val metImgs = mutableListOf<ImageSearchResult>()
+            try {
+                val searchJson = getJson("https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=${encode(coreSubject)}")
+                if (searchJson != null) {
+                    val idsArr = JSONObject(searchJson).optJSONArray("objectIDs")
+                    if (idsArr != null && idsArr.length() > 0) {
+                        val topIds = (0 until idsArr.length().coerceAtMost(4)).map { idsArr.optInt(it, -1) }.filter { it > 0 }
+                        val details = coroutineScope {
+                            topIds.map { oid ->
+                                async(Dispatchers.IO) {
+                                    getJson("https://collectionapi.metmuseum.org/public/collection/v1/objects/$oid")
+                                }
+                            }.mapNotNull { it.await() }
+                        }
+                        details.forEachIndexed { idx, objJson ->
+                            val o = runCatching { JSONObject(objJson) }.getOrNull() ?: return@forEachIndexed
+                            val primaryImg = o.optString("primaryImageSmall", "").ifBlank { o.optString("primaryImage", "") }
+                            val fullImg = o.optString("primaryImage", primaryImg).ifBlank { primaryImg }
+                            if (!primaryImg.startsWith("http")) return@forEachIndexed
+                            val title = o.optString("title", "").ifBlank { "$coreSubject — Met Museum" }
+                            val pageUrl = o.optString("objectURL", fullImg)
+                            val culture = o.optString("culture", o.optString("department", "The Met"))
+                            val bScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = culture,
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.90,
+                                nodeWeight = weight
+                            ).totalScore + 1.5
+                            metImgs.add(
+                                ImageSearchResult(
+                                    id = "met_img_${fullImg.hashCode()}_$idx",
+                                    title = title.take(140),
+                                    imageUrl = fullImg,
+                                    thumbnailUrl = primaryImg,
+                                    sourcePageUrl = pageUrl,
+                                    domain = "metmuseum.org",
+                                    width = 1024,
+                                    height = 768,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "The Met Open Access • $culture".take(90),
+                                    sourceNode = "Met Museum Open Access",
+                                    score = bScore
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            metImgs
+        }
+
+        // 9I. Global Editorial, Science & Press Photography (Reuters, AP, BBC, Guardian, NatGeo, Getty, Alamy, Shutterstock)
+        val editorialPhotoDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml(
+                    "https://www.bing.com/images/search?q=${encode("$coreSubject (site:reuters.com OR site:apnews.com OR site:bbc.com OR site:theguardian.com OR site:nationalgeographic.com OR site:gettyimages.com OR site:alamy.com OR site:shutterstock.com)")}&first=1"
+                )
+                if (html != null) {
+                    parseBingWebImagesHtml(html, rawQuery, coreSubject, weight)
+                        .take(24)
+                        .map { img -> img.copy(sourceNode = "Global Press & Editorial (${img.domain})", score = img.score + 1.4) }
+                } else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // Shared zero-waste sub-deadline (1700ms) well inside the 2400ms outer node budget so ALL completed galleries return instantly without stalling or getting cancelled!
+        val subDeadlineMs = start + 1700L
         suspend fun <T> awaitWithinBudget(deferred: Deferred<T>, fallback: T): T {
-            val remaining = (subDeadlineMs - System.currentTimeMillis()).coerceAtLeast(20L)
+            if (deferred.isCompleted) {
+                return runCatching { deferred.await() }.getOrDefault(fallback)
+            }
+            val remaining = subDeadlineMs - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                deferred.cancel()
+                return fallback
+            }
             return withTimeoutOrNull(remaining) {
                 runCatching { deferred.await() }.getOrDefault(fallback)
             } ?: run {
@@ -1857,6 +2235,14 @@ class LiveInternetSearchEngine {
         val unsplashImgs = awaitWithinBudget(unsplashImagesDeferred, emptyList())
         val pexelsImgs = awaitWithinBudget(pexelsImagesDeferred, emptyList())
         val socialImgs = awaitWithinBudget(socialMediaImagesDeferred, emptyList())
+        val blueskyImgs = awaitWithinBudget(blueskyImagesDeferred, emptyList())
+        val mastodonImgs = awaitWithinBudget(mastodonImagesDeferred, emptyList())
+        val flickrImgs = awaitWithinBudget(flickrImagesDeferred, emptyList())
+        val articImgs = awaitWithinBudget(articImagesDeferred, emptyList())
+        val locImgs = awaitWithinBudget(locImagesDeferred, emptyList())
+        val metImgs = awaitWithinBudget(metMuseumImagesDeferred, emptyList())
+        val editorialImgs = awaitWithinBudget(editorialPhotoDeferred, emptyList())
+        val visualCommImgs = awaitWithinBudget(visualCommunitiesDeferred, emptyList())
         val yahooWebImgs = awaitWithinBudget(yahooWebImagesDeferred, emptyList())
         val newsRssImgs = awaitWithinBudget(newsRssImagesDeferred, emptyList())
         val openverseImgs = awaitWithinBudget(openverseImagesDeferred, emptyList())
@@ -1869,23 +2255,37 @@ class LiveInternetSearchEngine {
         val iaImgs = awaitWithinBudget(iaImagesDeferred, emptyList())
         val nasaImgs = awaitWithinBudget(nasaImagesDeferred, emptyList())
 
-        // Multi-source gallery led by Creative Assets (Canva/Freepik/Vecteezy/Icons/3D), Unsplash, Pexels, Social, Bing/Yahoo Web, News & Openverse; Wikipedia capped at 2!
+        // Multi-source gallery led by Creative Assets, Unsplash, Pexels, Editorial Press, Visual Communities, Flickr, Social, Museums, Bing/Yahoo Web, News, Openverse, Wikipedia & Wikimedia Commons
         val allImages = (
-            canvaImgs.take(if (isCreativeQuery) 32 else 22) +
-                unsplashImgs.take(22) +
-                pexelsImgs.take(22) +
-                socialImgs.take(18) +
+            canvaImgs.take(if (isCreativeQuery) 32 else 20) +
+                unsplashImgs.take(20) +
+                pexelsImgs.take(20) +
+                editorialImgs.take(22) +
+                visualCommImgs.take(20) +
+                flickrImgs.take(16) +
+                blueskyImgs.take(14) +
+                mastodonImgs.take(12) +
+                socialImgs.take(22) +
+                redditImgs.take(18) +
+                metImgs.take(8) +
+                articImgs.take(10) +
+                locImgs.take(10) +
                 bingWebImgs +
                 yahooWebImgs +
                 newsRssImgs +
                 openverseImgs +
-                redditImgs.take(14) +
-                iaImgs.take(10) +
-                nasaImgs.take(8) +
-                wikiImgs.take(1) +
-                commonsImgs.take(1)
+                iaImgs.take(16) +
+                nasaImgs.take(12) +
+                wikiImgs.take(16) +
+                commonsImgs.take(24)
             )
-            .filter { (it.thumbnailUrl.ifBlank { it.imageUrl }).startsWith("http", ignoreCase = true) }
+            .filter { img ->
+                val url = img.thumbnailUrl.ifBlank { img.imageUrl }
+                url.startsWith("http", ignoreCase = true) &&
+                    !url.endsWith(".svg", ignoreCase = true) &&
+                    !url.contains("spacer.", ignoreCase = true) &&
+                    !url.contains("pixel.", ignoreCase = true)
+            }
             .distinctBy { it.imageUrl.lowercase() }
             .sortedByDescending { it.score }
 
@@ -1895,7 +2295,7 @@ class LiveInternetSearchEngine {
             images = allImages,
             telemetry = NodeTelemetry(
                 nodeId = "wikimedia_commons",
-                nodeName = "Multi-Source Images (Unsplash, Pexels, Canva, Freepik, Icons, Social & Web)",
+                nodeName = "Multi-Source Images (Unsplash, Pexels, Press, Flickr, Met/Artic Museums, Social & Web)",
                 latencyMs = elapsed,
                 resultCount = allImages.size + commonsWebsites.size,
                 isLiveInternet = true,
@@ -2042,7 +2442,7 @@ class LiveInternetSearchEngine {
         val dailymotionVideosDeferred = async(Dispatchers.IO) {
             val localVideos = mutableListOf<VideoSearchResult>()
             try {
-                val dmUrl = "https://api.dailymotion.com/videos?search=${encode(coreSubject)}&limit=8&fields=id,title,description,thumbnail_480_url,url,owner.screenname,duration,views_total"
+                val dmUrl = "https://api.dailymotion.com/videos?search=${encode(coreSubject)}&limit=14&fields=id,title,description,thumbnail_480_url,url,owner.screenname,duration,views_total"
                 val dmBody = getJson(dmUrl)
                 if (dmBody != null) {
                     val list = JSONObject(dmBody).optJSONArray("list") ?: JSONArray()
@@ -2152,6 +2552,50 @@ class LiveInternetSearchEngine {
                         }
                     }
                 }
+                // Also extract YouTube Shorts (shortsLockupViewModel / reelItemRenderer) for short-form video coverage
+                if (html != null && (html.contains("shortsLockupViewModel") || html.contains("reelItemRenderer"))) {
+                    val shortsRegex = Regex(
+                        """"(?:shortsLockupViewModel|reelItemRenderer)"[\s\S]{0,400}?"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"([\s\S]{0,900})"""
+                    )
+                    var shortsCount = 0
+                    for (sm in shortsRegex.findAll(html)) {
+                        if (shortsCount >= 6) break
+                        val sId = sm.groupValues[1]
+                        if (localVideos.any { it.id == "yt_vid_$sId" || it.id == "yt_short_$sId" }) continue
+                        val sChunk = sm.groupValues[2]
+                        val sTitle = Regex(""""(?:accessibilityText|simpleText|content)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+                            .find(sChunk)?.groupValues?.get(1)
+                            ?.replace("\\u0026", "&")?.replace("\\\"", "\"")?.trim().orEmpty()
+                            .ifBlank { "$coreSubject — YouTube Short" }
+                        val shortUrl = "https://www.youtube.com/shorts/$sId"
+                        val thumbUrl = "https://i.ytimg.com/vi/$sId/hqdefault.jpg"
+                        val sScore = Bm25RankingEngine.scoreDocument(
+                            rawQuery = rawQuery,
+                            title = sTitle,
+                            snippet = "$coreSubject YouTube Shorts clip",
+                            urlOrDomain = shortUrl,
+                            baseDomainAuthority = 0.94,
+                            nodeWeight = weight
+                        )
+                        localVideos.add(
+                            VideoSearchResult(
+                                id = "yt_short_$sId",
+                                title = sTitle.take(120),
+                                description = "YouTube Short • $coreSubject",
+                                thumbnailUrl = thumbUrl,
+                                videoPageUrl = shortUrl,
+                                directStreamUrl = null,
+                                creator = "YouTube Shorts (youtube.com)",
+                                durationOrFormat = "Short",
+                                viewsOrDownloads = "YouTube Shorts",
+                                publishedDate = "Live Short",
+                                sourceNode = "YouTube Shorts",
+                                score = sScore.totalScore + 10.5
+                            )
+                        )
+                        shortsCount++
+                    }
+                }
             } catch (_: Exception) {
             }
             localVideos
@@ -2237,25 +2681,149 @@ class LiveInternetSearchEngine {
         // 8. SepiaSearch / PeerTube Open Federated Video Index API
         val peertubeVideosDeferred = async(Dispatchers.IO) {
             try {
-                val json = getJson("https://sepiasearch.org/api/v1/search/videos?search=${encode(coreSubject)}&count=8&nsfw=false")
+                val json = getJson("https://sepiasearch.org/api/v1/search/videos?search=${encode(coreSubject)}&count=14&nsfw=false")
                 if (json != null) parseSepiaSearchPeerTubeVideos(json, rawQuery, coreSubject, weight) else emptyList()
             } catch (_: Exception) {
                 emptyList()
             }
         }
 
-        // 9. Facebook Watch, Reels & Public Videos (via Bing Videos site:facebook.com)
+        // 9. Facebook Watch, Reels & Social Short-Form Videos (TikTok, Instagram Reels, X/Twitter, Facebook, LinkedIn)
         val facebookVideosDeferred = async(Dispatchers.IO) {
             try {
-                val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:facebook.com")}")
+                val html = getBrowserHtml(
+                    "https://www.bing.com/videos/search?q=${encode("$coreSubject (site:facebook.com OR site:tiktok.com OR site:instagram.com OR site:x.com)")}"
+                )
                 if (html != null) {
                     parseBingWebVideosHtml(html, rawQuery, coreSubject, weight)
-                        .take(18)
-                        .map { v -> v.copy(creator = "Facebook Video (${v.sourceNode})", score = v.score + 1.2) }
+                        .take(22)
+                        .map { v ->
+                            val platform = when {
+                                v.videoPageUrl.contains("tiktok.com", true) -> "TikTok Video"
+                                v.videoPageUrl.contains("instagram.com", true) -> "Instagram Reel"
+                                v.videoPageUrl.contains("x.com", true) || v.videoPageUrl.contains("twitter.com", true) -> "X Video"
+                                v.videoPageUrl.contains("facebook.com", true) -> "Facebook Video"
+                                else -> "Social Video"
+                            }
+                            v.copy(creator = "$platform • ${v.creator.ifBlank { v.sourceNode }}", sourceNode = platform, score = v.score + 1.4)
+                        }
                 } else emptyList()
             } catch (_: Exception) {
                 emptyList()
             }
+        }
+
+        // 9B. Direct Bluesky Native Video Indexing (public API, no auth required)
+        val blueskyVideosDeferred = async(Dispatchers.IO) {
+            val bskyVids = mutableListOf<VideoSearchResult>()
+            try {
+                val bskyJson = getJson("https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encode(coreSubject)}&limit=20&sort=top")
+                if (bskyJson != null) {
+                    val posts = JSONObject(bskyJson).optJSONArray("posts")
+                    if (posts != null) {
+                        for (i in 0 until posts.length()) {
+                            val post = posts.optJSONObject(i) ?: continue
+                            val embed = post.optJSONObject("embed") ?: continue
+                            val embedType = embed.optString("\$type", "")
+                            val mediaObj = if (embedType.contains("video")) embed else embed.optJSONObject("media")?.takeIf { it.optString("\$type", "").contains("video") }
+                                ?: continue
+                            val playlist = mediaObj.optString("playlist", "")
+                            val thumb = mediaObj.optString("thumbnail", "")
+                            val author = post.optJSONObject("author")
+                            val handle = author?.optString("handle", "").orEmpty()
+                            val displayName = author?.optString("displayName", handle).orEmpty().ifBlank { handle }
+                            val rkey = post.optString("uri", "").substringAfterLast("/", "")
+                            val postUrl = if (handle.isNotBlank() && rkey.isNotBlank()) "https://bsky.app/profile/$handle/post/$rkey" else "https://bsky.app"
+                            val text = post.optJSONObject("record")?.optString("text", "").orEmpty()
+                            val title = text.take(120).ifBlank { "$coreSubject — Bluesky Video (@$handle)" }
+                            val created = post.optJSONObject("record")?.optString("createdAt", "").orEmpty().take(10)
+                            val bScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = text,
+                                urlOrDomain = postUrl,
+                                baseDomainAuthority = 0.85,
+                                nodeWeight = weight
+                            ).totalScore + 2.0
+                            bskyVids.add(
+                                VideoSearchResult(
+                                    id = "bsky_vid_${postUrl.hashCode()}",
+                                    title = title,
+                                    description = text.take(220),
+                                    thumbnailUrl = thumb,
+                                    videoPageUrl = postUrl,
+                                    directStreamUrl = playlist.takeIf { it.startsWith("http") },
+                                    creator = "Bluesky • @$handle ($displayName)",
+                                    durationOrFormat = "HLS Video",
+                                    viewsOrDownloads = "${post.optInt("likeCount", 0)} likes",
+                                    publishedDate = created.ifBlank { "Live" },
+                                    sourceNode = "Bluesky Video",
+                                    score = bScore
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            bskyVids
+        }
+
+        // 9C. Direct Mastodon Native Video / GIFV Indexing (public API, no auth required)
+        val mastodonVideosDeferred = async(Dispatchers.IO) {
+            val mastoVids = mutableListOf<VideoSearchResult>()
+            try {
+                val mJson = getJson("https://mastodon.social/api/v2/search?q=${encode(coreSubject)}&type=statuses&limit=16")
+                if (mJson != null) {
+                    val statuses = JSONObject(mJson).optJSONArray("statuses")
+                    if (statuses != null) {
+                        for (i in 0 until statuses.length()) {
+                            val st = statuses.optJSONObject(i) ?: continue
+                            val postUrl = st.optString("url", "")
+                            val acct = st.optJSONObject("account")?.optString("acct", "mastodon").orEmpty()
+                            val text = stripHtml(st.optString("content", ""))
+                            val created = st.optString("created_at", "").take(10)
+                            val mediaArr = st.optJSONArray("media_attachments") ?: continue
+                            for (j in 0 until mediaArr.length()) {
+                                val m = mediaArr.optJSONObject(j) ?: continue
+                                val mType = m.optString("type", "").lowercase()
+                                if (mType != "video" && mType != "gifv") continue
+                                val streamUrl = m.optString("url", "")
+                                val thumb = m.optString("preview_url", "")
+                                if (!streamUrl.startsWith("http")) continue
+                                val title = m.optString("description", "").ifBlank { text }.take(120).ifBlank { "$coreSubject — Mastodon Video" }
+                                val bScore = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = title,
+                                    snippet = text,
+                                    urlOrDomain = postUrl,
+                                    baseDomainAuthority = 0.84,
+                                    nodeWeight = weight
+                                ).totalScore + 1.8
+                                mastoVids.add(
+                                    VideoSearchResult(
+                                        id = "masto_vid_${streamUrl.hashCode()}",
+                                        title = title,
+                                        description = text.take(220),
+                                        thumbnailUrl = thumb,
+                                        videoPageUrl = postUrl.ifBlank { streamUrl },
+                                        directStreamUrl = streamUrl,
+                                        creator = "Mastodon • @$acct",
+                                        durationOrFormat = if (mType == "gifv") "Loop MP4" else "MP4 Video",
+                                        viewsOrDownloads = "${st.optInt("favourites_count", 0)} favs",
+                                        publishedDate = created.ifBlank { "Live" },
+                                        sourceNode = "Mastodon Video",
+                                        score = bScore
+                                    )
+                                )
+                                break
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            mastoVids
         }
 
         // 10. Stock Footage, B-Roll & Creative Motion Videos (Pexels, Pixabay, Mixkit, Coverr, Videvo, Pond5, Storyblocks, Vimeo, Canva, LottieFiles)
@@ -2285,10 +2853,237 @@ class LiveInternetSearchEngine {
             }
         }
 
-        // Shared non-blocking sub-deadline (1850ms) so multi-source YouTube/Pexels/Canva/Facebook/Web video feeds land reliably!
-        val videoSubDeadlineMs = start + 1850L
+        // 10B. NASA Image & Video Library Public API (science, space, earth, climate, documentaries)
+        val nasaVideosDeferred = async(Dispatchers.IO) {
+            val nasaVids = mutableListOf<VideoSearchResult>()
+            try {
+                val nJson = getJson("https://images-api.nasa.gov/search?q=${encode(coreSubject)}&media_type=video&page_size=12")
+                if (nJson != null) {
+                    val items = JSONObject(nJson).optJSONObject("collection")?.optJSONArray("items")
+                    if (items != null) {
+                        for (i in 0 until items.length()) {
+                            val item = items.optJSONObject(i) ?: continue
+                            val dataObj = item.optJSONArray("data")?.optJSONObject(0) ?: continue
+                            val nasaId = dataObj.optString("nasa_id", "")
+                            if (nasaId.isBlank()) continue
+                            val title = dataObj.optString("title", "").ifBlank { "$coreSubject — NASA Video" }
+                            val desc = dataObj.optString("description", "").take(220)
+                            val dateCreated = dataObj.optString("date_created", "").take(10)
+                            val center = dataObj.optString("center", "NASA")
+                            val thumb = item.optJSONArray("links")?.optJSONObject(0)?.optString("href", "").orEmpty()
+                            val pageUrl = "https://images.nasa.gov/details/$nasaId"
+                            val bScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = desc,
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.94,
+                                nodeWeight = weight
+                            ).totalScore + 1.8
+                            nasaVids.add(
+                                VideoSearchResult(
+                                    id = "nasa_vid_${nasaId.hashCode()}",
+                                    title = title.take(140),
+                                    description = desc,
+                                    thumbnailUrl = thumb,
+                                    videoPageUrl = pageUrl,
+                                    directStreamUrl = null,
+                                    creator = "NASA • $center",
+                                    durationOrFormat = "NASA HD Video",
+                                    viewsOrDownloads = "Official Archive",
+                                    publishedDate = dateCreated.ifBlank { "NASA Archive" },
+                                    sourceNode = "NASA Video Library",
+                                    score = bScore
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            nasaVids
+        }
+
+        // 10C. Educational & Documentary Videos (TED, Khan Academy, MIT OCW, BBC Reel, PBS, National Geographic)
+        val educationalVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml(
+                    "https://www.bing.com/videos/search?q=${encode("$coreSubject (site:ted.com OR site:khanacademy.org OR site:ocw.mit.edu OR site:bbc.com/reel OR site:pbs.org OR site:nationalgeographic.com)")}"
+                )
+                if (html != null) {
+                    parseBingWebVideosHtml(html, rawQuery, coreSubject, weight)
+                        .take(18)
+                        .map { v -> v.copy(sourceNode = "Educational & Documentary", score = v.score + 1.6) }
+                } else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 10D. Global Streaming & Creator Platforms (Vimeo, Twitch, Rumble, Odysee, Bilibili, ESPN)
+        val streamingCreatorVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml(
+                    "https://www.bing.com/videos/search?q=${encode("$coreSubject (site:vimeo.com OR site:twitch.tv OR site:rumble.com OR site:odysee.com OR site:bilibili.com OR site:espn.com/video)")}"
+                )
+                if (html != null) {
+                    parseBingWebVideosHtml(html, rawQuery, coreSubject, weight)
+                        .take(18)
+                        .map { v ->
+                            val platform = when {
+                                v.videoPageUrl.contains("vimeo.com", true) -> "Vimeo"
+                                v.videoPageUrl.contains("twitch.tv", true) -> "Twitch"
+                                v.videoPageUrl.contains("rumble.com", true) -> "Rumble"
+                                v.videoPageUrl.contains("odysee.com", true) -> "Odysee"
+                                v.videoPageUrl.contains("bilibili.com", true) -> "Bilibili"
+                                v.videoPageUrl.contains("espn.com", true) -> "ESPN Video"
+                                else -> "Streaming Video"
+                            }
+                            v.copy(sourceNode = platform, score = v.score + 1.2)
+                        }
+                } else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 10E. Global Broadcast & Newsroom Videos (BBC, Reuters, CNN, Al Jazeera, DW, Euronews, CNBC, Bloomberg)
+        val broadcastNewsVideosDeferred = async(Dispatchers.IO) {
+            try {
+                val html = getBrowserHtml(
+                    "https://www.bing.com/videos/search?q=${encode("$coreSubject (site:bbc.com/news/av OR site:reuters.com/video OR site:cnn.com/videos OR site:aljazeera.com OR site:dw.com OR site:euronews.com OR site:cnbc.com/video OR site:bloomberg.com/news/videos)")}"
+                )
+                if (html != null) {
+                    parseBingWebVideosHtml(html, rawQuery, coreSubject, weight)
+                        .take(18)
+                        .map { v -> v.copy(sourceNode = "Global Broadcast Video", score = v.score + 1.5) }
+                } else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        // 10F. Multi-Mirror Piped + Invidious Public YouTube Video Search API (reliable structured fallback with durations, uploaders & HD thumbnails)
+        val pipedVideosDeferred = async(Dispatchers.IO) {
+            val pipedVids = mutableListOf<VideoSearchResult>()
+            val pipedMirrors = listOf(
+                "https://pipedapi.kavin.rocks/search?q=${encode(coreSubject)}&filter=videos",
+                "https://pipedapi.adminforge.de/search?q=${encode(coreSubject)}&filter=videos"
+            )
+            for (mirrorUrl in pipedMirrors) {
+                if (pipedVids.isNotEmpty()) break
+                try {
+                    val pJson = getJson(mirrorUrl) ?: continue
+                    val items = JSONObject(pJson).optJSONArray("items") ?: continue
+                    for (i in 0 until items.length().coerceAtMost(18)) {
+                        val item = items.optJSONObject(i) ?: continue
+                        val relUrl = item.optString("url", "")
+                        val vidId = relUrl.substringAfter("v=", "").substringBefore("&")
+                        if (vidId.length < 8) continue
+                        val pageUrl = "https://www.youtube.com/watch?v=$vidId"
+                        val title = item.optString("title", "").ifBlank { continue }
+                        val uploader = item.optString("uploaderName", "YouTube Creator")
+                        val thumb = item.optString("thumbnail", "https://i.ytimg.com/vi/$vidId/hqdefault.jpg")
+                            .ifBlank { "https://i.ytimg.com/vi/$vidId/hqdefault.jpg" }
+                        val durSec = item.optInt("duration", 0)
+                        val durLabel = if (durSec > 0) "${durSec / 60}:${String.format(java.util.Locale.US, "%02d", durSec % 60)}" else "HD Video"
+                        val views = item.optLong("views", 0L)
+                        val viewsLabel = if (views > 0) "${String.format(java.util.Locale.US, "%,d", views)} views" else "YouTube"
+                        val uploaded = item.optString("uploadedDate", "Live").ifBlank { "Live" }
+                        val bScore = Bm25RankingEngine.scoreDocument(
+                            rawQuery = rawQuery,
+                            title = title,
+                            snippet = item.optString("shortDescription", uploader),
+                            urlOrDomain = pageUrl,
+                            baseDomainAuthority = 0.92,
+                            nodeWeight = weight
+                        ).totalScore + 2.2
+                        pipedVids.add(
+                            VideoSearchResult(
+                                id = "piped_yt_${vidId.hashCode()}",
+                                title = title.take(140),
+                                description = item.optString("shortDescription", "Video by $uploader").take(220),
+                                thumbnailUrl = thumb,
+                                videoPageUrl = pageUrl,
+                                directStreamUrl = null,
+                                creator = uploader,
+                                durationOrFormat = durLabel,
+                                viewsOrDownloads = viewsLabel,
+                                publishedDate = uploaded,
+                                sourceNode = "YouTube",
+                                score = bScore
+                            )
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (pipedVids.isEmpty()) {
+                val invidiousMirrors = listOf(
+                    "https://inv.nadeko.net/api/v1/search?q=${encode(coreSubject)}&type=video",
+                    "https://yewtu.be/api/v1/search?q=${encode(coreSubject)}&type=video"
+                )
+                for (invUrl in invidiousMirrors) {
+                    if (pipedVids.isNotEmpty()) break
+                    try {
+                        val invJson = getJson(invUrl) ?: continue
+                        val arr = JSONArray(invJson)
+                        for (i in 0 until arr.length().coerceAtMost(18)) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val vidId = obj.optString("videoId", "")
+                            if (vidId.length < 8) continue
+                            val title = obj.optString("title", "").ifBlank { continue }
+                            val author = obj.optString("author", "YouTube Creator")
+                            val durSec = obj.optInt("lengthSeconds", 0)
+                            val durLabel = if (durSec > 0) "${durSec / 60}:${String.format(java.util.Locale.US, "%02d", durSec % 60)}" else "HD Video"
+                            val views = obj.optLong("viewCount", 0L)
+                            val viewsLabel = if (views > 0) "${String.format(java.util.Locale.US, "%,d", views)} views" else "YouTube"
+                            val published = obj.optString("publishedText", "Live").ifBlank { "Live" }
+                            val desc = obj.optString("description", "Video by $author").take(220)
+                            val pageUrl = "https://www.youtube.com/watch?v=$vidId"
+                            val bScore = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = title,
+                                snippet = "$author $desc",
+                                urlOrDomain = pageUrl,
+                                baseDomainAuthority = 0.92,
+                                nodeWeight = weight
+                            ).totalScore + 2.2
+                            pipedVids.add(
+                                VideoSearchResult(
+                                    id = "inv_yt_${vidId.hashCode()}",
+                                    title = title.take(140),
+                                    description = desc,
+                                    thumbnailUrl = "https://i.ytimg.com/vi/$vidId/hqdefault.jpg",
+                                    videoPageUrl = pageUrl,
+                                    directStreamUrl = null,
+                                    creator = author,
+                                    durationOrFormat = durLabel,
+                                    viewsOrDownloads = viewsLabel,
+                                    publishedDate = published,
+                                    sourceNode = "YouTube",
+                                    score = bScore
+                                )
+                            )
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            pipedVids
+        }
+
+        // Shared zero-waste sub-deadline (1700ms) well inside the 2400ms outer node budget so ALL completed video feeds return cleanly without premature cancellation!
+        val videoSubDeadlineMs = start + 1700L
         suspend fun awaitVideoWithinBudget(deferred: Deferred<List<VideoSearchResult>>): List<VideoSearchResult> {
-            val remaining = (videoSubDeadlineMs - System.currentTimeMillis()).coerceAtLeast(20L)
+            if (deferred.isCompleted) {
+                return runCatching { deferred.await() }.getOrDefault(emptyList())
+            }
+            val remaining = videoSubDeadlineMs - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                deferred.cancel()
+                return emptyList()
+            }
             return withTimeoutOrNull(remaining) {
                 runCatching { deferred.await() }.getOrDefault(emptyList())
             } ?: run {
@@ -2298,9 +3093,16 @@ class LiveInternetSearchEngine {
         }
 
         val youtubeResults = awaitVideoWithinBudget(youtubeVideosDeferred)
+        val pipedYtResults = awaitVideoWithinBudget(pipedVideosDeferred)
         val bingWebVids = awaitVideoWithinBudget(bingWebVideosDeferred)
         val stockCreativeVids = awaitVideoWithinBudget(pexelsCanvaVideosDeferred)
-        val facebookVids = awaitVideoWithinBudget(facebookVideosDeferred)
+        val socialShortVids = awaitVideoWithinBudget(facebookVideosDeferred)
+        val blueskyVids = awaitVideoWithinBudget(blueskyVideosDeferred)
+        val mastodonVids = awaitVideoWithinBudget(mastodonVideosDeferred)
+        val nasaVids = awaitVideoWithinBudget(nasaVideosDeferred)
+        val educationalVids = awaitVideoWithinBudget(educationalVideosDeferred)
+        val broadcastNewsVids = awaitVideoWithinBudget(broadcastNewsVideosDeferred)
+        val streamingCreatorVids = awaitVideoWithinBudget(streamingCreatorVideosDeferred)
         val yahooWebVids = awaitVideoWithinBudget(yahooWebVideosDeferred)
         val dailymotionVids = awaitVideoWithinBudget(dailymotionVideosDeferred)
         val redditVids = awaitVideoWithinBudget(redditVideosDeferred)
@@ -2308,8 +3110,8 @@ class LiveInternetSearchEngine {
         val iaVids = awaitVideoWithinBudget(iaVideosDeferred)
         val wmVids = awaitVideoWithinBudget(wmVideosDeferred)
 
-        // 11. Dedicated YouTube Fallback via Bing Videos only if direct YouTube returned sparse items AND budget remains
-        val youtubeExtra = if (youtubeResults.size < 6 && (videoSubDeadlineMs - System.currentTimeMillis()) > 120L) {
+        // 11. Dedicated YouTube Fallback via Bing Videos only if direct YouTube + Piped returned sparse items AND budget remains
+        val youtubeExtra = if ((youtubeResults.size + pipedYtResults.size) < 6 && (videoSubDeadlineMs - System.currentTimeMillis()) > 120L) {
             withTimeoutOrNull(350L) {
                 runCatching {
                     val html = getBrowserHtml("https://www.bing.com/videos/search?q=${encode("$coreSubject site:youtube.com")}")
@@ -2318,18 +3120,24 @@ class LiveInternetSearchEngine {
             } ?: emptyList()
         } else emptyList()
 
-        // Blend YouTube + Stock Footage (Pexels/Pixabay/Mixkit/Coverr/Videvo/Canva/Vimeo) + Facebook + Bing/Yahoo + Dailymotion + Reddit + PeerTube + Archive + capped Wikimedia
+        // Blend YouTube + Piped + Broadcast News + Educational/Documentary + Stock Footage + Social Media Videos + NASA + Streaming + Bing/Yahoo + Dailymotion + PeerTube + Archive
         val combinedVideos = (
-            (if (isCreativeVideoQuery) stockCreativeVids + youtubeResults else youtubeResults + stockCreativeVids) +
+            (if (isCreativeVideoQuery) stockCreativeVids + youtubeResults + pipedYtResults else youtubeResults + pipedYtResults + stockCreativeVids) +
                 youtubeExtra +
-                facebookVids +
+                broadcastNewsVids +
+                educationalVids +
+                socialShortVids +
+                blueskyVids +
+                mastodonVids +
+                streamingCreatorVids +
+                nasaVids +
+                redditVids +
                 bingWebVids +
                 yahooWebVids +
                 dailymotionVids +
-                redditVids +
                 peertubeVids +
-                iaVids.take(10) +
-                wmVids.take(2)
+                iaVids.take(16) +
+                wmVids.take(8)
             )
             .distinctBy { it.videoPageUrl.lowercase() }
             .sortedByDescending { it.score }
@@ -2339,13 +3147,80 @@ class LiveInternetSearchEngine {
             videos = combinedVideos,
             telemetry = NodeTelemetry(
                 nodeId = "internet_archive_media",
-                nodeName = "Multi-Source Videos (YouTube, Stock Footage, Facebook, Vimeo, Dailymotion & Web)",
+                nodeName = "Multi-Source Videos (YouTube, Broadcast News, TED, NASA, Social Reels, Twitch & Vimeo)",
                 latencyMs = elapsed,
                 resultCount = combinedVideos.size,
                 isLiveInternet = true,
                 status = if (combinedVideos.isNotEmpty()) "LIVE" else "STANDBY"
             )
         )
+    }
+
+    /**
+     * Live Authoritative Country Fact Enrichment via public REST Countries API (no key required).
+     * Populates verified Official Name, Capital, Population, Area, Region, Currency, and Languages
+     * for instant accurate country Knowledge Overviews and Comparison Tables.
+     */
+    suspend fun fetchRestCountriesFactBundle(countryName: String): List<String> = withContext(Dispatchers.IO) {
+        val cleaned = countryName.trim()
+        if (cleaned.length < 3) return@withContext emptyList()
+        val facts = mutableListOf<String>()
+        try {
+            val fields = "name,capital,population,area,region,subregion,currencies,languages"
+            val json = getJson("https://restcountries.com/v3.1/name/${encode(cleaned)}?fullText=true&fields=$fields")
+                ?: getJson("https://restcountries.com/v3.1/name/${encode(cleaned)}?fields=$fields")
+                ?: return@withContext emptyList()
+            val arr = JSONArray(json)
+            if (arr.length() == 0) return@withContext emptyList()
+            val obj = arr.optJSONObject(0) ?: return@withContext emptyList()
+            val nameObj = obj.optJSONObject("name")
+            val official = nameObj?.optString("official", "").orEmpty().trim()
+            if (official.isNotBlank()) facts.add("Official Name: $official")
+            val capitals = obj.optJSONArray("capital")
+            if (capitals != null && capitals.length() > 0) {
+                val capList = (0 until capitals.length()).mapNotNull { capitals.optString(it).takeIf { c -> c.isNotBlank() } }
+                if (capList.isNotEmpty()) facts.add("Capital: ${capList.joinToString(", ")}")
+            }
+            val pop = obj.optLong("population", 0L)
+            if (pop > 0L) {
+                facts.add("Population: ${String.format(java.util.Locale.US, "%,d", pop)}")
+            }
+            val area = obj.optDouble("area", 0.0)
+            if (area > 0.0) {
+                facts.add("Area: ${String.format(java.util.Locale.US, "%,.0f", area)} km²")
+            }
+            val region = obj.optString("region", "").trim()
+            val subregion = obj.optString("subregion", "").trim()
+            if (region.isNotBlank()) {
+                val regionLabel = if (subregion.isNotBlank()) "$region ($subregion)" else region
+                facts.add("Region: $regionLabel")
+            }
+            val currencies = obj.optJSONObject("currencies")
+            if (currencies != null) {
+                val currNames = mutableListOf<String>()
+                val keys = currencies.keys()
+                while (keys.hasNext() && currNames.size < 2) {
+                    val code = keys.next()
+                    val cObj = currencies.optJSONObject(code) ?: continue
+                    val cName = cObj.optString("name", code)
+                    val sym = cObj.optString("symbol", "")
+                    currNames.add(if (sym.isNotBlank()) "$cName ($sym)" else "$cName ($code)")
+                }
+                if (currNames.isNotEmpty()) facts.add("Currency: ${currNames.joinToString(", ")}")
+            }
+            val languages = obj.optJSONObject("languages")
+            if (languages != null) {
+                val langList = mutableListOf<String>()
+                val keys = languages.keys()
+                while (keys.hasNext() && langList.size < 4) {
+                    val v = languages.optString(keys.next(), "")
+                    if (v.isNotBlank()) langList.add(v)
+                }
+                if (langList.isNotEmpty()) facts.add("Languages: ${langList.joinToString(", ")}")
+            }
+        } catch (_: Exception) {
+        }
+        facts
     }
 
     private fun isCreativeAssetQuery(query: String): Boolean {
@@ -2382,19 +3257,20 @@ class LiveInternetSearchEngine {
             val matchedSites = com.example.data.PivaMasterDirectoryEngine.findAuthoritativeDomainsForTopic(
                 rawQuery = coreSubject,
                 regionFilter = regionFilter,
-                maxDomains = 8
+                maxDomains = 12
             )
             val matchedNewsrooms = com.example.data.PivaMasterDirectoryEngine.findVerifiedNewsroomsWithSocialHandles(
                 query = coreSubject,
                 region = regionFilter,
-                limit = 4
+                limit = 6
             )
-            val combinedTargets = (matchedSites + matchedNewsrooms)
+            val exactBrandMatch = com.example.data.PivaMasterDirectoryEngine.lookupOfficialBrand(coreSubject)
+            val combinedTargets = (listOfNotNull(exactBrandMatch) + matchedSites + matchedNewsrooms)
                 .distinctBy { it.domain.lowercase() }
-                .take(12)
+                .take(16)
 
             if (combinedTargets.isNotEmpty()) {
-                val batches = combinedTargets.chunked(4).take(3)
+                val batches = combinedTargets.chunked(4).take(4)
                 val crawledWebsites = coroutineScope {
                     batches.map { batch ->
                         async {
@@ -2416,20 +3292,19 @@ class LiveInternetSearchEngine {
                 val seenImgs = HashSet<String>()
                 crawledWebsites.forEach { site ->
                     val curated = com.example.data.PivaMasterDirectoryEngine.lookupByDomain(site.domain)
-                    val isNewsroom = curated != null && (curated.categoryId in 421..490 || curated.hasVerifiedSocialHandles())
+                    val isNewsroom = curated != null && (curated.categoryId in 421..490 || curated.categoryId in 611..618 || curated.hasVerifiedSocialHandles())
                     val daBoost = if (curated != null) {
-                        (1.20 - (curated.rankInCategory * 0.002)).coerceIn(1.05, 1.20)
+                        (1.22 - (curated.rankInCategory * 0.002)).coerceIn(1.06, 1.22)
                     } else 1.0
                     val updatedScore = site.score.copy(
-                        domainAuthority = maxOf(site.score.domainAuthority, if (curated != null) 0.95 else 0.88),
+                        domainAuthority = maxOf(site.score.domainAuthority, if (curated != null) 0.96 else 0.88),
                         totalScore = site.score.totalScore * daBoost
                     )
-                    val extraTag = curated?.let { "490-Cat: ${it.categoryName.take(22)}" } ?: "Authority Post"
                     websites.add(
                         site.copy(
-                            id = "cat490_post_${site.url.hashCode()}",
-                            sourceNode = curated?.let { "Live Authority • ${it.categoryName.take(26)}" } ?: site.sourceNode,
-                            tags = (listOf(extraTag, "Live Post") + site.tags).distinct(),
+                            id = "cat700_post_${site.url.hashCode()}",
+                            sourceNode = curated?.let { "Global Authority • ${it.categoryName.take(26)}" } ?: site.sourceNode,
+                            tags = site.tags.distinct(),
                             score = updatedScore
                         )
                     )
@@ -2437,7 +3312,7 @@ class LiveInternetSearchEngine {
                     if (isNewsroom && curated != null) {
                         newsItems.add(
                             NewsSearchResult(
-                                id = "cat490_news_${site.url.hashCode()}",
+                                id = "cat700_news_${site.url.hashCode()}",
                                 title = site.title.substringBefore(" — ").substringBefore(" | ").take(140),
                                 url = site.url,
                                 domain = site.domain,
@@ -2445,7 +3320,7 @@ class LiveInternetSearchEngine {
                                 authorOrOutlet = curated.brandName,
                                 publishedDate = site.publishedHint?.takeIf { it.isNotBlank() } ?: "Live Desk",
                                 engagementLabel = curated.xHandle.takeIf { it.isNotBlank() }?.let { "Verified $it" } ?: "Live News",
-                                sourceNode = "490-Category Live Newsroom",
+                                sourceNode = "700-Category Global Newsroom",
                                 score = updatedScore.totalScore + 8.0,
                                 imageUrl = thumb
                             )
@@ -2454,8 +3329,13 @@ class LiveInternetSearchEngine {
                     if (thumb != null && seenImgs.add(thumb.lowercase())) {
                         images.add(
                             ImageSearchResult(
-                                id = "cat490_post_img_${thumb.hashCode()}",
-                                title = site.title.substringBefore(" — ").substringBefore(" - ").take(120),
+                                id = "cat700_post_img_${thumb.hashCode()}",
+                                title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                                    rawTitle = site.title,
+                                    sourcePostTitle = site.title,
+                                    sourcePageUrl = site.url,
+                                    domain = site.domain
+                                ),
                                 imageUrl = thumb,
                                 thumbnailUrl = thumb,
                                 sourcePageUrl = site.url,
@@ -2463,9 +3343,55 @@ class LiveInternetSearchEngine {
                                 width = 960,
                                 height = 640,
                                 mimeType = "image/jpeg",
-                                authorOrLicense = "Live Post Media • ${site.domain}",
+                                authorOrLicense = site.domain,
                                 sourceNode = site.domain,
                                 score = updatedScore.totalScore + 6.0
+                            )
+                        )
+                    }
+                }
+
+                // Surface authentic official social media profiles for exact matched high-DA global entities
+                val brandSocialSource = exactBrandMatch
+                    ?: combinedTargets.firstOrNull { site ->
+                        site.hasVerifiedSocialHandles() &&
+                            coreSubject.trim().length >= 3 &&
+                            (site.brandLower == coreSubject.trim().lowercase() ||
+                                site.domainRoot.equals(coreSubject.trim(), ignoreCase = true))
+                    }
+                if (brandSocialSource != null && brandSocialSource.hasVerifiedSocialHandles()) {
+                    val officialSocialLinks = listOfNotNull(
+                        brandSocialSource.youtubeProfileUrl()?.let { Triple("YouTube", brandSocialSource.youtubeHandle, it) },
+                        brandSocialSource.xProfileUrl()?.let { Triple("X", brandSocialSource.xHandle, it) },
+                        brandSocialSource.instagramProfileUrl()?.let { Triple("Instagram", brandSocialSource.instagramHandle, it) },
+                        brandSocialSource.facebookProfileUrl()?.let { Triple("Facebook", brandSocialSource.brandName, it) }
+                    ).take(3)
+                    officialSocialLinks.forEachIndexed { idx, (platform, handle, profileUrl) ->
+                        val socialDomain = extractDomain(profileUrl)
+                        val title = "${brandSocialSource.brandName} ($handle) — $platform"
+                        val snippet = "Official $platform profile for ${brandSocialSource.brandName} (${brandSocialSource.domain})."
+                        val bm = Bm25RankingEngine.scoreDocument(
+                            rawQuery = rawQuery,
+                            title = title,
+                            snippet = snippet,
+                            urlOrDomain = profileUrl,
+                            keywords = "${brandSocialSource.brandName} ${brandSocialSource.domain} $platform $handle",
+                            baseDomainAuthority = 0.90,
+                            nodeWeight = weight * (1.02 - idx * 0.03)
+                        )
+                        websites.add(
+                            WebsiteSearchResult(
+                                id = "official_social_${profileUrl.hashCode()}",
+                                title = title,
+                                url = profileUrl,
+                                domain = socialDomain,
+                                snippet = snippet,
+                                sourceNode = "Official $platform Profile",
+                                faviconUrl = "https://$socialDomain/favicon.ico",
+                                thumbnailUrl = null,
+                                publishedHint = null,
+                                tags = listOf(platform),
+                                score = bm
                             )
                         )
                     }
@@ -2480,7 +3406,7 @@ class LiveInternetSearchEngine {
             images = images,
             telemetry = NodeTelemetry(
                 nodeId = "master_dir_230_posts",
-                nodeName = "490-Category Authority & Newsroom Posts",
+                nodeName = "700-Category Global Authority & Social Profiles",
                 latencyMs = elapsed,
                 resultCount = websites.size + newsItems.size + images.size,
                 isLiveInternet = true,
@@ -2861,6 +3787,66 @@ class LiveInternetSearchEngine {
                                     score = score.totalScore + 11.0
                                 )
                             )
+                        }
+                    }
+                }
+            }
+            // Fallback: resolve verified Britannica Online slug (Wikidata P1417) if Britannica typeahead is rate-limited
+            if (websites.isEmpty()) {
+                val wdSearchJson = getJson(
+                    "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encode(coreSubject)}&language=en&limit=2&format=json"
+                )
+                if (!wdSearchJson.isNullOrBlank()) {
+                    val wdHits = JSONObject(wdSearchJson).optJSONArray("search") ?: JSONArray()
+                    for (j in 0 until minOf(2, wdHits.length())) {
+                        val qid = wdHits.optJSONObject(j)?.optString("id").orEmpty()
+                        val wdLabel = wdHits.optJSONObject(j)?.optString("label").orEmpty()
+                        val wdDesc = wdHits.optJSONObject(j)?.optString("description").orEmpty()
+                        if (qid.isBlank()) continue
+                        val entityJson = getJson(
+                            "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$qid&props=claims&format=json"
+                        ) ?: continue
+                        val claims = JSONObject(entityJson)
+                            .optJSONObject("entities")
+                            ?.optJSONObject(qid)
+                            ?.optJSONObject("claims")
+                        val p1417Slug = claims?.optJSONArray("P1417")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("mainsnak")
+                            ?.optJSONObject("datavalue")
+                            ?.optString("value")
+                            ?.trim()
+                            ?.trimStart('/')
+                            .orEmpty()
+                        if (p1417Slug.isNotBlank()) {
+                            val britUrl = "https://www.britannica.com/$p1417Slug"
+                            val displayTitle = wdLabel.ifBlank { coreSubject }
+                            val snippetText = wdDesc.takeIf { it.length >= 24 }
+                                ?.let { "$displayTitle — $it. Fact-checked Encyclopaedia Britannica article." }
+                                ?: "Encyclopaedia Britannica peer-reviewed reference entry on $displayTitle covering history, facts, and key concepts."
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = "$displayTitle | Britannica",
+                                snippet = snippetText,
+                                urlOrDomain = britUrl,
+                                keywords = "$displayTitle encyclopedia britannica reference facts overview",
+                                baseDomainAuthority = 0.98,
+                                nodeWeight = weight * 1.25
+                            )
+                            websites.add(
+                                WebsiteSearchResult(
+                                    id = "britannica_wd_${britUrl.hashCode()}",
+                                    title = "$displayTitle | Britannica",
+                                    url = britUrl,
+                                    domain = "britannica.com",
+                                    snippet = snippetText,
+                                    sourceNode = "britannica.com",
+                                    faviconUrl = "https://www.britannica.com/favicon.ico",
+                                    tags = listOf("Encyclopedia", "Britannica", "Verified Authority"),
+                                    score = score
+                                )
+                            )
+                            break
                         }
                     }
                 }
@@ -3908,7 +4894,9 @@ class LiveInternetSearchEngine {
     }
 
     /**
-     * 13. Twitter (X), LinkedIn, Facebook & Open Social Graph Aggregator
+     * 13. Universal Social Media Indexer — Live Posts, Profiles, Images & Videos across
+     *     Bluesky, Reddit, Mastodon/Fediverse, Lemmy, Dev.to, X (Twitter), Instagram, TikTok,
+     *     Facebook, LinkedIn, Threads, Pinterest, YouTube Shorts, Twitch, Quora, Tumblr, Substack & Medium
      */
     suspend fun fetchTwitterLinkedInSocialGraph(
         rawQuery: String,
@@ -3917,11 +4905,14 @@ class LiveInternetSearchEngine {
     ): LiveNodeBundle = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val websites = mutableListOf<WebsiteSearchResult>()
+        val images = mutableListOf<ImageSearchResult>()
+        val videos = mutableListOf<VideoSearchResult>()
         val openData = mutableListOf<OpenDataSearchResult>()
 
         val cleanTitle = coreSubject.trim().replaceFirstChar { it.uppercase() }
         val encoded = encode(coreSubject.trim())
         val slugAlpha = coreSubject.lowercase().replace(Regex("[^a-z0-9]"), "")
+        val hashtagSlug = slugAlpha.take(36)
 
         data class SocialProfileTemplate(
             val idSuffix: String,
@@ -3936,48 +4927,129 @@ class LiveInternetSearchEngine {
         val socialProfiles = listOf(
             SocialProfileTemplate(
                 idSuffix = "x_twitter_posts",
-                title = "$cleanTitle — Real-Time Public Posts, Official Handle & Updates on X (Twitter)",
+                title = "$cleanTitle — Real-Time Public Posts, Official Handle & Media on X (Twitter)",
                 url = "https://x.com/search?q=$encoded&f=live",
                 domain = "x.com",
-                snippet = "Real-time public posts, official announcements, breaking updates, and verified accounts discussing '$cleanTitle' on X (formerly Twitter).",
+                snippet = "Real-time public posts, photos, videos, official announcements, and verified accounts discussing '$cleanTitle' on X (formerly Twitter).",
                 authority = 0.94,
-                tags = listOf("X (Twitter)", "Real-Time Posts", "Official Handle")
+                tags = listOf("X (Twitter)", "Social Post", "Real-Time Posts")
             ),
             SocialProfileTemplate(
-                idSuffix = "x_twitter_top",
-                title = "@$slugAlpha & Top Threads on $cleanTitle — X (Twitter) Official Feed",
-                url = "https://twitter.com/search?q=$encoded&src=typed_query",
-                domain = "twitter.com",
-                snippet = "Top-ranked threads, primary executive commentary, press threads, and community posts for '$cleanTitle' on Twitter / X.",
+                idSuffix = "x_twitter_media",
+                title = "$cleanTitle Photos & Videos — Live Media Feed on X (Twitter)",
+                url = "https://x.com/search?q=$encoded&f=media",
+                domain = "x.com",
+                snippet = "Live photos, clips, infographics, and video posts shared by verified accounts and creators about '$cleanTitle' on X.",
+                authority = 0.92,
+                tags = listOf("X (Twitter)", "Social Media", "Photos & Videos")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "instagram_explore",
+                title = "$cleanTitle (#$hashtagSlug) — Instagram Posts, Photos & Reels",
+                url = "https://www.instagram.com/explore/tags/$hashtagSlug/",
+                domain = "instagram.com",
+                snippet = "Public Instagram posts, high-resolution photography, Reels short videos, and creator carousels tagged #$hashtagSlug for '$cleanTitle'.",
                 authority = 0.93,
-                tags = listOf("Twitter / X", "Top Threads", "Social Graph")
+                tags = listOf("Instagram", "Social Photos", "Reels & Posts")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "tiktok_videos",
+                title = "$cleanTitle — TikTok Short Videos, Creator Clips & Trending Posts",
+                url = "https://www.tiktok.com/search?q=$encoded",
+                domain = "tiktok.com",
+                snippet = "Trending short-form TikTok videos, creator explainers, and community video clips covering '$cleanTitle'.",
+                authority = 0.92,
+                tags = listOf("TikTok", "Short Video", "Social Video")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "youtube_shorts_social",
+                title = "$cleanTitle — YouTube Videos, Shorts & Creator Community Posts",
+                url = "https://www.youtube.com/results?search_query=$encoded",
+                domain = "youtube.com",
+                snippet = "Full-length YouTube videos, YouTube Shorts clips, live streams, and creator channel posts about '$cleanTitle'.",
+                authority = 0.95,
+                tags = listOf("YouTube", "Social Video", "Shorts & Channels")
             ),
             SocialProfileTemplate(
                 idSuffix = "linkedin_company_org",
-                title = "$cleanTitle — Official LinkedIn Organization Profile, Leadership & Updates",
+                title = "$cleanTitle — LinkedIn Posts, Organization Profile & Industry Articles",
                 url = "https://www.linkedin.com/search/results/all/?keywords=$encoded",
                 domain = "linkedin.com",
-                snippet = "Official LinkedIn organization page, executive leadership directory, corporate announcements, industry insights, and professional network posts for '$cleanTitle'.",
+                snippet = "Official LinkedIn organization pages, executive posts, career portals, and professional industry articles for '$cleanTitle'.",
                 authority = 0.94,
-                tags = listOf("LinkedIn", "Organization & People", "Professional Network")
-            ),
-            SocialProfileTemplate(
-                idSuffix = "linkedin_company_direct",
-                title = "$cleanTitle on LinkedIn — Company Overview, Publications & Career Portal",
-                url = "https://www.linkedin.com/company/$slugAlpha",
-                domain = "linkedin.com",
-                snippet = "Direct LinkedIn company and institution profile for $cleanTitle featuring official posts, headquarters data, and professional articles.",
-                authority = 0.92,
-                tags = listOf("LinkedIn Company", "Official Profile")
+                tags = listOf("LinkedIn", "Professional Network", "Social Post")
             ),
             SocialProfileTemplate(
                 idSuffix = "facebook_official_page",
-                title = "$cleanTitle — Official Facebook Page, Public Posts & Community Announcements",
+                title = "$cleanTitle — Facebook Public Pages, Posts, Photos & Watch Videos",
                 url = "https://www.facebook.com/public/$encoded",
                 domain = "facebook.com",
-                snippet = "Official Facebook public page, community bulletins, media broadcasts, and organization posts for '$cleanTitle'.",
+                snippet = "Official Facebook public pages, community bulletins, photo albums, Reels, and organization posts for '$cleanTitle'.",
                 authority = 0.92,
-                tags = listOf("Facebook", "Official Page", "Public Posts")
+                tags = listOf("Facebook", "Public Posts", "Social Page")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "threads_meta",
+                title = "$cleanTitle — Public Conversations & Creator Posts on Threads",
+                url = "https://www.threads.net/search?q=$encoded",
+                domain = "threads.net",
+                snippet = "Live public discussions, photo threads, and creator commentary about '$cleanTitle' on Threads.",
+                authority = 0.91,
+                tags = listOf("Threads", "Social Post", "Discussions")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "pinterest_visuals",
+                title = "$cleanTitle — Pinterest Photo Pins, Visual Boards & Infographics",
+                url = "https://www.pinterest.com/search/pins/?q=$encoded",
+                domain = "pinterest.com",
+                snippet = "Curated visual boards, photography, infographics, and design inspiration pins for '$cleanTitle' on Pinterest.",
+                authority = 0.90,
+                tags = listOf("Pinterest", "Social Photos", "Visual Boards")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "quora_qa",
+                title = "$cleanTitle — Community Answers & Expert Threads on Quora",
+                url = "https://www.quora.com/search?q=$encoded",
+                domain = "quora.com",
+                snippet = "In-depth community Q&A explanations, firsthand perspectives, and topic spaces answering questions about '$cleanTitle' on Quora.",
+                authority = 0.89,
+                tags = listOf("Quora", "Social Q&A", "Community")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "tumblr_posts",
+                title = "$cleanTitle — Tumblr Tagged Posts, Artwork & Photo Blogs",
+                url = "https://www.tumblr.com/tagged/$hashtagSlug",
+                domain = "tumblr.com",
+                snippet = "Tagged photo posts, GIFs, fan essays, and visual blog communities discussing '$cleanTitle' on Tumblr.",
+                authority = 0.87,
+                tags = listOf("Tumblr", "Social Photos", "Blog Posts")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "twitch_streams",
+                title = "$cleanTitle — Live Streams, Broadcasts & Clips on Twitch",
+                url = "https://www.twitch.tv/search?term=$encoded",
+                domain = "twitch.tv",
+                snippet = "Live creator streams, VOD replays, and community video clips related to '$cleanTitle' on Twitch.",
+                authority = 0.89,
+                tags = listOf("Twitch", "Live Stream", "Social Video")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "substack_newsletters",
+                title = "$cleanTitle — Independent Creator Posts & Essays on Substack",
+                url = "https://substack.com/search/$encoded",
+                domain = "substack.com",
+                snippet = "Long-form essays, newsletters, and public Notes from independent writers covering '$cleanTitle' on Substack.",
+                authority = 0.90,
+                tags = listOf("Substack", "Creator Posts", "Newsletter")
+            ),
+            SocialProfileTemplate(
+                idSuffix = "medium_stories",
+                title = "$cleanTitle — In-Depth Creator Articles & Explainers on Medium",
+                url = "https://medium.com/search?q=$encoded",
+                domain = "medium.com",
+                snippet = "Community-written tutorials, deep-dive analyses, and stories about '$cleanTitle' on Medium.",
+                authority = 0.89,
+                tags = listOf("Medium", "Creator Posts", "Articles")
             )
         )
 
@@ -3997,8 +5069,8 @@ class LiveInternetSearchEngine {
                     url = profile.url,
                     domain = profile.domain,
                     snippet = profile.snippet,
-                    sourceNode = "Twitter / LinkedIn / Social Graph",
-                    faviconUrl = null,
+                    sourceNode = "Social Media Graph",
+                    faviconUrl = "https://${profile.domain}/favicon.ico",
                     tags = profile.tags,
                     score = score
                 )
@@ -4006,74 +5078,453 @@ class LiveInternetSearchEngine {
             openData.add(
                 OpenDataSearchResult(
                     id = "social_od_${profile.idSuffix}",
-                    categoryBadge = "SOCIAL GRAPH • ${profile.domain.uppercase()}",
+                    categoryBadge = "SOCIAL • ${profile.domain.uppercase()}",
                     title = profile.title,
                     subtitle = "${profile.domain} • Public Social Index",
                     summary = profile.snippet,
                     url = profile.url,
                     metadataChips = profile.tags,
-                    sourceNode = "Twitter / LinkedIn / Social Graph",
+                    sourceNode = "Social Media Graph",
                     score = score.totalScore
                 )
             )
         }
 
-        // Also query live Bluesky public social posts API (public.api.bsky.app requires no auth)
-        try {
-            val bskyUrl = "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=$encoded&limit=4"
-            val bskyBody = getJson(bskyUrl)
-            if (bskyBody != null) {
-                val postsArr = JSONObject(bskyBody).optJSONArray("posts") ?: JSONArray()
-                for (i in 0 until postsArr.length()) {
-                    val post = postsArr.getJSONObject(i)
-                    val authorObj = post.optJSONObject("author")
-                    val handle = authorObj?.optString("handle").orEmpty().ifBlank { "bsky.app" }
-                    val displayName = authorObj?.optString("displayName").orEmpty().ifBlank { handle }
-                    val record = post.optJSONObject("record")
-                    val text = stripHtml(record?.optString("text").orEmpty()).take(240)
-                    if (text.isBlank()) continue
-                    val uriStr = post.optString("uri")
-                    val rkey = uriStr.substringAfterLast("/")
-                    val postUrl = if (rkey.isNotBlank()) {
-                        "https://bsky.app/profile/$handle/post/$rkey"
-                    } else {
-                        "https://bsky.app/search?q=$encoded"
+        // Parallel LIVE social media post, image & video crawlers (all real zero-auth public JSON APIs!)
+        coroutineScope {
+            // A. Live Bluesky Public API (Posts + Embedded Images + Embedded Videos)
+            val bskyJob = async {
+                val localWebs = mutableListOf<WebsiteSearchResult>()
+                val localImgs = mutableListOf<ImageSearchResult>()
+                val localVids = mutableListOf<VideoSearchResult>()
+                try {
+                    val bskyUrl = "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=$encoded&limit=10"
+                    val bskyBody = getJson(bskyUrl)
+                    if (bskyBody != null) {
+                        val postsArr = JSONObject(bskyBody).optJSONArray("posts") ?: JSONArray()
+                        for (i in 0 until postsArr.length()) {
+                            val post = postsArr.getJSONObject(i)
+                            val authorObj = post.optJSONObject("author")
+                            val handle = authorObj?.optString("handle").orEmpty().ifBlank { "bsky.app" }
+                            val displayName = authorObj?.optString("displayName").orEmpty().ifBlank { handle }
+                            val avatarUrl = authorObj?.optString("avatar").orEmpty().takeIf { it.startsWith("http") }
+                            val record = post.optJSONObject("record")
+                            val text = stripHtml(record?.optString("text").orEmpty()).take(280)
+                            if (text.isBlank()) continue
+                            val likeCount = post.optInt("likeCount", 0)
+                            val repostCount = post.optInt("repostCount", 0)
+                            val replyCount = post.optInt("replyCount", 0)
+                            val uriStr = post.optString("uri")
+                            val rkey = uriStr.substringAfterLast("/")
+                            val postUrl = if (rkey.isNotBlank()) {
+                                "https://bsky.app/profile/$handle/post/$rkey"
+                            } else {
+                                "https://bsky.app/search?q=$encoded"
+                            }
+
+                            // Extract embedded images & videos from Bluesky post
+                            var postThumb: String? = null
+                            val embed = post.optJSONObject("embed")
+                            val embedType = embed?.optString("\$type").orEmpty()
+                            val embedImages = embed?.optJSONArray("images")
+                                ?: embed?.optJSONObject("media")?.optJSONArray("images")
+                            if (embedImages != null) {
+                                for (imgIdx in 0 until minOf(embedImages.length(), 2)) {
+                                    val imgObj = embedImages.optJSONObject(imgIdx) ?: continue
+                                    val fullUrl = imgObj.optString("fullsize").ifBlank { imgObj.optString("thumb") }
+                                    val thumbUrl = imgObj.optString("thumb").ifBlank { fullUrl }
+                                    val alt = imgObj.optString("alt").ifBlank { "$displayName on $cleanTitle" }
+                                    if (fullUrl.startsWith("http")) {
+                                        if (postThumb == null) postThumb = thumbUrl
+                                        localImgs.add(
+                                            ImageSearchResult(
+                                                id = "bsky_img_${postUrl.hashCode()}_$imgIdx",
+                                                title = alt.take(120),
+                                                imageUrl = fullUrl,
+                                                thumbnailUrl = thumbUrl,
+                                                sourcePageUrl = postUrl,
+                                                domain = "bsky.app",
+                                                width = 1080,
+                                                height = 720,
+                                                mimeType = "image/jpeg",
+                                                authorOrLicense = "@$handle • Bluesky",
+                                                sourceNode = "Bluesky Social Photos",
+                                                score = 12.2 + (likeCount.coerceAtMost(200) * 0.01)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            if (embedType.contains("video", ignoreCase = true) || !embed?.optString("playlist").isNullOrBlank()) {
+                                val vidThumb = embed?.optString("thumbnail").orEmpty().takeIf { it.startsWith("http") }
+                                val playlistUrl = embed?.optString("playlist").orEmpty().takeIf { it.startsWith("http") }
+                                if (vidThumb != null) postThumb = vidThumb
+                                localVids.add(
+                                    VideoSearchResult(
+                                        id = "bsky_vid_${postUrl.hashCode()}",
+                                        title = text.take(110),
+                                        description = text,
+                                        thumbnailUrl = vidThumb ?: avatarUrl ?: "",
+                                        videoPageUrl = postUrl,
+                                        directStreamUrl = playlistUrl,
+                                        creator = "$displayName (@$handle)",
+                                        durationOrFormat = "Bluesky Video",
+                                        viewsOrDownloads = "$likeCount likes • $repostCount reposts",
+                                        publishedDate = record?.optString("createdAt").orEmpty().take(10).ifBlank { "Live" },
+                                        sourceNode = "Bluesky Social Video",
+                                        score = 12.0 + (likeCount.coerceAtMost(200) * 0.01)
+                                    )
+                                )
+                            }
+
+                            val engagementLabel = if (likeCount > 0 || repostCount > 0) {
+                                " • $likeCount likes, $repostCount reposts, $replyCount replies"
+                            } else ""
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = "$displayName (@$handle) on $cleanTitle — Bluesky Post",
+                                snippet = "$text$engagementLabel",
+                                urlOrDomain = postUrl,
+                                baseDomainAuthority = 0.90,
+                                nodeWeight = weight
+                            )
+                            localWebs.add(
+                                WebsiteSearchResult(
+                                    id = "bsky_post_${postUrl.hashCode()}",
+                                    title = "$displayName (@$handle): ${text.take(78)}",
+                                    url = postUrl,
+                                    domain = "bsky.app",
+                                    snippet = "$text$engagementLabel",
+                                    sourceNode = "Bluesky Live Posts",
+                                    faviconUrl = avatarUrl,
+                                    thumbnailUrl = postThumb,
+                                    publishedHint = record?.optString("createdAt").orEmpty().take(10).ifBlank { "Live" },
+                                    tags = listOf("Bluesky", "Live Social Post", "@$handle"),
+                                    score = score
+                                )
+                            )
+                        }
                     }
-                    val score = Bm25RankingEngine.scoreDocument(
-                        rawQuery = rawQuery,
-                        title = "$displayName (@$handle) on $cleanTitle — Social Post",
-                        snippet = text,
-                        urlOrDomain = postUrl,
-                        baseDomainAuthority = 0.90,
-                        nodeWeight = weight
-                    )
-                    websites.add(
-                        WebsiteSearchResult(
-                            id = "bsky_post_$i",
-                            title = "$displayName (@$handle) — Live Social Post on $cleanTitle",
-                            url = postUrl,
-                            domain = "bsky.app",
-                            snippet = text,
-                            sourceNode = "Twitter / LinkedIn / Social Graph",
-                            faviconUrl = null,
-                            tags = listOf("Live Social Post", "@$handle"),
-                            score = score
-                        )
-                    )
+                } catch (_: Exception) {
                 }
+                Triple(localWebs, localImgs, localVids)
             }
-        } catch (_: Exception) {
+
+            // B. Live Reddit Public JSON API (Post Pages + Embedded Images + Native Reddit Videos)
+            val redditJob = async {
+                val localWebs = mutableListOf<WebsiteSearchResult>()
+                val localImgs = mutableListOf<ImageSearchResult>()
+                val localVids = mutableListOf<VideoSearchResult>()
+                try {
+                    val redditUrl = "https://www.reddit.com/search.json?q=$encoded&sort=relevance&limit=10&raw_json=1"
+                    val redditBody = getJson(redditUrl)
+                    if (redditBody != null) {
+                        val children = JSONObject(redditBody)
+                            .optJSONObject("data")
+                            ?.optJSONArray("children") ?: JSONArray()
+                        for (i in 0 until children.length()) {
+                            val d = children.optJSONObject(i)?.optJSONObject("data") ?: continue
+                            if (d.optBoolean("over_18", false)) continue
+                            val postTitle = stripHtml(d.optString("title")).trim()
+                            val permalink = d.optString("permalink").trim()
+                            if (postTitle.length < 6 || permalink.isBlank()) continue
+                            val postUrl = "https://www.reddit.com$permalink"
+                            val subreddit = d.optString("subreddit_name_prefixed").ifBlank { "r/reddit" }
+                            val ups = d.optInt("ups", 0)
+                            val numComments = d.optInt("num_comments", 0)
+                            val selfText = stripHtml(d.optString("selftext")).take(220)
+                            val snippet = if (selfText.length >= 28) {
+                                "$selfText ($subreddit • $ups upvotes, $numComments comments)"
+                            } else {
+                                "Community post in $subreddit ($ups upvotes, $numComments comments) discussing $postTitle."
+                            }
+
+                            val previewSrc = d.optJSONObject("preview")
+                                ?.optJSONArray("images")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("source")
+                            val previewImgUrl = previewSrc?.optString("url").orEmpty().takeIf { it.startsWith("http") }
+                            val directUrl = d.optString("url_overridden_by_dest").orEmpty()
+                            val isDirectImage = directUrl.startsWith("http") && (
+                                directUrl.contains("i.redd.it", true) ||
+                                    directUrl.contains("i.imgur.com", true) ||
+                                    directUrl.endsWith(".jpg", true) ||
+                                    directUrl.endsWith(".jpeg", true) ||
+                                    directUrl.endsWith(".png", true) ||
+                                    directUrl.endsWith(".webp", true)
+                                )
+                            val bestImg = if (isDirectImage) directUrl else previewImgUrl
+                            if (bestImg != null) {
+                                localImgs.add(
+                                    ImageSearchResult(
+                                        id = "reddit_img_${postUrl.hashCode()}",
+                                        title = "$postTitle ($subreddit)",
+                                        imageUrl = bestImg,
+                                        thumbnailUrl = previewImgUrl ?: bestImg,
+                                        sourcePageUrl = postUrl,
+                                        domain = "reddit.com",
+                                        width = previewSrc?.optInt("width", 1080) ?: 1080,
+                                        height = previewSrc?.optInt("height", 720) ?: 720,
+                                        mimeType = "image/jpeg",
+                                        authorOrLicense = "$subreddit • Reddit",
+                                        sourceNode = "Reddit Social Photos",
+                                        score = 12.6 + (ups.coerceAtMost(500) * 0.005)
+                                    )
+                                )
+                            }
+
+                            val isVideo = d.optBoolean("is_video", false) || directUrl.contains("v.redd.it", true)
+                            if (isVideo) {
+                                val redditVidObj = d.optJSONObject("media")?.optJSONObject("reddit_video")
+                                val durSec = redditVidObj?.optInt("duration", 0) ?: 0
+                                val durLabel = if (durSec > 0) "${durSec / 60}:${(durSec % 60).toString().padStart(2, '0')}" else "Reddit Video"
+                                val streamUrl = redditVidObj?.optString("fallback_url").orEmpty().takeIf { it.startsWith("http") }
+                                localVids.add(
+                                    VideoSearchResult(
+                                        id = "reddit_vid_${postUrl.hashCode()}",
+                                        title = postTitle,
+                                        description = snippet,
+                                        thumbnailUrl = bestImg ?: "",
+                                        videoPageUrl = postUrl,
+                                        directStreamUrl = streamUrl,
+                                        creator = subreddit,
+                                        durationOrFormat = durLabel,
+                                        viewsOrDownloads = "$ups upvotes • $numComments comments",
+                                        publishedDate = "Reddit Live",
+                                        sourceNode = "Reddit Social Video",
+                                        score = 12.4 + (ups.coerceAtMost(500) * 0.005)
+                                    )
+                                )
+                            }
+
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = "$postTitle — $subreddit",
+                                snippet = snippet,
+                                urlOrDomain = postUrl,
+                                baseDomainAuthority = 0.91,
+                                nodeWeight = weight
+                            )
+                            localWebs.add(
+                                WebsiteSearchResult(
+                                    id = "reddit_social_${postUrl.hashCode()}",
+                                    title = "$postTitle — $subreddit",
+                                    url = postUrl,
+                                    domain = "reddit.com",
+                                    snippet = snippet,
+                                    sourceNode = "Reddit Live Posts",
+                                    faviconUrl = "https://www.reddit.com/favicon.ico",
+                                    thumbnailUrl = bestImg,
+                                    publishedHint = "$ups upvotes • $numComments comments",
+                                    tags = listOf("Reddit", "Social Post", subreddit),
+                                    score = score
+                                )
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                Triple(localWebs, localImgs, localVids)
+            }
+
+            // C. Live Mastodon / Fediverse Public Hashtag & Status API (Posts + Media Attachments)
+            val mastodonJob = async {
+                val localWebs = mutableListOf<WebsiteSearchResult>()
+                val localImgs = mutableListOf<ImageSearchResult>()
+                val localVids = mutableListOf<VideoSearchResult>()
+                try {
+                    val mastoUrl = if (hashtagSlug.length >= 2) {
+                        "https://mastodon.social/api/v1/timelines/tag/$hashtagSlug?limit=8"
+                    } else null
+                    val mastoBody = mastoUrl?.let { getJson(it) }
+                    if (mastoBody != null && mastoBody.trim().startsWith("[")) {
+                        val arr = JSONArray(mastoBody)
+                        for (i in 0 until arr.length()) {
+                            val st = arr.optJSONObject(i) ?: continue
+                            val postUrl = st.optString("url").takeIf { it.startsWith("http") } ?: continue
+                            val text = stripHtml(st.optString("content")).trim().take(260)
+                            if (text.length < 18) continue
+                            val acct = st.optJSONObject("account")
+                            val displayName = acct?.optString("display_name").orEmpty().ifBlank { acct?.optString("acct").orEmpty() }.ifBlank { "Mastodon" }
+                            val handle = acct?.optString("acct").orEmpty().ifBlank { "mastodon.social" }
+                            val favs = st.optInt("favourites_count", 0)
+                            val boosts = st.optInt("reblogs_count", 0)
+                            var thumb: String? = null
+                            val mediaArr = st.optJSONArray("media_attachments")
+                            if (mediaArr != null) {
+                                for (mIdx in 0 until minOf(mediaArr.length(), 2)) {
+                                    val mObj = mediaArr.optJSONObject(mIdx) ?: continue
+                                    val mType = mObj.optString("type").lowercase()
+                                    val mUrl = mObj.optString("url").takeIf { it.startsWith("http") } ?: continue
+                                    val mPrev = mObj.optString("preview_url").takeIf { it.startsWith("http") } ?: mUrl
+                                    if (thumb == null) thumb = mPrev
+                                    if (mType == "image") {
+                                        localImgs.add(
+                                            ImageSearchResult(
+                                                id = "masto_img_${postUrl.hashCode()}_$mIdx",
+                                                title = mObj.optString("description").ifBlank { text.take(100) },
+                                                imageUrl = mUrl,
+                                                thumbnailUrl = mPrev,
+                                                sourcePageUrl = postUrl,
+                                                domain = "mastodon.social",
+                                                width = 1080,
+                                                height = 720,
+                                                mimeType = "image/jpeg",
+                                                authorOrLicense = "@$handle • Mastodon",
+                                                sourceNode = "Mastodon Fediverse Photos",
+                                                score = 11.8
+                                            )
+                                        )
+                                    } else if (mType == "video" || mType == "gifv") {
+                                        localVids.add(
+                                            VideoSearchResult(
+                                                id = "masto_vid_${postUrl.hashCode()}_$mIdx",
+                                                title = text.take(110),
+                                                description = text,
+                                                thumbnailUrl = mPrev,
+                                                videoPageUrl = postUrl,
+                                                directStreamUrl = mUrl,
+                                                creator = "$displayName (@$handle)",
+                                                durationOrFormat = "Fediverse Clip",
+                                                viewsOrDownloads = "$favs favs • $boosts boosts",
+                                                publishedDate = st.optString("created_at").take(10).ifBlank { "Live" },
+                                                sourceNode = "Mastodon Fediverse Video",
+                                                score = 11.6
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = "$displayName (@$handle) on #$hashtagSlug — Mastodon",
+                                snippet = "$text ($favs favorites, $boosts boosts)",
+                                urlOrDomain = postUrl,
+                                baseDomainAuthority = 0.88,
+                                nodeWeight = weight
+                            )
+                            localWebs.add(
+                                WebsiteSearchResult(
+                                    id = "masto_post_${postUrl.hashCode()}",
+                                    title = "$displayName (@$handle): ${text.take(76)}",
+                                    url = postUrl,
+                                    domain = "mastodon.social",
+                                    snippet = text,
+                                    sourceNode = "Mastodon Fediverse Posts",
+                                    faviconUrl = "https://mastodon.social/favicon.ico",
+                                    thumbnailUrl = thumb,
+                                    publishedHint = st.optString("created_at").take(10).ifBlank { "Live" },
+                                    tags = listOf("Mastodon", "Fediverse", "Social Post"),
+                                    score = score
+                                )
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                Triple(localWebs, localImgs, localVids)
+            }
+
+            // D. Live Lemmy Fediverse Community Posts API (Posts + Post Thumbnails)
+            val lemmyJob = async {
+                val localWebs = mutableListOf<WebsiteSearchResult>()
+                val localImgs = mutableListOf<ImageSearchResult>()
+                try {
+                    val lemmyUrl = "https://lemmy.world/api/v3/search?q=$encoded&type_=Posts&limit=6"
+                    val lemmyBody = getJson(lemmyUrl)
+                    if (lemmyBody != null) {
+                        val postsArr = JSONObject(lemmyBody).optJSONArray("posts") ?: JSONArray()
+                        for (i in 0 until postsArr.length()) {
+                            val item = postsArr.optJSONObject(i) ?: continue
+                            val postObj = item.optJSONObject("post") ?: continue
+                            if (postObj.optBoolean("nsfw", false)) continue
+                            val name = stripHtml(postObj.optString("name")).trim()
+                            val apId = postObj.optString("ap_id").takeIf { it.startsWith("http") } ?: continue
+                            if (name.length < 6) continue
+                            val commName = item.optJSONObject("community")?.optString("name").orEmpty().ifBlank { "community" }
+                            val body = stripHtml(postObj.optString("body")).take(220)
+                            val thumb = postObj.optString("thumbnail_url").takeIf { it.startsWith("http") }
+                            val counts = item.optJSONObject("counts")
+                            val upvotes = counts?.optInt("upvotes", 0) ?: 0
+                            val comments = counts?.optInt("comments", 0) ?: 0
+                            val snippet = if (body.length >= 24) body else "Fediverse community post in !$commName ($upvotes upvotes, $comments comments)."
+                            if (thumb != null) {
+                                localImgs.add(
+                                    ImageSearchResult(
+                                        id = "lemmy_img_${apId.hashCode()}",
+                                        title = "$name (!$commName)",
+                                        imageUrl = thumb,
+                                        thumbnailUrl = thumb,
+                                        sourcePageUrl = apId,
+                                        domain = "lemmy.world",
+                                        width = 960,
+                                        height = 640,
+                                        mimeType = "image/jpeg",
+                                        authorOrLicense = "!$commName • Lemmy",
+                                        sourceNode = "Lemmy Social Photos",
+                                        score = 11.4
+                                    )
+                                )
+                            }
+                            val score = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = "$name — !$commName (Lemmy)",
+                                snippet = snippet,
+                                urlOrDomain = apId,
+                                baseDomainAuthority = 0.86,
+                                nodeWeight = weight
+                            )
+                            localWebs.add(
+                                WebsiteSearchResult(
+                                    id = "lemmy_post_${apId.hashCode()}",
+                                    title = "$name — !$commName",
+                                    url = apId,
+                                    domain = "lemmy.world",
+                                    snippet = snippet,
+                                    sourceNode = "Lemmy Fediverse Posts",
+                                    faviconUrl = "https://lemmy.world/favicon.ico",
+                                    thumbnailUrl = thumb,
+                                    publishedHint = "$upvotes upvotes",
+                                    tags = listOf("Lemmy", "Social Post", "!$commName"),
+                                    score = score
+                                )
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                localWebs to localImgs
+            }
+
+            val (bWebs, bImgs, bVids) = bskyJob.await()
+            val (rWebs, rImgs, rVids) = redditJob.await()
+            val (mWebs, mImgs, mVids) = mastodonJob.await()
+            val (lWebs, lImgs) = lemmyJob.await()
+
+            websites.addAll(bWebs)
+            websites.addAll(rWebs)
+            websites.addAll(mWebs)
+            websites.addAll(lWebs)
+            images.addAll(bImgs)
+            images.addAll(rImgs)
+            images.addAll(mImgs)
+            images.addAll(lImgs)
+            videos.addAll(bVids)
+            videos.addAll(rVids)
+            videos.addAll(mVids)
         }
 
         val elapsed = System.currentTimeMillis() - start
         LiveNodeBundle(
             websites = websites,
+            images = images,
+            videos = videos,
             openData = openData,
             telemetry = NodeTelemetry(
                 nodeId = "social_twitter_linkedin_hub",
-                nodeName = "Twitter (X), LinkedIn & Social Graph Aggregator",
+                nodeName = "Universal Social Media Posts, Photos & Videos Indexer",
                 latencyMs = elapsed,
-                resultCount = websites.size,
+                resultCount = websites.size + images.size + videos.size,
                 isLiveInternet = true,
                 status = "LIVE"
             )
@@ -4747,8 +6198,8 @@ class LiveInternetSearchEngine {
                         snippet = cleanAbstract,
                         urlOrDomain = entryUrl,
                         keywords = "$authorsStr $primaryCategory arxiv academic research",
-                        baseDomainAuthority = 0.95,
-                        nodeWeight = nodeWeight * 1.15
+                        baseDomainAuthority = 0.76,
+                        nodeWeight = nodeWeight * 0.85
                     )
                     val citeKey = "${authorsList.firstOrNull()?.substringAfterLast(" ")?.lowercase() ?: "arxiv"}$year"
                     val apa = "$authorsStr ($year). $title. arXiv preprint${if (primaryCategory.isNotBlank()) " ($primaryCategory)" else ""}. $entryUrl"
@@ -4770,20 +6221,24 @@ class LiveInternetSearchEngine {
                             score = score.totalScore
                         )
                     )
-                    websites.add(
-                        WebsiteSearchResult(
-                            id = "arxiv_web_${entryUrl.hashCode()}_$idx",
-                            title = "$title — arXiv ($year)",
-                            url = entryUrl,
-                            domain = "arxiv.org",
-                            snippet = "$authorsStr ($year) — $cleanAbstract",
-                            sourceNode = "arXiv Academic",
-                            faviconUrl = "https://arxiv.org/favicon.ico",
-                            tags = listOf("Academic", "arXiv") + listOfNotNull(primaryCategory.takeIf { it.isNotBlank() }),
-                            publishedHint = year,
-                            score = score
+                    // Keep at most 1 arXiv item in general Websites so arXiv NEVER floods Page 1 with 5 preprints;
+                    // all full preprints remain available in the Scholar / Academic tab.
+                    if (websites.isEmpty()) {
+                        websites.add(
+                            WebsiteSearchResult(
+                                id = "arxiv_web_${entryUrl.hashCode()}_$idx",
+                                title = "$title — arXiv ($year)",
+                                url = entryUrl,
+                                domain = "arxiv.org",
+                                snippet = "$authorsStr ($year) — $cleanAbstract",
+                                sourceNode = "arXiv Academic",
+                                faviconUrl = "https://arxiv.org/favicon.ico",
+                                tags = listOf("Academic", "arXiv") + listOfNotNull(primaryCategory.takeIf { it.isNotBlank() }),
+                                publishedHint = year,
+                                score = score
+                            )
                         )
-                    )
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -4969,10 +6424,792 @@ class LiveInternetSearchEngine {
     }
 
     /**
+     * Dedicated Live Coding Tutorial & Official Documentation Authority Crawler (Zero API keys).
+     * For programming/web-dev queries (e.g. "CSS", "HTML", "JavaScript", "Python", "SQL", "Java",
+     * "Kotlin", "React", "C++", "CSS Flexbox"), queries:
+     * 1. MDN Web Docs official live JSON Search API (`developer.mozilla.org/api/v1/search`)
+     * 2. Real live full-page crawls of W3Schools, GeeksforGeeks, and MDN canonical tutorial pages
+     *    (caching full clean body text for content-based ranking + deep summarization)
+     * 3. Disambiguated Wikipedia Programming Encyclopedia article (so "CSS" resolves directly to
+     *    Cascading Style Sheets rather than unrelated acronyms)
+     */
+    suspend fun fetchLiveCodingTutorialsAndDocs(
+        rawQuery: String,
+        coreSubject: String,
+        nodeWeight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val websites = mutableListOf<WebsiteSearchResult>()
+        val cleanQ = coreSubject.ifBlank { rawQuery }.trim()
+        val qLower = cleanQ.lowercase()
+        val encoded = encode(cleanQ)
+        val dashSlug = qLower.replace(Regex("[^a-z0-9]+"), "-").trim('-')
+
+        data class CodingTargetSpec(
+            val label: String,
+            val domain: String,
+            val url: String,
+            val fallbackTitle: String,
+            val fallbackDesc: String,
+            val authority: Double
+        )
+
+        val w3Target: CodingTargetSpec? = when {
+            qLower == "css" || qLower.startsWith("css ") || qLower.contains("cascading style") -> {
+                val subUrl = when {
+                    qLower.contains("grid") -> "https://www.w3schools.com/css/css_grid.asp"
+                    qLower.contains("flex") -> "https://www.w3schools.com/css/css3_flexbox.asp"
+                    qLower.contains("selector") -> "https://www.w3schools.com/css/css_selectors.asp"
+                    qLower.contains("box model") -> "https://www.w3schools.com/css/css_boxmodel.asp"
+                    qLower.contains("color") -> "https://www.w3schools.com/css/css_colors.asp"
+                    qLower.contains("animation") -> "https://www.w3schools.com/css/css3_animations.asp"
+                    else -> "https://www.w3schools.com/css/default.asp"
+                }
+                CodingTargetSpec(
+                    "W3Schools", "w3schools.com", subUrl,
+                    "CSS Tutorial — W3Schools",
+                    "CSS is the language used to style HTML documents, controlling layout, colors, fonts, flexbox, grid, and responsive design with interactive examples.",
+                    0.99
+                )
+            }
+            qLower == "html" || qLower == "html5" || qLower.startsWith("html ") -> {
+                val subUrl = when {
+                    qLower.contains("link") || qLower.contains("hyperlink") -> "https://www.w3schools.com/html/html_links.asp"
+                    qLower.contains("table") -> "https://www.w3schools.com/html/html_tables.asp"
+                    qLower.contains("form") -> "https://www.w3schools.com/html/html_forms.asp"
+                    else -> "https://www.w3schools.com/html/default.asp"
+                }
+                CodingTargetSpec(
+                    "W3Schools", "w3schools.com", subUrl,
+                    "HTML Tutorial — W3Schools",
+                    "HTML (HyperText Markup Language) is the standard markup language for creating Web pages, elements, headings, links, tables, and forms.",
+                    0.99
+                )
+            }
+            qLower == "javascript" || qLower == "js" || qLower.startsWith("javascript ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/js/default.asp",
+                "JavaScript Tutorial — W3Schools",
+                "JavaScript is the programming language of the Web for interactive pages, DOM manipulation, functions, async programming, and modern ES6+ features.",
+                0.99
+            )
+            qLower == "python" || qLower.startsWith("python ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/python/default.asp",
+                "Python Tutorial — W3Schools",
+                "Python is a high-level programming language widely used for web development, data science, automation, scripting, and machine learning.",
+                0.99
+            )
+            qLower == "sql" || qLower.startsWith("sql ") || qLower.contains("mysql") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/sql/default.asp",
+                "SQL Tutorial — W3Schools",
+                "SQL is a standard language for storing, querying, joining, and managing structured data in relational databases.",
+                0.99
+            )
+            qLower == "java" || qLower.startsWith("java ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/java/default.asp",
+                "Java Tutorial — W3Schools",
+                "Java is a popular object-oriented programming language used for mobile apps, enterprise backends, desktop applications, and distributed systems.",
+                0.98
+            )
+            qLower == "kotlin" || qLower.startsWith("kotlin ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/kotlin/index.php",
+                "Kotlin Tutorial — W3Schools",
+                "Kotlin is a modern, concise, null-safe programming language used extensively for Android development and multiplatform JVM applications.",
+                0.98
+            )
+            qLower == "react" || qLower.startsWith("react ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/react/default.asp",
+                "React Tutorial — W3Schools",
+                "React is a JavaScript library for building composable single-page user interfaces with components, hooks, state, and virtual DOM rendering.",
+                0.98
+            )
+            qLower == "c++" || qLower == "cpp" || qLower.startsWith("c++ ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/cpp/default.asp",
+                "C++ Tutorial — W3Schools",
+                "C++ is a high-performance compiled programming language used for systems software, game engines, compilers, and real-time applications.",
+                0.98
+            )
+            qLower == "c#" || qLower == "csharp" -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/cs/index.php",
+                "C# Tutorial — W3Schools",
+                "C# (C-Sharp) is a modern object-oriented programming language developed by Microsoft running on the .NET platform.",
+                0.98
+            )
+            qLower == "typescript" || qLower == "ts" -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/typescript/index.php",
+                "TypeScript Tutorial — W3Schools",
+                "TypeScript is JavaScript with static type syntax for safer, scalable front-end and back-end web applications.",
+                0.98
+            )
+            qLower == "php" || qLower.startsWith("php ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/php/default.asp",
+                "PHP Tutorial — W3Schools",
+                "PHP is a server-side scripting language designed for dynamic web development and database-backed websites.",
+                0.98
+            )
+            qLower == "git" || qLower.startsWith("git ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/git/default.asp",
+                "Git Tutorial — W3Schools",
+                "Git is a distributed version control system for tracking source code changes, branching, merging, and team collaboration.",
+                0.98
+            )
+            qLower == "bootstrap" || qLower.startsWith("bootstrap ") -> CodingTargetSpec(
+                "W3Schools", "w3schools.com", "https://www.w3schools.com/bootstrap5/index.php",
+                "Bootstrap 5 Tutorial — W3Schools",
+                "Bootstrap is a responsive HTML, CSS, and JavaScript framework for mobile-first web layouts and UI components.",
+                0.98
+            )
+            else -> null
+        }
+
+        val gfgUrl = when {
+            qLower == "css" || qLower.startsWith("css ") -> "https://www.geeksforgeeks.org/css-tutorial/"
+            qLower == "html" || qLower == "html5" -> "https://www.geeksforgeeks.org/html-tutorial/"
+            qLower == "javascript" || qLower == "js" -> "https://www.geeksforgeeks.org/javascript/"
+            qLower == "python" -> "https://www.geeksforgeeks.org/python-programming-language-tutorial/"
+            qLower == "java" -> "https://www.geeksforgeeks.org/java/"
+            qLower == "sql" -> "https://www.geeksforgeeks.org/sql-tutorial/"
+            qLower == "c++" || qLower == "cpp" -> "https://www.geeksforgeeks.org/c-plus-plus/"
+            qLower == "kotlin" -> "https://www.geeksforgeeks.org/kotlin-programming-language/"
+            qLower == "react" -> "https://www.geeksforgeeks.org/react/"
+            qLower == "typescript" -> "https://www.geeksforgeeks.org/typescript/"
+            dashSlug.length in 2..48 -> "https://www.geeksforgeeks.org/$dashSlug/"
+            else -> null
+        }
+
+        val gfgTarget = gfgUrl?.let {
+            CodingTargetSpec(
+                label = "GeeksforGeeks",
+                domain = "geeksforgeeks.org",
+                url = it,
+                fallbackTitle = "${cleanQ.uppercase().takeIf { s -> s.length <= 4 } ?: cleanQ.replaceFirstChar { c -> c.uppercase() }} Tutorial — GeeksforGeeks",
+                fallbackDesc = "Comprehensive GeeksforGeeks tutorial covering $cleanQ fundamentals, syntax, examples, properties, and real-world coding practice.",
+                authority = 0.98
+            )
+        }
+
+        val mdnCanonicalUrl = when {
+            qLower == "css" || qLower.startsWith("css ") -> "https://developer.mozilla.org/en-US/docs/Web/CSS"
+            qLower == "html" || qLower == "html5" -> "https://developer.mozilla.org/en-US/docs/Web/HTML"
+            qLower == "javascript" || qLower == "js" -> "https://developer.mozilla.org/en-US/docs/Web/JavaScript"
+            else -> null
+        }
+        val mdnCanonicalTarget = mdnCanonicalUrl?.let {
+            CodingTargetSpec(
+                label = "MDN Web Docs",
+                domain = "developer.mozilla.org",
+                url = it,
+                fallbackTitle = "${cleanQ.uppercase().takeIf { s -> s.length <= 4 } ?: cleanQ.replaceFirstChar { c -> c.uppercase() }}: Cascading Style Sheets & Web Reference — MDN Web Docs",
+                fallbackDesc = "Official MDN Web Docs reference and tutorials for $cleanQ covering core syntax, selectors, layout modules, browser compatibility, and live examples.",
+                authority = 0.99
+            )
+        }
+
+        val wikiProgrammingSlug: String? = when (qLower) {
+            "css", "css3", "css tutorial" -> "CSS"
+            "html", "html5", "html tutorial" -> "HTML"
+            "javascript", "js", "javascript tutorial" -> "JavaScript"
+            "typescript", "ts" -> "TypeScript"
+            "python", "python tutorial" -> "Python_(programming_language)"
+            "java", "java tutorial" -> "Java_(programming_language)"
+            "kotlin", "kotlin tutorial" -> "Kotlin_(programming_language)"
+            "sql", "sql tutorial" -> "SQL"
+            "c++", "cpp" -> "C++"
+            "c#", "csharp" -> "C_Sharp_(programming_language)"
+            "react", "reactjs" -> "React_(software)"
+            "go", "golang" -> "Go_(programming_language)"
+            "rust" -> "Rust_(programming_language)"
+            "swift" -> "Swift_(programming_language)"
+            "php" -> "PHP"
+            "git" -> "Git"
+            "docker" -> "Docker_(software)"
+            else -> null
+        }
+
+        coroutineScope {
+            // 1. Live MDN Web Docs Official JSON Search API (~250ms)
+            val mdnApiJob = async {
+                val results = mutableListOf<WebsiteSearchResult>()
+                runCatching {
+                    val apiUrl = "https://developer.mozilla.org/api/v1/search?q=$encoded&locale=en-US&size=4"
+                    val jsonBody = getJson(apiUrl)
+                    if (!jsonBody.isNullOrBlank()) {
+                        val docs = JSONObject(jsonBody).optJSONArray("documents")
+                        if (docs != null) {
+                            for (i in 0 until minOf(3, docs.length())) {
+                                val doc = docs.optJSONObject(i) ?: continue
+                                val title = doc.optString("title").trim()
+                                val slugPath = doc.optString("mdn_url").trim()
+                                val summary = stripHtml(doc.optString("summary")).trim()
+                                if (title.isBlank() || slugPath.isBlank()) continue
+                                val fullUrl = if (slugPath.startsWith("http")) slugPath else "https://developer.mozilla.org$slugPath"
+                                val score = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = "$title — MDN Web Docs",
+                                    snippet = summary.ifBlank { "Official MDN Web Docs reference for $title." },
+                                    urlOrDomain = fullUrl,
+                                    keywords = "$cleanQ $title mdn web docs developer tutorial reference",
+                                    baseDomainAuthority = 0.99,
+                                    nodeWeight = nodeWeight * 1.38
+                                )
+                                results.add(
+                                    WebsiteSearchResult(
+                                        id = "mdn_api_${fullUrl.hashCode()}_$i",
+                                        title = "$title — MDN Web Docs",
+                                        url = fullUrl,
+                                        domain = "developer.mozilla.org",
+                                        snippet = summary.ifBlank { "Official MDN Web Docs reference covering $title." },
+                                        sourceNode = "Live Coding Authority (MDN Web Docs)",
+                                        faviconUrl = "https://developer.mozilla.org/favicon-48x48.png",
+                                        tags = listOf("Coding Docs", "MDN Web Docs", "Title+Meta Indexed"),
+                                        score = score
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                results
+            }
+
+            // 2. Parallel Full-Page Live Crawl of W3Schools, GeeksforGeeks, Tutorialspoint & Canonical MDN Docs
+            val tpUrl = when {
+                qLower == "css" || qLower.startsWith("css ") -> "https://www.tutorialspoint.com/css/index.htm"
+                qLower == "html" || qLower == "html5" || qLower.startsWith("html ") -> "https://www.tutorialspoint.com/html/index.htm"
+                qLower == "javascript" || qLower == "js" || qLower.startsWith("javascript ") -> "https://www.tutorialspoint.com/javascript/index.htm"
+                qLower == "python" || qLower.startsWith("python ") -> "https://www.tutorialspoint.com/python/index.htm"
+                qLower == "sql" || qLower.startsWith("sql ") -> "https://www.tutorialspoint.com/sql/index.htm"
+                qLower == "java" || qLower.startsWith("java ") -> "https://www.tutorialspoint.com/java/index.htm"
+                qLower == "kotlin" || qLower.startsWith("kotlin ") -> "https://www.tutorialspoint.com/kotlin/index.htm"
+                qLower == "c++" || qLower == "cpp" -> "https://www.tutorialspoint.com/cplusplus/index.htm"
+                qLower == "react" || qLower == "reactjs" -> "https://www.tutorialspoint.com/reactjs/index.htm"
+                else -> null
+            }
+            val tpTarget = tpUrl?.let {
+                CodingTargetSpec(
+                    label = "Tutorialspoint",
+                    domain = "tutorialspoint.com",
+                    url = it,
+                    fallbackTitle = "${cleanQ.uppercase().takeIf { s -> s.length <= 4 } ?: cleanQ.replaceFirstChar { c -> c.uppercase() }} Tutorial — Tutorialspoint",
+                    fallbackDesc = "Step-by-step Tutorialspoint guide for $cleanQ covering core concepts, examples, syntax reference, and practical coding exercises.",
+                    authority = 0.97
+                )
+            }
+            val crawlTargets = listOfNotNull(w3Target, gfgTarget, mdnCanonicalTarget, tpTarget)
+            val tutorialCrawlJobs = crawlTargets.map { target ->
+                async {
+                    val snap = runCatching {
+                        PivaLiveWebSearchCrawler.crawlSingleUrlForLiveSnapshot(
+                            rawUrl = target.url,
+                            rawQuery = rawQuery,
+                            timeoutMs = 1350L
+                        )
+                    }.getOrNull()
+                    val bestTitle = snap?.title
+                        ?.takeIf { it.length >= 6 && !PivaLiveWebSearchCrawler.isBotWallOrGenericTitle(it) }
+                        ?: target.fallbackTitle
+                    val bestSnippet = when {
+                        snap != null && snap.bestQueryPassage.length >= 55 -> snap.bestQueryPassage
+                        snap != null && snap.metaDescription.length >= 36 && !PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(snap.metaDescription) -> snap.metaDescription
+                        snap != null && snap.fullCleanText.length >= 80 -> snap.fullCleanText.take(260)
+                        else -> target.fallbackDesc
+                    }
+                    val tags = buildList {
+                        add("Coding Docs")
+                        add(target.label)
+                        if (snap != null) {
+                            add("Live Crawled")
+                            add("Title+Meta Indexed")
+                        }
+                    }
+                    val score = Bm25RankingEngine.scoreDocument(
+                        rawQuery = rawQuery,
+                        title = bestTitle,
+                        snippet = bestSnippet,
+                        urlOrDomain = snap?.canonicalUrl ?: target.url,
+                        keywords = "$cleanQ ${target.label} tutorial reference guide examples",
+                        baseDomainAuthority = target.authority,
+                        nodeWeight = nodeWeight * 1.40
+                    )
+                    WebsiteSearchResult(
+                        id = "coding_auth_${target.domain.hashCode()}_${target.url.hashCode()}",
+                        title = bestTitle,
+                        url = snap?.canonicalUrl?.takeIf { it.startsWith("http") } ?: target.url,
+                        domain = target.domain,
+                        snippet = bestSnippet,
+                        sourceNode = "Live Coding Authority (${target.label})",
+                        faviconUrl = "https://${target.domain}/favicon.ico",
+                        thumbnailUrl = snap?.ogImageUrl,
+                        tags = tags,
+                        score = score
+                    )
+                }
+            }
+
+            // 3. Disambiguated Wikipedia Programming Article (e.g., "CSS" -> Cascading Style Sheets)
+            val wikiProgJob = async {
+                if (wikiProgrammingSlug == null) return@async null
+                runCatching {
+                    val restUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/${encode(wikiProgrammingSlug)}"
+                    val body = getJson(restUrl) ?: return@runCatching null
+                    val sJson = JSONObject(body)
+                    val title = sJson.optString("title").trim()
+                    val extract = sJson.optString("extract").trim()
+                    val thumb = sJson.optJSONObject("thumbnail")?.optString("source")
+                    val pageUrl = sJson.optJSONObject("content_urls")
+                        ?.optJSONObject("desktop")
+                        ?.optString("page")
+                        ?.takeIf { it.startsWith("http") }
+                        ?: "https://en.wikipedia.org/wiki/$wikiProgrammingSlug"
+                    if (title.isBlank() || extract.length < 40) return@runCatching null
+
+                    // Also index the full Wikipedia extract into the 24/7 crawled index so full-page ranking & summarizer read it!
+                    runCatching {
+                        com.example.data.PivaContinuousCrawlerEngine.indexCrawledPageTokens(
+                            com.example.data.local.CrawledPageEntity(
+                                url = pageUrl,
+                                canonicalUrl = pageUrl,
+                                domainHost = "en.wikipedia.org",
+                                title = "$title — Wikipedia",
+                                metaDescription = extract.take(320),
+                                bodyText = extract,
+                                headingsH1H3 = title,
+                                crawledAt = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    val score = Bm25RankingEngine.scoreDocument(
+                        rawQuery = rawQuery,
+                        title = "$title — Wikipedia",
+                        snippet = extract.take(340),
+                        urlOrDomain = pageUrl,
+                        keywords = "$cleanQ $title wikipedia encyclopedia programming reference",
+                        baseDomainAuthority = 0.99,
+                        nodeWeight = nodeWeight * 1.38
+                    )
+                    WebsiteSearchResult(
+                        id = "wiki_coding_${wikiProgrammingSlug.hashCode()}",
+                        title = "$title — Wikipedia",
+                        url = pageUrl,
+                        domain = "en.wikipedia.org",
+                        snippet = extract.take(340),
+                        sourceNode = "Live Coding Authority (Wikipedia)",
+                        faviconUrl = "https://en.wikipedia.org/static/favicon/wikipedia.ico",
+                        thumbnailUrl = thumb,
+                        tags = listOf("Encyclopedia", "Coding Docs", "Title+Meta Indexed"),
+                        score = score
+                    )
+                }.getOrNull()
+            }
+
+            val mdnApiList = mdnApiJob.await()
+            val crawledTutorials = tutorialCrawlJobs.map { it.await() }
+            val wikiProgSite = wikiProgJob.await()
+
+            val seenUrls = HashSet<String>()
+            for (site in (crawledTutorials + mdnApiList + listOfNotNull(wikiProgSite))) {
+                val norm = PivaLiveWebSearchCrawler.normalizeUrl(site.url).lowercase()
+                if (seenUrls.add(norm)) {
+                    websites.add(site)
+                }
+            }
+        }
+
+        LiveNodeBundle(
+            websites = websites,
+            telemetry = NodeTelemetry(
+                nodeId = "live_coding_docs_authority",
+                nodeName = "W3Schools, MDN, GeeksforGeeks & Wikipedia Docs",
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
+                resultCount = websites.size,
+                isLiveInternet = true,
+                status = if (websites.isNotEmpty()) "LIVE" else "EMPTY"
+            )
+        )
+    }
+
+    /**
      * Executes intent-matched live internet search nodes concurrently in parallel with a non-blocking
      * shared deadline. Strictly gates coding/developer nodes (Stack Overflow, GitHub, Hacker News)
      * so they NEVER pollute Health, Finance, Photography, Cooking, Travel, Law, or general queries.
      */
+    /**
+     * Global Real-Time News, Articles & Editorial Image Indexer via the GDELT 2.0 Document API (Zero API keys).
+     * Monitors worldwide publishers across 190+ countries in real time, returning latest matching articles,
+     * timestamps, news items, and editorial photos while mirroring entries into the 24/7 crawler index.
+     */
+    suspend fun fetchGlobalGdeltLiveNewsAndMedia(
+        rawQuery: String,
+        coreSubject: String,
+        nodeWeight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val websites = mutableListOf<WebsiteSearchResult>()
+        val newsItems = mutableListOf<NewsSearchResult>()
+        val images = mutableListOf<ImageSearchResult>()
+        val cleanQ = coreSubject.ifBlank { rawQuery }.trim()
+        if (cleanQ.length < 2) {
+            return@withContext LiveNodeBundle(
+                telemetry = NodeTelemetry("gdelt_global_live", "GDELT Global Live Wire", 1L, 0, true, "SKIPPED")
+            )
+        }
+        val gdeltQuery = if (cleanQ.contains(" ")) "\"$cleanQ\"" else cleanQ
+        val url = "https://api.gdeltproject.org/api/v2/doc/doc?query=${encode(gdeltQuery)}&mode=ArtList&maxrecords=16&format=json&sort=HybridRel"
+        runCatching {
+            val body = getJson(url)
+            if (!body.isNullOrBlank() && body.trimStart().startsWith("{")) {
+                val articles = JSONObject(body).optJSONArray("articles") ?: JSONArray()
+                val seenUrls = HashSet<String>()
+                for (i in 0 until minOf(16, articles.length())) {
+                    val art = articles.optJSONObject(i) ?: continue
+                    val artUrl = art.optString("url").trim()
+                    val title = stripHtml(art.optString("title")).trim()
+                    if (!artUrl.startsWith("http") || title.length < 10) continue
+                    val norm = PivaLiveWebSearchCrawler.normalizeUrl(artUrl).lowercase()
+                    if (!seenUrls.add(norm)) continue
+                    val domain = art.optString("domain").ifBlank { extractDomain(artUrl) }.lowercase().removePrefix("www.")
+                    val sourceCountry = art.optString("sourcecountry").trim()
+                    val seenDateRaw = art.optString("seendate").trim()
+                    val formattedDate = if (seenDateRaw.length >= 8) {
+                        "${seenDateRaw.substring(0, 4)}-${seenDateRaw.substring(4, 6)}-${seenDateRaw.substring(6, 8)}"
+                    } else "Live"
+                    val socialImage = art.optString("socialimage").trim().takeIf { it.startsWith("http") }
+                    val snippet = buildString {
+                        append(title)
+                        if (sourceCountry.isNotBlank()) append(" — reported by $domain ($sourceCountry, $formattedDate).")
+                        else append(" — published by $domain ($formattedDate).")
+                    }
+                    val bm = Bm25RankingEngine.scoreDocument(
+                        rawQuery = rawQuery,
+                        title = title,
+                        snippet = snippet,
+                        urlOrDomain = artUrl,
+                        keywords = "$domain $sourceCountry latest global news $cleanQ",
+                        baseDomainAuthority = 0.89,
+                        nodeWeight = nodeWeight * 1.18
+                    )
+                    websites.add(
+                        WebsiteSearchResult(
+                            id = "gdelt_web_${norm.hashCode()}_$i",
+                            title = title,
+                            url = artUrl,
+                            domain = domain,
+                            snippet = snippet,
+                            sourceNode = "Global Live Wire (GDELT)",
+                            faviconUrl = "https://$domain/favicon.ico",
+                            thumbnailUrl = socialImage,
+                            publishedHint = formattedDate,
+                            tags = listOfNotNull("Global Wire", formattedDate, sourceCountry.takeIf { it.isNotBlank() }).take(3),
+                            score = bm
+                        )
+                    )
+                    newsItems.add(
+                        NewsSearchResult(
+                            id = "gdelt_news_${norm.hashCode()}_$i",
+                            title = title,
+                            summary = snippet,
+                            url = artUrl,
+                            domain = domain,
+                            publishedDate = formattedDate,
+                            authorOrOutlet = domain,
+                            engagementLabel = sourceCountry.ifBlank { "Global Wire" },
+                            imageUrl = socialImage,
+                            sourceNode = "Global Live Wire (GDELT)",
+                            score = bm.totalScore + 4.0
+                        )
+                    )
+                    if (socialImage != null) {
+                        images.add(
+                            ImageSearchResult(
+                                id = "gdelt_img_${socialImage.hashCode()}_$i",
+                                title = title,
+                                imageUrl = socialImage,
+                                thumbnailUrl = socialImage,
+                                sourcePageUrl = artUrl,
+                                domain = domain,
+                                width = 1200,
+                                height = 675,
+                                mimeType = "image/jpeg",
+                                authorOrLicense = domain,
+                                sourceNode = domain,
+                                score = 92.0 - i * 0.6
+                            )
+                        )
+                    }
+                    // Mirror into 24/7 crawler index so instant & future queries see it immediately
+                    com.example.data.PivaContinuousCrawlerEngine.indexCrawledPageTokens(
+                        com.example.data.local.CrawledPageEntity(
+                            url = artUrl,
+                            canonicalUrl = norm,
+                            domainHost = domain,
+                            title = title,
+                            metaDescription = snippet.take(280),
+                            bodyText = snippet,
+                            headingsH1H3 = sourceCountry.ifBlank { "Global News" },
+                            publishedAt = System.currentTimeMillis(),
+                            crawledAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+        LiveNodeBundle(
+            websites = websites,
+            newsItems = newsItems,
+            images = images,
+            telemetry = NodeTelemetry(
+                nodeId = "gdelt_global_live",
+                nodeName = "GDELT Global Real-Time News & Media",
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
+                resultCount = websites.size + images.size,
+                isLiveInternet = true,
+                status = if (websites.isNotEmpty()) "LIVE" else "EMPTY"
+            )
+        )
+    }
+
+    /**
+     * Global Open Visual Media Hub (Zero API keys — 4 Global Media Repositories in Parallel):
+     * 1. Openverse Creative Commons Global Image Search API (800M+ high-res photos across Flickr,
+     *    Smithsonian, NASA, Met Museum, Rawpixel, Europeana & Wikimedia)
+     * 2. PeerTube SepiaSearch Federated Video Search API (global open video instances)
+     * 3. Dailymotion Public Global Video API (news, tutorials, science, sports & documentaries)
+     * 4. NASA Image & Video Library Public API (space, earth science, aviation & engineering media)
+     */
+    suspend fun fetchOpenverseAndPeerTubeGlobalMedia(
+        rawQuery: String,
+        coreSubject: String,
+        nodeWeight: Double
+    ): LiveNodeBundle = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val images = mutableListOf<ImageSearchResult>()
+        val videos = mutableListOf<VideoSearchResult>()
+        val cleanQ = coreSubject.ifBlank { rawQuery }.trim()
+        val encoded = encode(cleanQ)
+
+        coroutineScope {
+            val openverseJob = async {
+                val localImgs = mutableListOf<ImageSearchResult>()
+                runCatching {
+                    val url = "https://api.openverse.org/v1/images/?q=$encoded&page_size=24"
+                    val body = getJson(url)
+                    if (!body.isNullOrBlank()) {
+                        val results = JSONObject(body).optJSONArray("results") ?: JSONArray()
+                        for (i in 0 until minOf(24, results.length())) {
+                            val item = results.optJSONObject(i) ?: continue
+                            val imgUrl = item.optString("url").trim()
+                            val thumbUrl = item.optString("thumbnail").ifBlank { imgUrl }.trim()
+                            val foreignUrl = item.optString("foreign_landing_url").ifBlank { imgUrl }.trim()
+                            val title = item.optString("title").ifBlank { cleanQ }.trim()
+                            val creator = item.optString("creator").ifBlank { item.optString("source", "Openverse") }.trim()
+                            val sourceName = item.optString("source").ifBlank { "openverse.org" }.trim()
+                            val license = item.optString("license").uppercase().ifBlank { "CC" }
+                            val w = item.optInt("width", 1200).coerceAtLeast(400)
+                            val h = item.optInt("height", 800).coerceAtLeast(300)
+                            if (!imgUrl.startsWith("http")) continue
+                            val domain = extractDomain(foreignUrl).ifBlank { sourceName }
+                            localImgs.add(
+                                ImageSearchResult(
+                                    id = "openverse_${imgUrl.hashCode()}_$i",
+                                    title = title.take(120),
+                                    imageUrl = imgUrl,
+                                    thumbnailUrl = thumbUrl,
+                                    sourcePageUrl = foreignUrl,
+                                    domain = domain,
+                                    width = w,
+                                    height = h,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "$creator • $license ($sourceName)",
+                                    sourceNode = "Openverse Global ($sourceName)",
+                                    score = (95.0 - i * 0.6) * nodeWeight
+                                )
+                            )
+                        }
+                    }
+                }
+                localImgs
+            }
+
+            val peerTubeJob = async {
+                val localVids = mutableListOf<VideoSearchResult>()
+                runCatching {
+                    val url = "https://sepiasearch.org/api/v1/search/videos?search=$encoded&count=16&sort=-match"
+                    val body = getJson(url)
+                    if (!body.isNullOrBlank()) {
+                        val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+                        for (i in 0 until minOf(16, arr.length())) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val title = item.optString("name").trim()
+                            val pageUrl = item.optString("url").trim()
+                            val thumb = item.optString("thumbnailUrl").ifBlank { item.optString("previewUrl") }.trim()
+                            val desc = stripHtml(item.optString("description")).take(220)
+                            val durationSec = item.optInt("duration", 0)
+                            val views = item.optInt("views", 0)
+                            val published = item.optString("publishedAt").take(10).ifBlank { "Live" }
+                            val channel = item.optJSONObject("channel")?.optString("displayName")
+                                ?: item.optJSONObject("account")?.optString("displayName")
+                                ?: "PeerTube Creator"
+                            val embedUrl = item.optString("embedUrl").takeIf { it.startsWith("http") }
+                            if (title.isBlank() || !pageUrl.startsWith("http")) continue
+                            val mins = durationSec / 60
+                            val secs = durationSec % 60
+                            val durLabel = if (durationSec > 0) "%d:%02d".format(mins, secs) else "HD Video"
+                            val domain = extractDomain(pageUrl).ifBlank { "peertube" }
+                            localVids.add(
+                                VideoSearchResult(
+                                    id = "peertube_${pageUrl.hashCode()}_$i",
+                                    title = title,
+                                    description = desc.ifBlank { "Global open-web video by $channel on $domain." },
+                                    thumbnailUrl = thumb,
+                                    videoPageUrl = pageUrl,
+                                    directStreamUrl = embedUrl,
+                                    creator = "$channel ($domain)",
+                                    durationOrFormat = durLabel,
+                                    viewsOrDownloads = if (views > 0) "$views views" else "PeerTube HD",
+                                    publishedDate = published,
+                                    sourceNode = "PeerTube Global ($domain)",
+                                    score = (94.0 - i * 0.7) * nodeWeight
+                                )
+                            )
+                        }
+                    }
+                }
+                localVids
+            }
+
+            val dailymotionJob = async {
+                val localVids = mutableListOf<VideoSearchResult>()
+                runCatching {
+                    val url = "https://api.dailymotion.com/videos?search=$encoded&fields=id,title,url,thumbnail_480_url,duration,views_total,owner.screenname,created_time,description&limit=14&sort=relevance"
+                    val body = getJson(url)
+                    if (!body.isNullOrBlank()) {
+                        val arr = JSONObject(body).optJSONArray("list") ?: JSONArray()
+                        for (i in 0 until minOf(14, arr.length())) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val vidId = item.optString("id").trim()
+                            val title = item.optString("title").trim()
+                            val pageUrl = item.optString("url").trim().ifBlank {
+                                if (vidId.isNotBlank()) "https://www.dailymotion.com/video/$vidId" else ""
+                            }
+                            val thumb = item.optString("thumbnail_480_url").trim()
+                            val desc = stripHtml(item.optString("description")).take(220)
+                            val durationSec = item.optInt("duration", 0)
+                            val views = item.optInt("views_total", 0)
+                            val channel = item.optString("owner.screenname").ifBlank { "Dailymotion" }.trim()
+                            if (title.isBlank() || !pageUrl.startsWith("http")) continue
+                            val mins = durationSec / 60
+                            val secs = durationSec % 60
+                            val durLabel = if (durationSec > 0) "%d:%02d".format(mins, secs) else "HD Video"
+                            val embedUrl = if (vidId.isNotBlank()) "https://www.dailymotion.com/embed/video/$vidId" else null
+                            localVids.add(
+                                VideoSearchResult(
+                                    id = "dailymotion_${vidId.ifBlank { pageUrl.hashCode().toString() }}_$i",
+                                    title = title,
+                                    description = desc.ifBlank { "Video by $channel on Dailymotion." },
+                                    thumbnailUrl = thumb,
+                                    videoPageUrl = pageUrl,
+                                    directStreamUrl = embedUrl,
+                                    creator = channel,
+                                    durationOrFormat = durLabel,
+                                    viewsOrDownloads = if (views > 0) "$views views" else "HD",
+                                    publishedDate = "Live",
+                                    sourceNode = "Dailymotion Global",
+                                    score = (96.0 - i * 0.65) * nodeWeight
+                                )
+                            )
+                        }
+                    }
+                }
+                localVids
+            }
+
+            val nasaMediaJob = async {
+                val localImgs = mutableListOf<ImageSearchResult>()
+                val localVids = mutableListOf<VideoSearchResult>()
+                runCatching {
+                    val url = "https://images-api.nasa.gov/search?q=$encoded&page_size=10"
+                    val body = getJson(url)
+                    if (!body.isNullOrBlank()) {
+                        val items = JSONObject(body).optJSONObject("collection")?.optJSONArray("items") ?: JSONArray()
+                        for (i in 0 until minOf(10, items.length())) {
+                            val item = items.optJSONObject(i) ?: continue
+                            val dataArr = item.optJSONArray("data") ?: continue
+                            val meta = dataArr.optJSONObject(0) ?: continue
+                            val mediaType = meta.optString("media_type").lowercase()
+                            val title = meta.optString("title").trim()
+                            val nasaId = meta.optString("nasa_id").trim()
+                            val desc = stripHtml(meta.optString("description")).take(220)
+                            val dateCreated = meta.optString("date_created").take(10).ifBlank { "NASA Archive" }
+                            val center = meta.optString("center").ifBlank { "NASA" }
+                            val links = item.optJSONArray("links")
+                            val previewHref = (0 until (links?.length() ?: 0))
+                                .mapNotNull { links?.optJSONObject(it)?.optString("href") }
+                                .firstOrNull { it.startsWith("http") }
+                                ?: continue
+                            if (title.isBlank() || nasaId.isBlank()) continue
+                            val landingUrl = "https://images.nasa.gov/details/$nasaId"
+                            if (mediaType == "video") {
+                                localVids.add(
+                                    VideoSearchResult(
+                                        id = "nasa_vid_${nasaId.hashCode()}_$i",
+                                        title = title,
+                                        description = desc.ifBlank { "Official NASA video ($center)." },
+                                        thumbnailUrl = previewHref,
+                                        videoPageUrl = landingUrl,
+                                        directStreamUrl = null,
+                                        creator = "NASA ($center)",
+                                        durationOrFormat = "NASA Video",
+                                        viewsOrDownloads = "Public Domain",
+                                        publishedDate = dateCreated,
+                                        sourceNode = "NASA Media Library",
+                                        score = (93.5 - i * 0.7) * nodeWeight
+                                    )
+                                )
+                            } else if (mediaType == "image") {
+                                localImgs.add(
+                                    ImageSearchResult(
+                                        id = "nasa_img_${nasaId.hashCode()}_$i",
+                                        title = title.take(120),
+                                        imageUrl = previewHref,
+                                        thumbnailUrl = previewHref,
+                                        sourcePageUrl = landingUrl,
+                                        domain = "images.nasa.gov",
+                                        width = 1280,
+                                        height = 720,
+                                        mimeType = "image/jpeg",
+                                        authorOrLicense = "NASA ($center) • Public Domain",
+                                        sourceNode = "NASA Media Library",
+                                        score = (93.0 - i * 0.7) * nodeWeight
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                localImgs to localVids
+            }
+
+            images.addAll(openverseJob.await())
+            videos.addAll(dailymotionJob.await())
+            videos.addAll(peerTubeJob.await())
+            val (nasaImgs, nasaVids) = nasaMediaJob.await()
+            images.addAll(nasaImgs)
+            videos.addAll(nasaVids)
+        }
+
+        LiveNodeBundle(
+            images = images,
+            videos = videos,
+            telemetry = NodeTelemetry(
+                nodeId = "openverse_peertube_global_media",
+                nodeName = "Global Open Photos & Videos (Openverse, Dailymotion, PeerTube, NASA)",
+                latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
+                resultCount = images.size + videos.size,
+                isLiveInternet = true,
+                status = if (images.isNotEmpty() || videos.isNotEmpty()) "LIVE" else "EMPTY"
+            )
+        )
+    }
+
     suspend fun executeFederatedLiveSearch(
         rawQuery: String,
         nodeWeights: Map<String, Pair<Boolean, Double>>,
@@ -5016,9 +7253,9 @@ class LiveInternetSearchEngine {
                     if (isCore && res.websites.isNotEmpty()) coreWebDone.set(true)
                     if (isImagesNode) imagesNodeDone.set(true)
                     if (isVideosNode) videosNodeDone.set(true)
-                    if (coreWebDone.get() && totalWeb >= 10 && (
+                    if (coreWebDone.get() && totalWeb >= 4 && (
                             (imagesNodeDone.get() && videosNodeDone.get()) ||
-                                (System.currentTimeMillis() - startTs >= 850L)
+                                (System.currentTimeMillis() - startTs >= 520L)
                             )
                     ) {
                         quorumReady.complete(Unit)
@@ -5048,15 +7285,21 @@ class LiveInternetSearchEngine {
                     )
                 })
             }
-            // 1B. Live 490-Category Master Directory Posts, Newsrooms & Media across matching high-authority sites
-            add(launchNode(1350L, isCore = false) {
+            // 1B. Live 650-Category Master Directory Posts, Newsrooms & Media across matching high-authority sites
+            add(launchNode(1450L, isCore = false) {
                 fetchMasterDirectory230LivePosts(
                     rawQuery = rawQuery,
                     coreSubject = coreSubject,
                     regionFilter = regionFilter,
-                    weight = 1.22
+                    weight = 1.24
                 )
             })
+            // 1C. Global Real-Time News, Articles & Editorial Media Wire (GDELT 2.0 across 190+ countries)
+            if (isEnabled("live_news_feed")) {
+                add(launchNode(1450L, isCore = false) {
+                    fetchGlobalGdeltLiveNewsAndMedia(rawQuery, coreSubject, 1.18)
+                })
+            }
             // 2. Dedicated Live Medical & Clinical Authority APIs (NIH MedlinePlus + PubMed) for Health queries
             if (isHealthQuery) {
                 add(launchNode(1300L, isCore = true) {
@@ -5065,9 +7308,9 @@ class LiveInternetSearchEngine {
             }
             // 3. Universal open-knowledge & high-authority encyclopedia nodes (Wikipedia + Britannica)
             if (isEnabled("mediawiki_live")) {
-                add(launchNode(1250L, isCore = true) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live")) })
+                add(launchNode(1300L, isCore = true) { fetchMediaWikiLive(rawQuery, coreSubject, weightOf("mediawiki_live") * 1.15) })
             }
-            add(launchNode(1250L, isCore = false) { fetchBritannicaLive(rawQuery, coreSubject, 1.25) })
+            add(launchNode(1350L, isCore = true) { fetchBritannicaLive(rawQuery, coreSubject, 1.38) })
             if (isEnabled("duckduckgo_instant")) {
                 add(launchNode(1050L) { fetchDuckDuckGoInstant(rawQuery, coreSubject, weightOf("duckduckgo_instant")) })
             }
@@ -5079,6 +7322,12 @@ class LiveInternetSearchEngine {
                 lowerQ.contains("deepseek") || lowerQ.contains("ai") || lowerQ.contains("llm") ||
                 lowerQ.contains("crawl") || lowerQ.contains("model") || lowerQ.contains("app") ||
                 (!isHealthQuery && wordCountQ in 1..2 && nlpAnalysis.vertical != com.example.data.PivaNlpVertical.SPORTS_LIVE)
+            // 2B. Dedicated Live Coding & Documentation Authority (W3Schools, MDN Web Docs, GeeksforGeeks, Wikipedia)
+            if (allowCodingNodes) {
+                add(launchNode(1550L, isCore = true) {
+                    fetchLiveCodingTutorialsAndDocs(rawQuery, coreSubject, 1.42)
+                })
+            }
             if (allowCodingNodes && isEnabled("stackoverflow_technical")) {
                 add(launchNode(1200L, isCore = true) { fetchStackExchangeTechnicalQnA(rawQuery, coreSubject, weightOf("stackoverflow_technical")) })
             }
@@ -5098,35 +7347,328 @@ class LiveInternetSearchEngine {
             if (isAcademicOrScience && isEnabled("openalex_academic_graph")) {
                 add(launchNode(1200L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, weightOf("openalex_academic_graph")) })
             }
-            // 6. Visual Media (Multi-Source Images & Videos — ultra-fast bounded fetch), Live News, Lexicon & Community
+            // 6. Visual Media (Multi-Source Images & Videos — Wikimedia + Openverse + Dailymotion + PeerTube + NASA + Internet Archive)
             if (isEnabled("wikimedia_commons")) {
-                add(launchNode(1450L, isImagesNode = true) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
+                add(launchNode(2400L, isImagesNode = true) { fetchWikimediaImages(rawQuery, coreSubject, weightOf("wikimedia_commons")) })
             }
             if (isEnabled("internet_archive_media")) {
-                add(launchNode(1450L, isVideosNode = true) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
+                add(launchNode(2400L, isVideosNode = true) { fetchLiveVideos(rawQuery, coreSubject, weightOf("internet_archive_media")) })
+            }
+            if (isEnabled("wikimedia_commons") || isEnabled("internet_archive_media")) {
+                add(launchNode(2300L, isImagesNode = true, isVideosNode = true) { fetchOpenverseAndPeerTubeGlobalMedia(rawQuery, coreSubject, 1.18) })
             }
             if (isEnabled("live_news_feed")) {
-                add(launchNode(1250L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
+                add(launchNode(1550L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, weightOf("live_news_feed")) })
+                add(launchNode(1500L) {
+                    val t0 = System.currentTimeMillis()
+                    val newsRss = PivaExpandedVerticalsSearchEngine.fetchGlobalLiveNewsRssWire(
+                        rawQuery = rawQuery,
+                        coreSubject = coreSubject,
+                        nodeWeight = weightOf("live_news_feed") * 1.15
+                    )
+                    LiveNodeBundle(
+                        newsItems = newsRss,
+                        telemetry = NodeTelemetry(
+                            nodeId = "global_live_news_rss",
+                            nodeName = "Global Live News RSS Wire",
+                            latencyMs = System.currentTimeMillis() - t0,
+                            resultCount = newsRss.size,
+                            isLiveInternet = true,
+                            status = if (newsRss.isNotEmpty()) "LIVE" else "EMPTY"
+                        )
+                    )
+                })
+            }
+            // 7. Expanded Global Verticals: Q&A, Books, Audio/Music/Podcasts, Global Datasets & Cross-Matched Code Docs
+            add(launchNode(1750L) {
+                val t0 = System.currentTimeMillis()
+                val qaItems = PivaExpandedVerticalsSearchEngine.fetchGlobalLiveQaDiscussions(
+                    rawQuery = rawQuery,
+                    coreSubject = coreSubject,
+                    nodeWeight = 1.15
+                )
+                LiveNodeBundle(
+                    qaDiscussions = qaItems,
+                    telemetry = NodeTelemetry(
+                        nodeId = "global_qa_hub",
+                        nodeName = "Global Q&A (SO, Reddit, Quora, HN)",
+                        latencyMs = System.currentTimeMillis() - t0,
+                        resultCount = qaItems.size,
+                        isLiveInternet = true,
+                        status = if (qaItems.isNotEmpty()) "LIVE" else "EMPTY"
+                    )
+                )
+            })
+            add(launchNode(1750L) {
+                val t0 = System.currentTimeMillis()
+                val bookItems = PivaExpandedVerticalsSearchEngine.fetchGlobalBooksIndex(
+                    rawQuery = rawQuery,
+                    coreSubject = coreSubject,
+                    nodeWeight = 1.10
+                )
+                LiveNodeBundle(
+                    books = bookItems,
+                    telemetry = NodeTelemetry(
+                        nodeId = "global_books_hub",
+                        nodeName = "Global Books (Open Library, Google Books, Gutenberg)",
+                        latencyMs = System.currentTimeMillis() - t0,
+                        resultCount = bookItems.size,
+                        isLiveInternet = true,
+                        status = if (bookItems.isNotEmpty()) "LIVE" else "EMPTY"
+                    )
+                )
+            })
+            add(launchNode(1750L) {
+                val t0 = System.currentTimeMillis()
+                val audioItems = PivaExpandedVerticalsSearchEngine.fetchGlobalAudioAndMusicIndex(
+                    rawQuery = rawQuery,
+                    coreSubject = coreSubject,
+                    nodeWeight = 1.10
+                )
+                LiveNodeBundle(
+                    audioItems = audioItems,
+                    telemetry = NodeTelemetry(
+                        nodeId = "global_audio_hub",
+                        nodeName = "Global Audio & Podcasts (iTunes, Openverse, Archive)",
+                        latencyMs = System.currentTimeMillis() - t0,
+                        resultCount = audioItems.size,
+                        isLiveInternet = true,
+                        status = if (audioItems.isNotEmpty()) "LIVE" else "EMPTY"
+                    )
+                )
+            })
+            add(launchNode(1750L) {
+                val t0 = System.currentTimeMillis()
+                val dataItems = PivaExpandedVerticalsSearchEngine.fetchGlobalDataAndStatsIndex(
+                    rawQuery = rawQuery,
+                    coreSubject = coreSubject,
+                    nodeWeight = 1.15
+                )
+                LiveNodeBundle(
+                    openData = dataItems,
+                    telemetry = NodeTelemetry(
+                        nodeId = "global_data_stats_hub",
+                        nodeName = "Global Data & Statistics (World Bank, IMF, Kaggle, HF)",
+                        latencyMs = System.currentTimeMillis() - t0,
+                        resultCount = dataItems.size,
+                        isLiveInternet = true,
+                        status = if (dataItems.isNotEmpty()) "LIVE" else "EMPTY"
+                    )
+                )
+            })
+            if (allowCodingNodes || allowGitHubEntityProbe) {
+                add(launchNode(1700L) {
+                    val t0 = System.currentTimeMillis()
+                    val (codeWebs, codeRefs) = PivaExpandedVerticalsSearchEngine.fetchCrossMatchedCodeTutorialsAndDocs(
+                        rawQuery = rawQuery,
+                        coreSubject = coreSubject,
+                        nodeWeight = 1.25
+                    )
+                    LiveNodeBundle(
+                        websites = codeWebs,
+                        codeRepos = codeRefs,
+                        telemetry = NodeTelemetry(
+                            nodeId = "cross_matched_code_hub",
+                            nodeName = "Code Tutorials & Docs (W3Schools, MDN, GFG, Tutorialspoint)",
+                            latencyMs = System.currentTimeMillis() - t0,
+                            resultCount = codeWebs.size + codeRefs.size,
+                            isLiveInternet = true,
+                            status = if (codeWebs.isNotEmpty() || codeRefs.isNotEmpty()) "LIVE" else "EMPTY"
+                        )
+                    )
+                })
             }
             if (isEnabled("open_knowledge_lexicon")) {
-                add(launchNode(1050L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) })
+                add(launchNode(1200L) { fetchOpenKnowledgeAndLexicon(rawQuery, coreSubject, weightOf("open_knowledge_lexicon")) })
             }
             if (isEnabled("reddit_community_web") && !isHealthQuery) {
-                add(launchNode(1200L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
+                add(launchNode(1550L) { fetchRedditAndCommunityWebIndex(rawQuery, coreSubject, weightOf("reddit_community_web")) })
             }
+            if (!isHealthQuery) {
+                add(launchNode(1350L) { fetchTwitterLinkedInSocialGraph(rawQuery, coreSubject, weightOf("social_twitter_linkedin_hub")) })
+            }
+            // 8. Global-Scale Entity, Official Social Media & Common Crawl 30M+ Domain Index
+            add(launchNode(1250L) {
+                val (bundle, globalSocials) = PivaGlobalScaleIndexConnector.fetchGlobalScaleWebAndSocialIndex(
+                    rawQuery = rawQuery,
+                    coreSubject = coreSubject,
+                    nodeWeight = 1.22
+                )
+                bundle.copy(socialPosts = globalSocials)
+            })
         }
 
         expectedNodes = jobs.size
         if (completedNodes.get() >= expectedNodes) quorumReady.complete(Unit)
 
-        // Adaptive Fast Quorum Early-Flush: returns as soon as core web lands (max 1450ms ceiling for ultra-fast display!)
-        val hitQuorumEarly = withTimeoutOrNull(1450L) {
+        // Ultra-Fast Adaptive Quorum Early-Flush: displays live Web results in ~520ms (max 980ms ceiling)
+        val hitQuorumEarly = withTimeoutOrNull(980L) {
             quorumReady.await()
             true
         } ?: false
         if (hitQuorumEarly && jobs.any { it.isActive }) {
-            val remainingBudget = (1450L - (System.currentTimeMillis() - startTs)).coerceIn(0L, 120L)
+            val remainingBudget = (980L - (System.currentTimeMillis() - startTs)).coerceIn(0L, 45L)
             if (remainingBudget > 10L) delay(remainingBudget)
+        }
+        jobs.forEach { if (it.isActive) it.cancel() }
+        collected.toList()
+    }
+
+    /**
+     * Stage-3A Non-Blocking Rich Media & Multi-Source Vertical Backfill (full 3,200ms budget).
+     * Because Stage 2 flushes Web results in <980ms for instant speed, slower live media/vertical APIs
+     * (Images, Videos, Openverse/PeerTube, News/GDELT, Q&A, Books, Audio/Podcasts, Open Data, Scholar & Social)
+     * run to full completion here and seamlessly enrich the live search screen + AI summarizer!
+     */
+    suspend fun fetchRichMediaAndVerticalBackfill(
+        rawQuery: String,
+        existingImagesCount: Int,
+        existingVideosCount: Int,
+        existingNewsCount: Int,
+        existingQaCount: Int,
+        existingBooksCount: Int,
+        existingAudioCount: Int,
+        existingDataCount: Int,
+        existingScholarCount: Int,
+        existingSocialCount: Int,
+        regionFilter: com.example.data.SearchRegionFilter = com.example.data.SearchRegionFilter.GLOBAL
+    ): List<LiveNodeBundle> = coroutineScope {
+        val coreSubject = Bm25RankingEngine.extractCoreSubject(rawQuery)
+        val collected = java.util.concurrent.ConcurrentLinkedQueue<LiveNodeBundle>()
+
+        fun launchBackfill(timeoutMs: Long, block: suspend () -> LiveNodeBundle?) = launch(Dispatchers.IO) {
+            val res = withTimeoutOrNull(timeoutMs) { runCatching { block() }.getOrNull() }
+            if (res != null) collected.add(res)
+        }
+
+        val jobs = buildList {
+            if (existingImagesCount < 24) {
+                add(launchBackfill(3100L) { fetchWikimediaImages(rawQuery, coreSubject, 1.25) })
+            }
+            if (existingVideosCount < 16) {
+                add(launchBackfill(3100L) { fetchLiveVideos(rawQuery, coreSubject, 1.25) })
+            }
+            if (existingImagesCount < 24 || existingVideosCount < 16) {
+                add(launchBackfill(2900L) { fetchOpenverseAndPeerTubeGlobalMedia(rawQuery, coreSubject, 1.22) })
+            }
+            if (existingNewsCount < 12) {
+                add(launchBackfill(2600L) { fetchGlobalGdeltLiveNewsAndMedia(rawQuery, coreSubject, 1.2) })
+                add(launchBackfill(2600L) { fetchLiveNewsAndDispatches(rawQuery, coreSubject, 1.18) })
+                add(launchBackfill(2600L) {
+                    val t0 = System.currentTimeMillis()
+                    val newsRss = PivaExpandedVerticalsSearchEngine.fetchGlobalLiveNewsRssWire(
+                        rawQuery = rawQuery,
+                        coreSubject = coreSubject,
+                        nodeWeight = 1.18
+                    )
+                    LiveNodeBundle(
+                        newsItems = newsRss,
+                        telemetry = NodeTelemetry(
+                            nodeId = "global_live_news_rss_backfill",
+                            nodeName = "Global News RSS Wire",
+                            latencyMs = System.currentTimeMillis() - t0,
+                            resultCount = newsRss.size,
+                            isLiveInternet = true,
+                            status = if (newsRss.isNotEmpty()) "LIVE" else "EMPTY"
+                        )
+                    )
+                })
+            }
+            if (existingQaCount < 8) {
+                add(launchBackfill(2600L) {
+                    val t0 = System.currentTimeMillis()
+                    val qa = PivaExpandedVerticalsSearchEngine.fetchGlobalLiveQaDiscussions(rawQuery, coreSubject, 1.18)
+                    LiveNodeBundle(
+                        qaDiscussions = qa,
+                        telemetry = NodeTelemetry(
+                            nodeId = "global_qa_backfill",
+                            nodeName = "Global Q&A (StackOverflow, Reddit, Quora, HN)",
+                            latencyMs = System.currentTimeMillis() - t0,
+                            resultCount = qa.size,
+                            isLiveInternet = true,
+                            status = if (qa.isNotEmpty()) "LIVE" else "EMPTY"
+                        )
+                    )
+                })
+            }
+            if (existingBooksCount < 8) {
+                add(launchBackfill(2600L) {
+                    val t0 = System.currentTimeMillis()
+                    val books = PivaExpandedVerticalsSearchEngine.fetchGlobalBooksIndex(rawQuery, coreSubject, 1.15)
+                    LiveNodeBundle(
+                        books = books,
+                        telemetry = NodeTelemetry(
+                            nodeId = "global_books_backfill",
+                            nodeName = "Global Books (Open Library, Google Books, Gutenberg)",
+                            latencyMs = System.currentTimeMillis() - t0,
+                            resultCount = books.size,
+                            isLiveInternet = true,
+                            status = if (books.isNotEmpty()) "LIVE" else "EMPTY"
+                        )
+                    )
+                })
+            }
+            if (existingAudioCount < 8) {
+                add(launchBackfill(2600L) {
+                    val t0 = System.currentTimeMillis()
+                    val audio = PivaExpandedVerticalsSearchEngine.fetchGlobalAudioAndMusicIndex(rawQuery, coreSubject, 1.15)
+                    LiveNodeBundle(
+                        audioItems = audio,
+                        telemetry = NodeTelemetry(
+                            nodeId = "global_audio_backfill",
+                            nodeName = "Global Audio & Podcasts",
+                            latencyMs = System.currentTimeMillis() - t0,
+                            resultCount = audio.size,
+                            isLiveInternet = true,
+                            status = if (audio.isNotEmpty()) "LIVE" else "EMPTY"
+                        )
+                    )
+                })
+            }
+            if (existingDataCount < 8) {
+                add(launchBackfill(2600L) {
+                    val t0 = System.currentTimeMillis()
+                    val data = PivaExpandedVerticalsSearchEngine.fetchGlobalDataAndStatsIndex(rawQuery, coreSubject, 1.15)
+                    LiveNodeBundle(
+                        openData = data,
+                        telemetry = NodeTelemetry(
+                            nodeId = "global_data_backfill",
+                            nodeName = "Global Open Data & Statistics",
+                            latencyMs = System.currentTimeMillis() - t0,
+                            resultCount = data.size,
+                            isLiveInternet = true,
+                            status = if (data.isNotEmpty()) "LIVE" else "EMPTY"
+                        )
+                    )
+                })
+            }
+            if (existingScholarCount < 6) {
+                add(launchBackfill(2500L) { fetchOpenAlexAcademicGraph(rawQuery, coreSubject, 1.15) })
+                add(launchBackfill(2500L) { fetchArxivAcademicPreprints(rawQuery, coreSubject, 1.12) })
+            }
+            if (existingSocialCount < 8) {
+                add(launchBackfill(2600L) {
+                    val (bundle, socials) = PivaGlobalScaleIndexConnector.fetchGlobalScaleWebAndSocialIndex(
+                        rawQuery = rawQuery,
+                        coreSubject = coreSubject,
+                        nodeWeight = 1.22
+                    )
+                    bundle.copy(socialPosts = socials)
+                })
+                add(launchBackfill(2600L) { fetchTwitterLinkedInSocialGraph(rawQuery, coreSubject, 1.15) })
+            }
+            add(launchBackfill(2600L) {
+                fetchMasterDirectory230LivePosts(
+                    rawQuery = rawQuery,
+                    coreSubject = coreSubject,
+                    regionFilter = regionFilter,
+                    weight = 1.24
+                )
+            })
+        }
+
+        withTimeoutOrNull(3350L) {
+            jobs.forEach { it.join() }
         }
         jobs.forEach { if (it.isActive) it.cancel() }
         collected.toList()

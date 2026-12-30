@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.icons.PivaIcons
 import android.annotation.SuppressLint
 import android.speech.tts.TextToSpeech
 import android.webkit.WebView
@@ -531,7 +532,7 @@ private fun DiscoverRssTab(
                                 AssistChip(
                                     onClick = { onAskAi("Summarize and explain the context of this live news story: \"${item.title}\" (${item.url}). Summary: ${item.summary}") },
                                     label = { Text("Ask AI") },
-                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, null, Modifier.size(14.dp)) }
+                                    leadingIcon = { Icon(PivaIcons.PivaAi, null, Modifier.size(14.dp)) }
                                 )
                             }
                         }
@@ -700,7 +701,7 @@ private fun SplitWebPane(
             val splitCrashTick by SafeWebViewSupport.rendererCrashCountFlow.collectAsState()
             val splitStateVersion by SafeWebViewSupport.rendererStateVersionFlow.collectAsState()
             val splitRendererUnsafe = remember(splitCrashTick, splitStateVersion, renderCrashed) {
-                SafeWebViewSupport.isWebViewRendererUnsafe() || renderCrashed
+                !SafeWebViewSupport.isSecondaryWebViewAllowed() || renderCrashed
             }
             if (splitRendererUnsafe) {
                 CrashFreeNativeWebPane(
@@ -867,7 +868,7 @@ private fun ResearchSpacesTab(
                                     onAskAi("Synthesize an executive research brief from my Space '${activeSpace.name}':\n\n$md")
                                 }
                             ) {
-                                Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp))
+                                Icon(PivaIcons.PivaAi, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Ask AI Across Space")
                             }
@@ -1489,7 +1490,7 @@ private fun MarketsDictionaryTranslateTab(
                         },
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
+                        Icon(PivaIcons.PivaAi, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Translate Live to $targetLang")
                     }

@@ -1,0 +1,1628 @@
+# MASTER PROMPT: Build an Advanced AI-Powered Query Understanding, Search Intent Recognition, Semantic Search and Intelligent Ranking System
+
+## 1. Project Objective
+
+I am developing an advanced search engine and browser with an integrated web crawler, AI summarizer, chatbot, image search, video search and public social media content discovery.
+
+One of the biggest problems in my current search engine is that it sometimes displays results that contain the user's search terms but do not actually answer the user's intended query.
+
+For example:
+
+When someone searches for:
+
+**India**
+
+The search engine may display:
+- The latest social media posts mentioning India.
+- Recent news articles about Indian celebrities.
+- Cricket discussions.
+- Random posts containing the word India.
+
+However, the user might simply want detailed information about the country India, including geography, history, population, economy, government, culture and other general information.
+
+This is an incorrect search-intent interpretation.
+
+Another example:
+
+| User query | Expected search behavior |
+|---|---|
+| India | Comprehensive country overview |
+| India latest news | Recent news articles |
+| India history | Historical information |
+| India population | Population statistics |
+| India economy | Economic information |
+| India images | Relevant images |
+| India videos | Relevant videos |
+| India Reddit posts | Relevant public discussions |
+| India vs China | Detailed comparison |
+| India tourism | Travel information |
+| India government | Government information |
+| India cricket today | Current cricket information |
+
+The search engine must understand what the user actually wants before selecting and ranking results.
+
+**My primary objective is to develop a highly intelligent query-understanding system that minimizes incorrect interpretations, irrelevant results, unsupported AI answers and hallucinations.**
+
+Do not simply add another chatbot or language model. Build a complete search-intelligence layer that works with my existing crawler, search index, AI summarizer and browser.
+
+I already have Firebase Authentication and Google Cloud Console configured. Preserve my existing infrastructure and inspect the existing application before modifying it.
+
+---
+
+# 2. Core Problems That Must Be Solved
+
+The implementation must solve these problems:
+
+### Problem 1: Incorrect search intent
+
+The system interprets a general country or company name as a request for recent news or social media content.
+
+### Problem 2: Keyword-based search limitations
+
+The search engine matches the exact words without understanding the meaning and context of the query.
+
+### Problem 3: Irrelevant content ranking
+
+A recent document containing the search term can appear above a more relevant authoritative reference page.
+
+### Problem 4: Lack of indexed information
+
+The crawler may not have enough information about a particular topic to generate a detailed answer.
+
+### Problem 5: AI hallucinations
+
+The AI may generate information that does not exist in the retrieved documents.
+
+### Problem 6: Ambiguous queries
+
+Words such as Apple, Jordan, Mercury, Java and Python can refer to multiple entities or concepts.
+
+### Problem 7: Poor result diversity
+
+A general query may produce many nearly identical articles instead of covering the different important aspects of a subject.
+
+### Problem 8: Incorrect freshness handling
+
+The ranking system gives recent content excessive priority even when the user's query does not require current information.
+
+### Problem 9: Inadequate source verification
+
+The search engine may select unreliable, outdated or unrelated content.
+
+### Problem 10: No reliable fallback
+
+When the crawler has limited information, the system may produce an apparently complete answer instead of communicating its knowledge limitations.
+
+---
+
+# 3. OPEN-SOURCE QUERY UNDERSTANDING AND INTENT CLASSIFICATION
+
+Investigate and evaluate these projects.
+
+### A. SetFit
+
+GitHub:
+https://github.com/huggingface/setfit
+
+Purpose:
+Few-shot text classification and intent detection.
+
+Use SetFit to classify search queries into categories such as:
+
+- General informational.
+- Country overview.
+- Company overview.
+- Latest news.
+- Educational.
+- Historical.
+- Financial.
+- Statistical.
+- Comparative.
+- Navigational.
+- Transactional.
+- Commercial.
+- Image search.
+- Video search.
+- Social media search.
+- Academic research.
+- Technical.
+- Local discovery.
+- Real-time information.
+
+The main advantage is that the classifier can be trained using a relatively small labeled query dataset.
+
+Investigate its multilingual support and available pretrained sentence-transformer models.
+
+### B. fastText
+
+GitHub:
+https://github.com/facebookresearch/fastText
+
+Purpose:
+Lightweight text classification and representation.
+
+Use it as a fast initial query classifier where performance and low resource consumption matter.
+
+Evaluate whether it can classify common query types before invoking more expensive AI models.
+
+### C. GLiNER
+
+GitHub:
+https://github.com/urchade/GLiNER
+
+Purpose:
+Zero-shot named entity recognition.
+
+Use it to identify:
+
+- Countries.
+- Cities.
+- Organizations.
+- Companies.
+- People.
+- Products.
+- Brands.
+- Financial instruments.
+- Currencies.
+- Locations.
+- Technologies.
+- Events.
+- Other named entities.
+
+The system must identify the type of entity represented by the user's search terms.
+
+### D. spaCy
+
+GitHub:
+https://github.com/explosion/spaCy
+
+Documentation:
+https://spacy.io/
+
+Investigate:
+
+- Named entity recognition.
+- Entity linking.
+- Text classification.
+- Lemmatization.
+- Phrase matching.
+- Dependency parsing.
+- Language processing.
+
+Use it to recognize entities, normalize queries and identify relationships between terms.
+
+### E. Sentence Transformers
+
+GitHub:
+https://github.com/UKPLab/sentence-transformers
+
+Purpose:
+Semantic representation and similarity.
+
+Use it to understand the meaning of user queries rather than relying exclusively on identical keywords.
+
+### Implementation requirement
+
+Build an intent-classification ensemble using:
+
+1. Deterministic query rules.
+2. A lightweight classifier such as SetFit or fastText.
+3. Named entity recognition.
+4. Semantic similarity.
+5. Context-aware LLM classification as a fallback.
+
+Do not send every query to an expensive LLM.
+
+The system should be capable of classifying simple queries locally and using a more powerful model for complicated or ambiguous queries.
+
+---
+
+# 4. ENTITY RECOGNITION AND ENTITY DISAMBIGUATION
+
+Investigate:
+
+GLiNER:
+https://github.com/urchade/GLiNER
+
+spaCy:
+https://github.com/explosion/spaCy
+
+Wikidata:
+https://www.wikidata.org/
+
+Wikidata API:
+https://www.wikidata.org/w/api.php
+
+Wikidata Query Service:
+https://query.wikidata.org/
+
+Wikimedia REST API:
+https://api.wikimedia.org/
+
+The system must identify the actual entity represented by a query.
+
+Examples:
+
+| Query | Entity interpretation |
+|---|---|
+| India | Country |
+| Apple | Company, fruit or product context |
+| Jordan | Country, person or brand |
+| Mercury | Chemical element, planet or other entity |
+| Java | Programming language or geographical location |
+| Python | Programming language or animal |
+| Tesla | Company or Nikola Tesla |
+| Amazon | Company or geographical region |
+
+Implement entity disambiguation using:
+
+- Entity types.
+- Entity descriptions.
+- Known aliases.
+- Geographic relationships.
+- Knowledge graph relationships.
+- Query context.
+- Related terms.
+- Historical user-session context where appropriate.
+
+For ambiguous queries, do not make an unsupported assumption.
+
+When the likely intent is unclear, display useful entity choices or a mixed, clearly separated result layout instead of silently committing to one interpretation.
+
+For broad but recognizable entity searches, provide a useful overview without forcing users to enter more keywords.
+
+---
+
+# 5. BUILD A STRUCTURED SEARCH INTENT TAXONOMY
+
+Create a comprehensive intent taxonomy.
+
+Every query must be assigned one or more appropriate search intents.
+
+Suggested categories:
+
+### General information
+- Country information.
+- City information.
+- Company overview.
+- Person profile.
+- Product information.
+- Organization information.
+- General topics.
+- Definitions.
+- Explanations.
+
+### Educational information
+- Tutorials.
+- Learning resources.
+- Educational articles.
+- Research papers.
+- Technical documentation.
+- Academic topics.
+- Course information.
+
+### Time-sensitive information
+- Latest news.
+- Breaking news.
+- Current events.
+- Today's updates.
+- Live market information.
+- Current weather.
+- Current sports results.
+- Current company prices.
+
+### Financial information
+- Stock information.
+- Company financials.
+- Economic indicators.
+- Cryptocurrency.
+- Foreign exchange.
+- Financial definitions.
+- Investment research.
+- Dividend information.
+
+### Media discovery
+- Images.
+- Videos.
+- Audio.
+- Podcasts.
+- Music information.
+
+### Social content
+- Reddit posts.
+- Public discussions.
+- Mastodon posts.
+- YouTube discussions.
+- Public blog comments.
+- Social media trends.
+
+### Specialized search
+- Shopping.
+- Travel.
+- Local businesses.
+- Medical and health information.
+- Legal information.
+- Scientific research.
+- Programming.
+- Real-time data.
+- Comparisons.
+- Navigation to websites.
+
+Allow multi-label classification.
+
+For example:
+
+"India economy latest data"
+
+Should be classified as:
+
+- Main entity: India.
+- Entity type: Country.
+- Topic: Economy.
+- Intent: Statistical and informational.
+- Freshness requirement: High for requested latest data.
+- Preferred results: Economic datasets and reliable reports.
+
+Do not force every query into a single category.
+
+---
+
+# 6. BUILD A STRUCTURED QUERY UNDERSTANDING ENGINE
+
+Create a separate service between the search frontend and the retrieval system.
+
+It should perform:
+
+1. Query normalization.
+2. Spelling correction.
+3. Language detection.
+4. Entity recognition.
+5. Entity disambiguation.
+6. Intent classification.
+7. Topic identification.
+8. Freshness detection.
+9. Content-type selection.
+10. Geographic interpretation.
+11. Query decomposition.
+12. Query expansion.
+13. Retrieval strategy selection.
+14. Confidence estimation.
+
+### Required structured output
+
+For a query such as "India", the engine should produce a structured interpretation similar to:
+
+```json
+{
+  "original_query": "India",
+  "normalized_query": "India",
+  "language": "en",
+  "main_entity": {
+    "name": "India",
+    "type": "country",
+    "entity_id": null
+  },
+  "intents": [
+    {
+      "type": "informational",
+      "confidence": 0.95
+    }
+  ],
+  "topic": "country_overview",
+  "freshness": {
+    "required": false,
+    "priority": "low"
+  },
+  "content_preferences": {
+    "reference_pages": true,
+    "official_sources": true,
+    "statistics": true,
+    "news": false,
+    "social_posts": false
+  },
+  "suggested_subtopics": [
+    "geography",
+    "population",
+    "economy",
+    "history",
+    "government",
+    "culture",
+    "education",
+    "tourism"
+  ],
+  "search_mode": "general_information",
+  "ambiguity_detected": false
+}
+```
+
+This is an illustrative target schema. Do not hardcode these predictions for all queries. The system must generate the interpretation dynamically.
+
+Use validated structured outputs, schema checks and explicit fallback behavior.
+
+---
+
+# 7. QUERY REWRITING AND QUERY EXPANSION
+
+Investigate:
+
+LlamaIndex:
+https://github.com/run-llama/llama_index
+
+Haystack:
+https://github.com/deepset-ai/haystack
+
+LangGraph:
+https://github.com/langchain-ai/langgraph
+
+Firebase Genkit:
+https://github.com/firebase/genkit
+
+The system must improve the search query without changing its original meaning.
+
+Example:
+
+User enters:
+
+"India"
+
+Potential internal query expansions:
+
+- India country overview.
+- India geographical location.
+- India population.
+- India economy.
+- India history.
+- India government.
+- India culture.
+- India education.
+- India tourism.
+
+These are supporting queries for broad information discovery.
+
+For a query such as:
+
+"India cricket latest score"
+
+The system must not expand into general country information.
+
+It should identify the sports and live-information intent and route the query accordingly.
+
+### Query expansion requirements
+
+- Preserve the original user query.
+- Generate topic-specific variations.
+- Use synonyms and entity aliases.
+- Use entity relationships.
+- Avoid irrelevant keyword expansion.
+- Detect contradictory expansions.
+- Limit the number of generated queries.
+- Use query decomposition for complex questions.
+- Do not let generated expansions override explicit user intent.
+
+Evaluate expansion quality using retrieved-result relevance, not merely the number of generated queries.
+
+---
+
+# 8. SEMANTIC SEARCH AND RELEVANCE RERANKING
+
+Investigate these projects and models.
+
+### A. BGE-M3
+
+Model:
+https://huggingface.co/BAAI/bge-m3
+
+Repository:
+https://github.com/FlagOpen/FlagEmbedding
+
+Use for:
+- Dense semantic retrieval.
+- Sparse retrieval.
+- Multilingual search.
+- Long-document retrieval.
+- Hybrid information retrieval.
+
+### B. BGE Reranker v2 M3
+
+Model:
+https://huggingface.co/BAAI/bge-reranker-v2-m3
+
+Use for:
+- Query-document relevance scoring.
+- Reranking candidate documents.
+- Removing irrelevant keyword-matched results.
+
+### C. Sentence Transformers Cross-Encoders
+
+Documentation:
+https://www.sbert.net/examples/cross_encoder/applications/README.html
+
+Models:
+https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2
+
+Use for:
+- Comparing queries with retrieved documents.
+- Estimating document relevance.
+- Reranking the highest-ranking candidate results.
+
+### D. OpenSearch
+
+Repository:
+https://github.com/opensearch-project/OpenSearch
+
+Hybrid search:
+https://docs.opensearch.org/latest/search-plugins/hybrid-search/
+
+Reciprocal Rank Fusion:
+https://docs.opensearch.org/latest/vector-search/ai-search/hybrid-search/rrf/
+
+Use OpenSearch for the primary retrieval system.
+
+### Required retrieval architecture
+
+Implement:
+
+1. BM25 keyword retrieval.
+2. Dense vector retrieval.
+3. Sparse semantic retrieval where supported.
+4. Hybrid result combination.
+5. Cross-encoder reranking.
+6. Intent-specific ranking.
+7. Result diversity.
+8. Quality and source checks.
+
+Do not depend on a single semantic score.
+
+Do not assume lexical and vector scores share the same scale.
+
+Use Reciprocal Rank Fusion or a validated score-normalization approach to combine rankings.
+
+Rerank only a manageable top candidate set to control latency and computational cost.
+
+---
+
+# 9. INTENT-AWARE SEARCH RANKING ALGORITHM
+
+This is a critical requirement.
+
+The ranking engine must not use the same ranking formula for every query.
+
+It must dynamically select a ranking profile based on the classified intent.
+
+### General informational ranking
+
+Prioritize:
+
+- Subject relevance.
+- Entity match.
+- Source reliability.
+- Topic coverage.
+- Content completeness.
+- Document quality.
+- Semantic similarity.
+
+Do not automatically prioritize recent publication dates.
+
+### News ranking
+
+Prioritize:
+
+- Query relevance.
+- Entity match.
+- Publication recency.
+- Source reliability.
+- Event relevance.
+- Update time.
+- Duplicate and syndicated article detection.
+
+Use the actual event date and publication date separately wherever possible.
+
+### Financial ranking
+
+Prioritize:
+
+- Exact financial entity.
+- Data source reliability.
+- Reporting period.
+- Data timestamp.
+- Financial metric match.
+- Original filings and official disclosures.
+
+### Image ranking
+
+Prioritize:
+
+- Visual similarity.
+- Subject relevance.
+- Image quality.
+- Original image page.
+- Alt text and captions.
+- Resolution.
+
+### Video ranking
+
+Prioritize:
+
+- Video subject relevance.
+- Title.
+- Description.
+- Transcript similarity.
+- Thumbnail relevance.
+- Original source.
+- Available publication date.
+
+### Social media ranking
+
+Prioritize:
+
+- Exact topic match.
+- Entity match.
+- Post relevance.
+- Author and source context.
+- Recency where requested.
+- Content quality.
+- Duplicate detection.
+
+### Academic ranking
+
+Prioritize:
+
+- Research-topic match.
+- Paper relevance.
+- Publication information.
+- Methodology.
+- Primary research sources.
+- Citation information where reliably available.
+
+### Example ranking implementation
+
+Build configurable scoring profiles rather than hardcoding a single universal score.
+
+Illustrative pseudocode:
+
+```python
+def score_result(query_intent, features):
+    if query_intent == "informational":
+        weights = {
+            "relevance": 0.35,
+            "entity_match": 0.20,
+            "authority": 0.20,
+            "coverage": 0.15,
+            "freshness": 0.10
+        }
+
+    elif query_intent == "news":
+        weights = {
+            "relevance": 0.30,
+            "entity_match": 0.15,
+            "authority": 0.15,
+            "coverage": 0.05,
+            "freshness": 0.35
+        }
+
+    else:
+        weights = get_intent_specific_weights(query_intent)
+
+    return sum(
+        weights[name] * normalize(features[name])
+        for name in weights
+    )
+```
+
+These values are initial experimental weights, not validated optimal coefficients.
+
+Tune them using real relevance judgments, offline ranking evaluation and A/B testing.
+
+The implementation must also prevent freshness from boosting irrelevant results above highly relevant documents.
+
+### Critical freshness requirement
+
+When a user enters:
+
+"India"
+
+The system must not treat the query as a latest-news request.
+
+When a user enters:
+
+"Latest India news"
+
+The system should activate the news-ranking profile and emphasize recent, relevant sources.
+
+Freshness must be derived from explicit intent and the type of information requested.
+
+Do not use publication date as a universal relevance signal.
+
+---
+
+# 10. BUILD A KNOWLEDGE GRAPH AND ENTITY RELATIONSHIP SYSTEM
+
+Investigate:
+
+Wikidata:
+https://www.wikidata.org/
+
+Wikidata API:
+https://www.wikidata.org/w/api.php
+
+Wikidata SPARQL:
+https://query.wikidata.org/
+
+Wikimedia REST API:
+https://api.wikimedia.org/
+
+Build a structured knowledge system containing:
+
+- Entity identities.
+- Entity types.
+- Entity aliases.
+- Entity descriptions.
+- Entity relationships.
+- Geographic relationships.
+- Parent and child entities.
+- Industry classifications.
+- Organization relationships.
+- Related topics.
+- Authoritative source references.
+
+Example:
+
+```json
+{
+  "entity": "India",
+  "type": "country",
+  "aliases": [
+    "Republic of India",
+    "Bharat"
+  ],
+  "relationships": [
+    {
+      "entity": "New Delhi",
+      "relation": "capital"
+    },
+    {
+      "entity": "South Asia",
+      "relation": "located_in"
+    },
+    {
+      "entity": "Indian Rupee",
+      "relation": "currency"
+    }
+  ],
+  "topics": [
+    "geography",
+    "population",
+    "economy",
+    "history",
+    "culture",
+    "government",
+    "education"
+  ]
+}
+```
+
+The implementation must use verified entity identifiers and relationships.
+
+Do not assume this example contains every relationship or is a complete authoritative entity record.
+
+### Knowledge graph requirements
+
+- Entity deduplication.
+- Alias resolution.
+- Relationship validation.
+- Entity linking.
+- Source attribution.
+- Update scheduling.
+- Conflicting entity information handling.
+- Ambiguity detection.
+
+Use the knowledge graph to improve search interpretation and retrieve related information.
+
+Do not use knowledge graph relationships to invent facts.
+
+---
+
+# 11. SOLVE THE INSUFFICIENT DATA PROBLEM
+
+My crawler currently has limited indexed information for certain topics.
+
+The AI must not pretend that the index contains complete information.
+
+Build a multi-level retrieval and fallback mechanism.
+
+### Level 1: Existing search index
+
+Search my own indexed:
+
+- Websites.
+- Articles.
+- News.
+- Documents.
+- Reference sources.
+- Social content.
+- Structured entity records.
+
+### Level 2: Authoritative external knowledge sources
+
+Investigate:
+
+Wikidata:
+https://www.wikidata.org/
+
+Wikimedia:
+https://www.wikipedia.org/
+
+World Bank Open Data:
+https://data.worldbank.org/
+
+United Nations Data:
+https://data.un.org/
+
+IMF Data:
+https://www.imf.org/en/Data
+
+India Open Government Data:
+https://www.data.gov.in/
+
+Use these according to the query type.
+
+Examples:
+
+- Country overview: encyclopedic and official reference material.
+- Population: census and demographic datasets.
+- GDP: World Bank, national statistical agencies and IMF datasets.
+- Government: official government sources.
+- History: reliable historical references.
+- Stock information: authorized exchange and market-data sources.
+
+### Level 3: Additional targeted retrieval
+
+When the existing index and structured knowledge sources provide insufficient information:
+
+- Discover additional relevant source pages.
+- Search permitted external APIs.
+- Read official data feeds.
+- Retrieve primary documents.
+- Add new URLs to the crawler queue when permitted.
+- Index the newly discovered sources.
+- Recalculate source coverage.
+
+Do not fabricate facts to fill information gaps.
+
+### Required coverage detection
+
+Create a coverage assessment system.
+
+For each query, estimate:
+
+- Number of relevant indexed sources.
+- Number of independent source domains.
+- Primary-source availability.
+- Topic completeness.
+- Document freshness.
+- Entity coverage.
+- Retrieval confidence.
+- Contradiction level.
+
+When information is insufficient, clearly indicate the limitation.
+
+Example:
+
+"We currently have limited indexed information about this topic. Here are the reliable sources currently available."
+
+Do not display an artificially complete AI answer based on a handful of weak or unrelated documents.
+
+---
+
+# 12. SEARCH RESULT DIVERSITY AND TOPIC COVERAGE
+
+Use a diversity algorithm such as:
+
+Maximum Marginal Relevance (MMR).
+
+References:
+https://github.com/castorini/pyserini
+
+Design a result-diversity system that avoids showing many near-identical documents.
+
+For general entity searches such as "India", the system should cover:
+
+- Country overview.
+- Geography.
+- Population.
+- Economy.
+- History.
+- Government.
+- Culture.
+- Education.
+- Tourism.
+- Major cities.
+
+However, do not force topic diversification for very specific searches.
+
+For example:
+
+"India GDP growth 2025"
+
+Should primarily show relevant economic and statistical sources.
+
+It should not force unrelated results about tourism, cricket or entertainment.
+
+### Result diversity requirements
+
+- Duplicate domain reduction where appropriate.
+- Near-duplicate content detection.
+- Topic clustering.
+- Subtopic grouping.
+- Result coverage measurement.
+- Relevance preservation.
+- Query-specific diversification.
+- Primary source prioritization when appropriate.
+
+Do not automatically penalize a domain simply because it has several highly relevant documents. Use diversity as a relevance-aware adjustment.
+
+---
+
+# 13. INTELLIGENT COUNTRY, COMPANY AND ENTITY OVERVIEW
+
+Broad entity searches deserve special treatment.
+
+For a search such as "India", create a country information overview using actual indexed and verified information.
+
+Suggested sections:
+
+1. General overview.
+2. Geography.
+3. Capital and major cities.
+4. Population and demographics.
+5. Government.
+6. Economy.
+7. History.
+8. Culture.
+9. Education.
+10. Healthcare.
+11. Infrastructure.
+12. Tourism.
+13. International relationships.
+14. Major industries.
+15. Latest news as a separate section.
+
+For company searches, relevant sections might include:
+
+- Company profile.
+- Business model.
+- Products and services.
+- Leadership.
+- Headquarters.
+- Financial performance.
+- Market position.
+- Competitors.
+- News and developments.
+- Financial reports.
+
+For people searches:
+
+- Identity.
+- Occupation.
+- Professional background.
+- Public achievements.
+- Verified biographical information.
+- Relevant publications and original sources.
+
+### Entity page generation requirements
+
+- Do not hardcode a country or company profile.
+- Generate it dynamically from retrieved information.
+- Cite the sources of individual facts.
+- Include reporting dates for statistics.
+- Identify conflicting information.
+- Separate evergreen information from current news.
+- Distinguish primary sources from secondary sources.
+- Allow users to explore each topic separately.
+
+---
+
+# 14. QUERY INTENT AND RESULT PRESENTATION
+
+The frontend should be able to change its result layout according to the detected intent.
+
+### General information query
+
+Show:
+
+- Entity overview.
+- Important topic sections.
+- Authoritative reference pages.
+- Related searches.
+- AI-generated summary with citations.
+- Separate latest-news section.
+
+### News query
+
+Show:
+
+- Latest relevant news.
+- Publication dates.
+- Event dates.
+- Source names.
+- Duplicate coverage grouping.
+- AI news summaries.
+
+### Image query
+
+Show:
+
+- Image grid.
+- Resolution.
+- Caption.
+- Original source page.
+- Similar images.
+
+### Video query
+
+Show:
+
+- Video thumbnails.
+- Titles.
+- Descriptions.
+- Duration.
+- Publication date.
+- Transcript-based relevance where available.
+
+### Social query
+
+Show:
+
+- Relevant public posts.
+- Platform name.
+- Author.
+- Publication date.
+- Original post link.
+- Engagement information only where reliably available.
+
+### Financial query
+
+Show:
+
+- Correct financial entity.
+- Relevant metrics.
+- Reporting period.
+- Data timestamp.
+- Original financial reports.
+- Clearly identified estimates versus reported values.
+
+The frontend must never display a general informational query as though it were a latest-news search.
+
+---
+
+# 15. REDUCE AI HALLUCINATION IN SEARCH ANSWERS
+
+Use the existing AI summarizer and chatbot only after relevant documents have been retrieved.
+
+Build a source-grounded response generation system.
+
+### Required process
+
+1. Understand user intent.
+2. Retrieve relevant documents.
+3. Rerank candidate documents.
+4. Identify supporting passages.
+5. Detect information gaps.
+6. Identify conflicting claims.
+7. Generate an answer.
+8. Verify important statements against their supporting passages.
+9. Attach citations.
+10. Return the result or indicate insufficient evidence.
+
+### Required hallucination controls
+
+- No unsupported numerical claims.
+- No fabricated citations.
+- No invented URLs.
+- No invented publication dates.
+- No mixing unrelated sources.
+- No use of irrelevant social media posts as factual references.
+- No presenting AI guesses as verified facts.
+- No presenting old statistics as current statistics.
+- No hiding conflicts between authoritative sources.
+- No claiming complete coverage when information is insufficient.
+
+For each generated answer, maintain an internal evidence structure:
+
+```json
+{
+  "claim": "The source reports this fact.",
+  "supporting_sources": [
+    {
+      "url": "https://example.com/source",
+      "document_id": "indexed-document-id",
+      "supporting_passage": "Original relevant source text"
+    }
+  ],
+  "verification_status": "supported",
+  "source_date": "2026-01-01"
+}
+```
+
+This is an illustrative schema.
+
+If verification fails, remove or rewrite the unsupported claim.
+
+If source evidence is insufficient, abstain rather than invent information.
+
+Do not claim that any model provides 100% hallucination-free answers. Instead, measure faithfulness and build mechanisms to reduce factual errors.
+
+---
+
+# 16. SEARCH QUERY EVALUATION AND BENCHMARKING
+
+Build a query evaluation dataset.
+
+Include:
+
+- Simple entity searches.
+- Ambiguous searches.
+- General informational searches.
+- Latest-news searches.
+- Statistical searches.
+- Financial searches.
+- Technical queries.
+- Educational queries.
+- Social searches.
+- Image and video searches.
+- Multilingual searches.
+- Misspelled queries.
+- Long conversational queries.
+
+### Example evaluation cases
+
+| Query | Expected interpretation | Incorrect behavior |
+|---|---|---|
+| India | Country overview | Random social posts |
+| Apple | Context-aware entity resolution | Assumes only the company |
+| India latest news | Recent India news | General country encyclopedia only |
+| India population | Demographics | Celebrity news |
+| Java programming | Programming information | Java island tourism |
+| Mercury element | Chemical information | Planetary news |
+| Python tutorial | Programming tutorial | Animal images |
+| NVIDIA stock today | Current financial information | General company biography |
+| India vs China economy | Economic comparison | Random country news |
+
+### Measure these metrics
+
+**Intent classification**
+- Accuracy.
+- Macro F1.
+- Per-class precision and recall.
+- Confusion matrix.
+- Calibration.
+
+**Search relevance**
+- Precision@5.
+- Precision@10.
+- Recall@K.
+- Mean Reciprocal Rank.
+- NDCG@5.
+- NDCG@10.
+
+**Hallucination and factuality**
+- Citation correctness.
+- Source attribution accuracy.
+- Claim-support accuracy.
+- Unsupported claim rate.
+- Numerical accuracy.
+- Abstention correctness.
+
+**Search quality**
+- Topic coverage.
+- Duplicate-result rate.
+- Search latency.
+- Freshness accuracy.
+- Entity-resolution accuracy.
+- User feedback.
+
+Use human-labeled search examples and continuously evaluate changes before deploying them.
+
+---
+
+# 17. INTEGRATION WITH MY EXISTING APPLICATION
+
+I already have an existing search engine, crawler, summarizer, Firebase Authentication and Google Cloud project.
+
+Preserve the current application.
+
+Before implementation:
+
+1. Inspect the complete current repository.
+2. Identify the current programming language.
+3. Identify the frontend and backend framework.
+4. Inspect existing OpenSearch or other indexing systems.
+5. Inspect the crawler and extraction architecture.
+6. Inspect current ranking algorithms.
+7. Review AI summarization integrations.
+8. Inspect Firebase Authentication.
+9. Review Google Cloud deployment configuration.
+10. Identify reusable services.
+
+Do not blindly replace existing functionality.
+
+### Recommended technology combination
+
+| Component | Suggested technology |
+|---|---|
+| Fast intent classification | SetFit or fastText |
+| Entity recognition | GLiNER |
+| Entity linking | spaCy + Wikidata |
+| Query embeddings | BGE-M3 |
+| Query rewriting | LlamaIndex / Genkit |
+| Query orchestration | LangGraph or Genkit |
+| Keyword retrieval | OpenSearch BM25 |
+| Vector retrieval | OpenSearch vector search |
+| Hybrid retrieval | OpenSearch hybrid search + RRF |
+| Reranking | BGE Reranker v2 M3 |
+| Result diversification | MMR |
+| Knowledge enrichment | Wikidata and reliable structured datasets |
+| Answer generation | Existing AI model through Firebase Genkit |
+| Authentication | Existing Firebase Authentication |
+| Backend | Existing backend / Google Cloud Run |
+| Monitoring | Google Cloud Logging and Monitoring |
+
+This is a suggested stack, not a requirement to introduce every library. Select the smallest combination that meets the requirements.
+
+---
+
+# 18. API AND DATA STRUCTURE
+
+Create a dedicated query-understanding endpoint.
+
+Example:
+
+`POST /api/search/understand`
+
+Request:
+
+```json
+{
+  "query": "India",
+  "language": "en",
+  "requested_category": "all",
+  "session_context": null
+}
+```
+
+Response:
+
+```json
+{
+  "normalized_query": "India",
+  "entity": {
+    "name": "India",
+    "type": "country",
+    "entity_id": null
+  },
+  "intents": [
+    {
+      "name": "informational",
+      "confidence": 0.95
+    }
+  ],
+  "search_profile": "country_overview",
+  "freshness_required": false,
+  "content_filters": {
+    "include": [
+      "reference",
+      "official_source",
+      "statistics",
+      "educational"
+    ],
+    "exclude_from_primary_results": [
+      "irrelevant_news",
+      "unrelated_social_posts"
+    ]
+  },
+  "subtopics": [
+    "geography",
+    "population",
+    "economy",
+    "history",
+    "government",
+    "culture"
+  ]
+}
+```
+
+Create separate endpoints as appropriate:
+
+- `/api/search/understand`
+- `/api/search/retrieve`
+- `/api/search/rerank`
+- `/api/search/overview`
+- `/api/search/coverage`
+- `/api/search/suggestions`
+- `/api/search/feedback`
+
+These routes are suggested interfaces. Adapt them to the existing project architecture.
+
+Never expose internal model keys, OpenSearch credentials or privileged source access in the frontend.
+
+---
+
+# 19. PERFORMANCE AND SCALABILITY
+
+The query understanding system must not make search unnecessarily slow.
+
+Implement:
+
+- Lightweight first-stage classification.
+- Model inference batching where useful.
+- Query-result caching.
+- Entity-resolution caching.
+- Embedding caching.
+- Reusable document embeddings.
+- Asynchronous knowledge enrichment.
+- Top-K reranking rather than reranking the entire index.
+- Model quantization where appropriate.
+- CPU-friendly fallback models.
+- Request timeouts.
+- Rate limits.
+- Model monitoring.
+- Error recovery.
+- Controlled autoscaling.
+
+Do not run large LLMs for every simple search query.
+
+For example, a single-word query such as "India" should be resolved efficiently using entity recognition, lightweight intent classification and known entity metadata.
+
+Only invoke more expensive reasoning for queries that require it.
+
+---
+
+# 20. REQUIRED DEVELOPMENT PHASES
+
+### Phase 1: Audit
+
+Inspect the existing search engine, indexing system, crawler, database, authentication, AI integrations and frontend.
+
+Report the current problems before making changes.
+
+### Phase 2: Query understanding
+
+Implement:
+
+- Normalization.
+- Intent classification.
+- Entity recognition.
+- Entity disambiguation.
+- Freshness detection.
+- Content-type routing.
+- Confidence estimation.
+
+### Phase 3: Retrieval improvements
+
+Implement:
+
+- BM25.
+- Semantic retrieval.
+- Hybrid retrieval.
+- Query expansion.
+- Candidate reranking.
+- Intent-specific ranking.
+
+### Phase 4: Knowledge coverage
+
+Implement:
+
+- Entity information.
+- Knowledge graph.
+- External authoritative sources.
+- Query-specific fallback.
+- Coverage detection.
+- Missing-information handling.
+
+### Phase 5: Result presentation
+
+Implement:
+
+- Entity overview.
+- Topic sections.
+- Intent-specific search tabs.
+- Relevant sources.
+- AI summaries.
+- Separate latest-news sections.
+- Related searches.
+
+### Phase 6: AI factuality
+
+Implement:
+
+- Source-grounded answer generation.
+- Claim verification.
+- Citation validation.
+- Conflicting information detection.
+- Insufficient-evidence handling.
+
+### Phase 7: Testing
+
+Evaluate all the query categories and edge cases.
+
+Build automated regression tests to prevent the system from returning unrelated results after changes to classification, retrieval or ranking.
+
+### Phase 8: Deployment
+
+Integrate the implementation into the existing Firebase and Google Cloud infrastructure.
+
+Include monitoring, usage controls, security checks and deployment instructions.
+
+---
+
+# 21. CRITICAL ACCEPTANCE TESTS
+
+The system must pass these tests before considering the implementation complete.
+
+### Test 1: General country search
+
+Input:
+
+`India`
+
+Expected:
+- Recognize India as a country.
+- Display a comprehensive country overview.
+- Prioritize relevant reference and authoritative sources.
+- Show geography, economy, history, population and other important information.
+- Put latest news in a separate section.
+- Do not prioritize irrelevant social posts.
+
+### Test 2: Explicit news search
+
+Input:
+
+`Latest India news`
+
+Expected:
+- Recognize current-news intent.
+- Prioritize recent and relevant news.
+- Display publication dates and original sources.
+- Avoid unrelated country-reference pages as the main results.
+
+### Test 3: Financial information
+
+Input:
+
+`NVIDIA financial results`
+
+Expected:
+- Identify NVIDIA as a company.
+- Retrieve financial reports and appropriate financial information.
+- Preserve reporting periods.
+- Distinguish reported figures from estimates.
+- Avoid unrelated technology news dominating the results.
+
+### Test 4: Ambiguous entity
+
+Input:
+
+`Apple`
+
+Expected:
+- Detect possible entity ambiguity.
+- Use reliable context to rank likely meanings.
+- Provide separate choices or categories when necessary.
+- Avoid assuming the wrong entity without evidence.
+
+### Test 5: Specific demographic query
+
+Input:
+
+`India population latest data`
+
+Expected:
+- Identify demographic and freshness requirements.
+- Retrieve suitable statistical sources.
+- Preserve the reporting period.
+- Identify the data publisher.
+- Avoid random social posts.
+
+### Test 6: General informational query with limited data
+
+Input:
+
+A topic for which my existing index has very few documents.
+
+Expected:
+- Detect insufficient source coverage.
+- Use permitted external knowledge sources where available.
+- Display available original sources.
+- Clearly state information limitations.
+- Do not generate unsupported details.
+
+### Test 7: Social search
+
+Input:
+
+`Reddit discussions about artificial intelligence`
+
+Expected:
+- Recognize social discovery intent.
+- Search the appropriate public-post index or authorized API.
+- Display relevant discussions with original links.
+- Do not show general encyclopedia articles as the primary results.
+
+### Test 8: Mixed query
+
+Input:
+
+`India economy latest data and history`
+
+Expected:
+- Identify multiple topics.
+- Retrieve economic datasets and historical reference information.
+- Keep current statistical data separate from historical descriptions.
+- Avoid treating everything as a single news query.
+
+### Test 9: Semantic matching
+
+Input:
+
+`Why do prices increase over time?`
+
+Expected:
+- Understand that the underlying topic is inflation.
+- Retrieve relevant explanatory documents even when they do not use exactly the same words.
+- Rank meaningful educational information above pages that only contain a few matching terms.
+
+### Test 10: Unsupported AI answer
+
+Input:
+
+A question where retrieved sources do not provide the requested information.
+
+Expected:
+- Avoid guessing.
+- Explain that the available sources do not establish the answer.
+- Show relevant sources or suggest a more targeted search.
+- Never invent citations or statistics.
+
+---
+
+# 22. FINAL EXPECTATIONS
+
+I do not want a simple query classifier, a chatbot response or a basic search filter.
+
+I want a complete AI-powered search intelligence system that understands user intent and retrieves the correct information.
+
+The system must:
+
+1. Understand what users are searching for.
+2. Recognize entities and their meanings.
+3. Identify multiple search intents.
+4. Distinguish general information from current news.
+5. Detect whether freshness is necessary.
+6. Generate contextually appropriate query expansions.
+7. Retrieve information using both lexical and semantic search.
+8. Rank results based on user intent.
+9. Filter irrelevant content.
+10. Improve topic coverage and result diversity.
+11. Retrieve authoritative information when available.
+12. Identify insufficient indexed information.
+13. Prevent unsupported AI-generated answers.
+14. Provide accurate source citations.
+15. Display results in an appropriate layout.
+16. Maintain good performance and scalability.
+17. Work with the existing crawler, summarizer, chatbot, Firebase and Google Cloud infrastructure.
+
+## MOST IMPORTANT INSTRUCTION
+
+**Do not optimize the search engine merely to find pages containing the user's keywords. Optimize it to find pages that satisfy the user's actual information requirement.**
+
+For example, searching for "India" should not automatically mean that the user wants today's news about India.
+
+Understand the entity, determine the likely intent, evaluate the available evidence, select the right retrieval strategy, rank the most useful information and present it in a structured way.
+
+Do not promise 100% accuracy. Instead, use measurable relevance evaluation, confidence calibration, reliable sources, evidence-based answers and appropriate abstention.
+
+Start by auditing my existing application. Then produce the technology evaluation, implementation plan and architecture. After that, implement and test the actual features in the existing codebase.
+
+Do not return only theoretical recommendations, placeholder APIs or mock search results. Every completed feature must be connected to the actual search and indexing system and tested with real queries.
+
+The final goal is to make my search engine understand users' questions as accurately as possible and consistently display the information they are actually looking for.

@@ -452,16 +452,26 @@ object PivaPageGraphAndBrowserCoreEngine {
      */
     fun createBlockedWebResourceResponse(requestUrl: String): WebResourceResponse {
         val shimJs = buildTrackerShimJs(requestUrl)
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "no-store"
+        )
         return if (shimJs != null) {
             WebResourceResponse(
                 "application/javascript",
                 "utf-8",
+                200,
+                "OK",
+                headers,
                 ByteArrayInputStream(shimJs.toByteArray(Charsets.UTF_8))
             )
         } else {
             WebResourceResponse(
                 "text/plain",
                 "utf-8",
+                200,
+                "OK",
+                headers,
                 ByteArrayInputStream(ByteArray(0))
             )
         }

@@ -11,7 +11,10 @@ import android.widget.VideoView
 import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import com.example.ui.icons.PivaIcons
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +41,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -46,11 +52,16 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandLess
@@ -59,6 +70,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryAddCheck
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -67,9 +79,14 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.TravelExplore
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -88,6 +105,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -859,15 +877,8 @@ internal object NativeZeroTraceReaderClient {
             }
         }
 
-        if (articleImages.size < 4) {
-            val fallbackPhotos = Bm25RankingEngine.buildVerticalAuthorityImages(coreTopic, coreTopic)
-                .map { it.imageUrl }
-                .filter { it.isNotBlank() }
-                .take(4)
-            for (fp in fallbackPhotos) {
-                if (fp !in articleImages) articleImages.add(fp)
-            }
-            if (heroImage == null) heroImage = articleImages.firstOrNull()
+        if (heroImage == null) {
+            heroImage = articleImages.firstOrNull()
         }
 
         // 7. Always ensure rich cross-authority clickable hyperlinks are available at the bottom of the post
@@ -958,9 +969,12 @@ fun ZeroTracePrivacyWebReader(
     onTogglePinToVault: (String, String, String, String) -> Unit,
     onIndexIntoBm25Db: (String) -> Unit,
     onClose: () -> Unit,
-    onReturnHome: () -> Unit = onClose
+    onReturnHome: () -> Unit = onClose,
+    onOpenInFirecrawl: (String) -> Unit = {},
+    onOpenInOpenClaw: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
 
     // In-Reader Hyperlink Browsing History Stack so users can click any hyperlink and go back without leaving Piva Search
     val readerHistoryStack = remember(target.url) {
@@ -987,6 +1001,27 @@ fun ZeroTracePrivacyWebReader(
     var liveCanGoForward by remember(activeUrl) { mutableStateOf(false) }
     var liveIsSecure by remember(activeUrl) { mutableStateOf(activeUrl.startsWith("https://", ignoreCase = true)) }
 
+    // Live Browser Privacy, Display, DevTools & Tab Controls State
+    var isEditingOmnibox by remember { mutableStateOf(false) }
+    var omniboxDraft by remember(activeUrl) { mutableStateOf(activeUrl) }
+    var desktopModeEnabled by remember { mutableStateOf(false) }
+    var blockScriptsEnabled by remember { mutableStateOf(false) }
+    var blockThirdPartyCookies by remember { mutableStateOf(true) }
+    var forceDarkPageEnabled by remember { mutableStateOf(false) }
+    var forgetOnCloseEnabled by remember { mutableStateOf(false) }
+    var tabAudioMuted by remember { mutableStateOf(false) }
+    var pageTextZoomPercent by remember { mutableIntStateOf(100) }
+    var generatedStrongPassword by remember { mutableStateOf("") }
+
+    // Built-in Browser DevTools (DOM, JS Console, Network/Resources, Cookies/Storage)
+    var showDevToolsPanel by remember { mutableStateOf(false) }
+    var devToolsTab by remember { mutableIntStateOf(0) }
+    var devToolsDiagnosticsRaw by remember(activeUrl) { mutableStateOf("") }
+    var devToolsJsInput by remember { mutableStateOf("document.title + ' • ' + document.links.length + ' links'") }
+    var devToolsJsOutput by remember { mutableStateOf("") }
+    var tabSearchQuery by remember { mutableStateOf("") }
+    val recentlyClosedTabs = remember { mutableStateListOf<Pair<String, String>>() }
+
     val coroutineScope = rememberCoroutineScope()
     val personalizedState by com.example.data.PivaPersonalizedRankingEngine.state.collectAsState()
     val browserEcosystemState by com.example.data.PivaBrowserEcosystemStore.state.collectAsState()
@@ -999,9 +1034,35 @@ fun ZeroTracePrivacyWebReader(
     var showSiteShieldPanel by remember { mutableStateOf(false) }
     var showNotesPanel by remember { mutableStateOf(false) }
     var showTabsPanel by remember { mutableStateOf(false) }
+    var activeContainer by remember(activeUrl) { mutableStateOf("Default") }
+    var trackingProtectionPreset by remember(activeUrl) { mutableStateOf("Standard") }
+    var enabledFilterLists by remember {
+        mutableStateOf(setOf("EasyList Ads", "EasyPrivacy", "Cookie Notices"))
+    }
+    var httpsOnlyEnabled by remember { mutableStateOf(true) }
+    var showInlinePageAiPanel by remember { mutableStateOf(false) }
+    var inlinePageAiMode by remember { mutableStateOf("ASK") } // "ASK" | "SUMMARY" | "TRANSLATE"
+    var inlinePageAiQuestion by remember(activeUrl) { mutableStateOf("") }
+    var inlineTranslateLanguage by remember { mutableStateOf("English") }
+    var inlineSummaryAlgorithm by remember {
+        mutableStateOf(com.example.data.PivaSumyExtractiveEngine.SummarizerAlgorithm.QUERY_ENSEMBLE)
+    }
+    var inlineSummarySentenceCount by remember { mutableStateOf(5) }
+    var inlinePageAiOutput by remember(activeUrl) { mutableStateOf("") }
+    var inlinePageAiLoading by remember(activeUrl) { mutableStateOf(false) }
+    var pinnedTabUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var draftHighlightQuote by remember(activeUrl) { mutableStateOf("") }
     var draftNoteBody by remember(activeUrl) { mutableStateOf("") }
     var actionStatusBanner by remember(activeUrl) { mutableStateOf<String?>(null) }
+
+    // Brave Forgetful Browsing: shred cookies/cache automatically on close if enabled
+    DisposableEffect(forgetOnCloseEnabled) {
+        onDispose {
+            if (forgetOnCloseEnabled) {
+                geckoController?.shredCurrentSiteData()
+            }
+        }
+    }
 
     // Native Android TextToSpeech Article Read-Aloud Audio Player (lazily initialized ONLY when user taps Listen
     // so opening a live website never spawns the heavy TTS system service alongside Chromium's renderer)
@@ -1299,33 +1360,104 @@ fun ZeroTracePrivacyWebReader(
                             )
                         }
 
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = if (liveIsSecure) "Secure connection" else "Connection info",
-                                    tint = if (liveIsSecure) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = effectiveTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = effectiveUrl,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        if (isEditingOmnibox) {
+                            OutlinedTextField(
+                                value = omniboxDraft,
+                                onValueChange = { omniboxDraft = it },
+                                singleLine = true,
+                                placeholder = { Text("Enter URL or search web...", style = MaterialTheme.typography.bodySmall) },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(
+                                    onGo = {
+                                        val raw = omniboxDraft.trim()
+                                        if (raw.isNotBlank()) {
+                                            val normalized = com.example.data.remote.PivaFirecrawlEngine.normalizeHttpUrl(raw)
+                                            val target = if (normalized.isNotBlank()) {
+                                                if (httpsOnlyEnabled && normalized.startsWith("http://", true)) {
+                                                    "https://" + normalized.removePrefix("http://")
+                                                } else normalized
+                                            } else {
+                                                "https://duckduckgo.com/?q=${URLEncoder.encode(raw, "UTF-8")}"
+                                            }
+                                            isEditingOmnibox = false
+                                            readerHistoryStack.add(Pair(raw, target))
+                                            geckoController?.loadUrl(target)
+                                        }
+                                    }
+                                ),
+                                trailingIcon = {
+                                    IconButton(onClick = { isEditingOmnibox = false }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Cancel URL edit")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("browser_awesomebar_input")
                             )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        omniboxDraft = effectiveUrl
+                                        isEditingOmnibox = true
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("browser_omnibox_tap_target")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = if (liveIsSecure) "Secure HTTPS" else "Connection info",
+                                        tint = if (liveIsSecure) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    if (activeContainer != "Default") {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = activeContainer,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                    }
+                                    Text(
+                                        text = effectiveTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = effectiveUrl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (pageBlockedCount > 0) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "🛡 $pageBlockedCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         IconButton(
@@ -1540,8 +1672,154 @@ fun ZeroTracePrivacyWebReader(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
-                                    text = { Text(if (showLiveInteractiveWebView) "Text Reader View" else "Live Website View") },
-                                    leadingIcon = { Icon(Icons.Default.Article, contentDescription = null) },
+                                    text = { Text(if (desktopModeEnabled) "Mobile Site" else "Desktop Site") },
+                                    leadingIcon = { Icon(PivaIcons.DesktopMonitor, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        desktopModeEnabled = !desktopModeEnabled
+                                        geckoController?.setDesktopMode(desktopModeEnabled)
+                                        actionStatusBanner = if (desktopModeEnabled) "Desktop site mode ON." else "Mobile site mode restored."
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (forceDarkPageEnabled) "Light Page Colors" else "Dark Page Mode") },
+                                    leadingIcon = { Icon(PivaIcons.DarkMoon, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        forceDarkPageEnabled = !forceDarkPageEnabled
+                                        geckoController?.setForceWebDarkMode(forceDarkPageEnabled)
+                                        actionStatusBanner = if (forceDarkPageEnabled) "Dark mode applied on $effectiveDomain." else "Original page colors restored."
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (tabAudioMuted) "Unmute Tab Audio" else "Mute Tab Audio") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (tabAudioMuted) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        tabAudioMuted = !tabAudioMuted
+                                        geckoController?.setTabAudioMuted(tabAudioMuted)
+                                        actionStatusBanner = if (tabAudioMuted) "Tab audio muted." else "Tab audio unmuted."
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy Clean Link") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        val clean = runCatching {
+                                            com.example.data.PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(effectiveUrl).first
+                                        }.getOrDefault(effectiveUrl)
+                                        clipboardManager.setText(AnnotatedString(clean))
+                                        actionStatusBanner = "Copied clean tracker-free URL."
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share Page") },
+                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        val clean = runCatching {
+                                            com.example.data.PivaPrivacyTelemetryStore.stripTrackingParamsAndRecord(effectiveUrl).first
+                                        }.getOrDefault(effectiveUrl)
+                                        runCatching {
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, effectiveTitle)
+                                                putExtra(Intent.EXTRA_TEXT, "$effectiveTitle\n$clean")
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share clean link"))
+                                        }
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Quick Page AI Summary & Q&A") },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        inlinePageAiMode = "ASK"
+                                        showInlinePageAiPanel = true
+                                        showSiteShieldPanel = false
+                                        showTabsPanel = false
+                                        showDevToolsPanel = false
+                                    },
+                                    modifier = Modifier.testTag("browser_menu_inline_page_ai_item")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Translate Page") },
+                                    leadingIcon = { Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        inlinePageAiMode = "TRANSLATE"
+                                        showInlinePageAiPanel = true
+                                        showSiteShieldPanel = false
+                                        showTabsPanel = false
+                                        showDevToolsPanel = false
+                                    },
+                                    modifier = Modifier.testTag("browser_menu_translate_page_item")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Deep Research in Piva AI") },
+                                    leadingIcon = { Icon(PivaIcons.PivaAi, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        onOpenInOpenClaw(effectiveUrl, "Analyze, verify facts, and summarize $effectiveTitle ($effectiveUrl)")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Site Intelligence & Crawl") },
+                                    leadingIcon = { Icon(PivaIcons.SiteRadar, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        onOpenInFirecrawl(effectiveUrl)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Developer Tools & Console") },
+                                    leadingIcon = { Icon(PivaIcons.DevTools, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        showDevToolsPanel = !showDevToolsPanel
+                                        if (showDevToolsPanel) {
+                                            showSiteShieldPanel = false
+                                            showTabsPanel = false
+                                            showNotesPanel = false
+                                            geckoController?.inspectLivePageDiagnostics { json ->
+                                                devToolsDiagnosticsRaw = json
+                                            }
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Shred Site Data") },
+                                    leadingIcon = { Icon(PivaIcons.ShredFlame, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        geckoController?.shredCurrentSiteData()
+                                        actionStatusBanner = "Shredded cookies, cache & storage for $effectiveDomain."
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Archive Snapshot") },
+                                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowToolsMenu = false
+                                        val archiveUrl = "https://web.archive.org/web/*/$effectiveUrl"
+                                        readerHistoryStack.add(Pair("Archive: $effectiveTitle", archiveUrl))
+                                        showLiveInteractiveWebView = true
+                                        actionStatusBanner = "Opening archived snapshot for $effectiveDomain."
+                                    },
+                                    modifier = Modifier.testTag("browser_menu_archive_snapshot_item")
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (showLiveInteractiveWebView) "Clean Reader View" else "Live Website View") },
+                                    leadingIcon = { Icon(PivaIcons.ReaderPage, contentDescription = null) },
                                     onClick = {
                                         showOverflowToolsMenu = false
                                         showLiveInteractiveWebView = !showLiveInteractiveWebView
@@ -1689,7 +1967,7 @@ fun ZeroTracePrivacyWebReader(
                         }
                     }
 
-                    // Collapsible Per-Site Shield & Automatic Cookie Popup Blocker Controls
+                    // Collapsible Piva Shields, Privacy, Password Vault & Display Controls
                     AnimatedVisibility(visible = showSiteShieldPanel) {
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
@@ -1698,7 +1976,9 @@ fun ZeroTracePrivacyWebReader(
                                 .testTag("browser_site_shield_panel")
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
@@ -1707,17 +1987,135 @@ fun ZeroTracePrivacyWebReader(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Site Privacy Controls • $effectiveDomain",
+                                        text = if (activeContainer == "Default") {
+                                            "Piva Shield & Site Controls • $effectiveDomain"
+                                        } else {
+                                            "Piva Shield [$activeContainer] • $effectiveDomain"
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = "$pageBlockedCount blocked",
+                                        text = if (liveIsSecure) "HTTPS Verified • $pageBlockedCount blocked" else "Unencrypted • $pageBlockedCount blocked",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF10B981)
+                                        color = if (liveIsSecure) Color(0xFF10B981) else MaterialTheme.colorScheme.error
                                     )
+                                }
+                                // Tracking Protection Level (Standard / Strict / Custom)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Protection:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    listOf("Standard", "Strict", "Custom").forEach { preset ->
+                                        FilterChip(
+                                            selected = trackingProtectionPreset == preset,
+                                            onClick = {
+                                                trackingProtectionPreset = preset
+                                                when (preset) {
+                                                    "Standard" -> {
+                                                        com.example.data.PivaPersonalizedRankingEngine.setSiteShieldEnabled(effectiveUrl, true)
+                                                        com.example.data.PivaPersonalizedRankingEngine.setSiteCookieAutoReject(effectiveUrl, true)
+                                                        blockThirdPartyCookies = true
+                                                        blockScriptsEnabled = false
+                                                        forgetOnCloseEnabled = false
+                                                        geckoController?.setTrackingProtection(true)
+                                                        geckoController?.setThirdPartyCookiesBlocked(true)
+                                                        geckoController?.setScriptsBlocked(false)
+                                                        actionStatusBanner = "Standard protection active on $effectiveDomain."
+                                                    }
+                                                    "Strict" -> {
+                                                        com.example.data.PivaPersonalizedRankingEngine.setSiteShieldEnabled(effectiveUrl, true)
+                                                        com.example.data.PivaPersonalizedRankingEngine.setSiteCookieAutoReject(effectiveUrl, true)
+                                                        blockThirdPartyCookies = true
+                                                        forgetOnCloseEnabled = true
+                                                        enabledFilterLists = setOf("EasyList Ads", "EasyPrivacy", "Cookie Notices", "Annoyances", "Social Widgets")
+                                                        geckoController?.setTrackingProtection(true)
+                                                        geckoController?.setThirdPartyCookiesBlocked(true)
+                                                        actionStatusBanner = "Strict protection ON: max tracker blocking + forget on close."
+                                                    }
+                                                    else -> {
+                                                        actionStatusBanner = "Custom site controls ready."
+                                                    }
+                                                }
+                                            },
+                                            label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.testTag("etp_preset_${preset.lowercase()}")
+                                        )
+                                    }
+                                }
+                                // Isolated Tab Containers (Default / Personal / Work / Banking / Shopping)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Container:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    listOf("Default", "Personal", "Work", "Banking", "Shopping").forEach { container ->
+                                        FilterChip(
+                                            selected = activeContainer == container,
+                                            onClick = {
+                                                if (activeContainer != container) {
+                                                    activeContainer = container
+                                                    blockThirdPartyCookies = true
+                                                    geckoController?.setThirdPartyCookiesBlocked(true)
+                                                    if (container == "Banking" || container == "Shopping") {
+                                                        forgetOnCloseEnabled = true
+                                                        geckoController?.shredCurrentSiteData()
+                                                    }
+                                                    actionStatusBanner = "Tab isolated in $container container (partitioned cookies)."
+                                                }
+                                            },
+                                            label = { Text(container, style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.testTag("browser_container_${container.lowercase()}")
+                                        )
+                                    }
+                                }
+                                // Ad & Privacy Filter Lists
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Filters:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    listOf("EasyList Ads", "EasyPrivacy", "Cookie Notices", "Annoyances", "Social Widgets").forEach { listName ->
+                                        val isOn = listName in enabledFilterLists
+                                        FilterChip(
+                                            selected = isOn,
+                                            onClick = {
+                                                enabledFilterLists = if (isOn) enabledFilterLists - listName else enabledFilterLists + listName
+                                                trackingProtectionPreset = "Custom"
+                                                geckoController?.setTrackingProtection(enabledFilterLists.isNotEmpty())
+                                                actionStatusBanner = if (!isOn) "$listName filter enabled." else "$listName filter paused."
+                                            },
+                                            label = { Text(listName, style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.testTag("filter_list_${listName.lowercase().replace(" ", "_")}")
+                                        )
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1725,22 +2123,15 @@ fun ZeroTracePrivacyWebReader(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Block Ads & Trackers",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Drops third-party trackers & telemetry on $effectiveDomain",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Text("Block Ads, Trackers & Fingerprinting", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        Text("Network & cosmetic ad-block + Canvas/WebGL/Audio randomization", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Switch(
                                         checked = siteShieldOn,
                                         onCheckedChange = { enabled ->
                                             com.example.data.PivaPersonalizedRankingEngine.setSiteShieldEnabled(effectiveUrl, enabled)
-                                            actionStatusBanner = if (enabled) "Shield enabled for $effectiveDomain." else "Shield paused for $effectiveDomain."
+                                            geckoController?.setTrackingProtection(enabled)
+                                            actionStatusBanner = if (enabled) "Piva Shield enabled for $effectiveDomain." else "Shield paused for $effectiveDomain."
                                         },
                                         modifier = Modifier.testTag("site_shield_trackers_switch")
                                     )
@@ -1751,31 +2142,171 @@ fun ZeroTracePrivacyWebReader(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Auto-Reject Cookie Popups",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Dismisses GDPR/consent banners & restores page scrolling",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Text("Auto-Reject Cookie Banners", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        Text("Dismisses consent popups & keeps scrolling unlocked", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Switch(
                                         checked = siteCookieAutoRejectOn,
                                         onCheckedChange = { enabled ->
                                             com.example.data.PivaPersonalizedRankingEngine.setSiteCookieAutoReject(effectiveUrl, enabled)
-                                            actionStatusBanner = if (enabled) "Cookie auto-reject enabled for $effectiveDomain." else "Cookie popups allowed on $effectiveDomain."
+                                            actionStatusBanner = if (enabled) "Auto cookie rejection enabled." else "Cookie popups allowed."
                                         },
                                         modifier = Modifier.testTag("site_shield_cookies_switch")
                                     )
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Script Blocker & Cookie Isolation", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        Text("Per-site JS blocking + partitioned 3rd-party storage", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        FilterChip(
+                                            selected = blockScriptsEnabled,
+                                            onClick = {
+                                                blockScriptsEnabled = !blockScriptsEnabled
+                                                geckoController?.setScriptsBlocked(blockScriptsEnabled)
+                                                actionStatusBanner = if (blockScriptsEnabled) "JavaScript blocked on $effectiveDomain." else "JavaScript re-enabled."
+                                            },
+                                            label = { Text("Block JS", style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                        FilterChip(
+                                            selected = blockThirdPartyCookies,
+                                            onClick = {
+                                                blockThirdPartyCookies = !blockThirdPartyCookies
+                                                geckoController?.setThirdPartyCookiesBlocked(blockThirdPartyCookies)
+                                                actionStatusBanner = if (blockThirdPartyCookies) "3rd-party cookies isolated." else "3rd-party cookies allowed."
+                                            },
+                                            label = { Text("Cookie Jar", style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = desktopModeEnabled,
+                                        onClick = {
+                                            desktopModeEnabled = !desktopModeEnabled
+                                            geckoController?.setDesktopMode(desktopModeEnabled)
+                                        },
+                                        label = { Text("Desktop Site", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                    FilterChip(
+                                        selected = forceDarkPageEnabled,
+                                        onClick = {
+                                            forceDarkPageEnabled = !forceDarkPageEnabled
+                                            geckoController?.setForceWebDarkMode(forceDarkPageEnabled)
+                                        },
+                                        label = { Text("Dark Page", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                    FilterChip(
+                                        selected = forgetOnCloseEnabled,
+                                        onClick = {
+                                            forgetOnCloseEnabled = !forgetOnCloseEnabled
+                                            actionStatusBanner = if (forgetOnCloseEnabled) "Forget on Close ON: site data clears when closed." else "Forget on Close OFF."
+                                        },
+                                        label = { Text("Forget on Close", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            pageTextZoomPercent = when (pageTextZoomPercent) {
+                                                100 -> 125
+                                                125 -> 150
+                                                150 -> 85
+                                                else -> 100
+                                            }
+                                            geckoController?.setTextZoomPercent(pageTextZoomPercent)
+                                            actionStatusBanner = "Page text zoom: $pageTextZoomPercent%"
+                                        },
+                                        label = { Text("Zoom $pageTextZoomPercent%", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                    FilterChip(
+                                        selected = httpsOnlyEnabled,
+                                        onClick = {
+                                            httpsOnlyEnabled = !httpsOnlyEnabled
+                                            actionStatusBanner = if (httpsOnlyEnabled) "HTTPS-Only Mode ON: auto-upgrading connections." else "HTTPS-Only Mode OFF."
+                                        },
+                                        label = { Text("HTTPS-Only", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            geckoController?.zapAnnoyingElements { count ->
+                                                actionStatusBanner = if (count > 0) {
+                                                    "Removed $count popups & overlays on $effectiveDomain."
+                                                } else {
+                                                    "Page already clean — no blocking overlays found."
+                                                }
+                                            }
+                                        },
+                                        label = { Text("Zap Popups", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("browser_zap_popups_chip")
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            val chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#\$%^&*-_"
+                                            val rng = java.security.SecureRandom()
+                                            val pwd = (1..20).map { chars[rng.nextInt(chars.length)] }.joinToString("")
+                                            generatedStrongPassword = pwd
+                                            clipboardManager.setText(AnnotatedString(pwd))
+                                            actionStatusBanner = "Strong 20-char password copied for $effectiveDomain."
+                                        },
+                                        leadingIcon = { Icon(PivaIcons.KeyVault, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                        label = { Text("Gen Password", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                                if (generatedStrongPassword.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Generated (Very Strong): $generatedStrongPassword",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    clipboardManager.setText(AnnotatedString(generatedStrongPassword))
+                                                    actionStatusBanner = "Copied password."
+                                                }
+                                            ) {
+                                                Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            geckoController?.shredCurrentSiteData()
+                                            showSiteShieldPanel = false
+                                            actionStatusBanner = "Shred complete: cookies, storage & cache cleared."
+                                        },
+                                        modifier = Modifier.testTag("brave_shred_site_button")
+                                    ) {
+                                        Icon(PivaIcons.ShredFlame, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Shred Site", style = MaterialTheme.typography.labelSmall)
+                                    }
                                     FilledTonalButton(
                                         onClick = {
                                             showSiteShieldPanel = false
@@ -1795,7 +2326,384 @@ fun ZeroTracePrivacyWebReader(
                         }
                     }
 
-                    // Collapsible In-Browser Tabs Switcher Panel
+                    // Inline Page AI Summary / Q&A + Private Page Translation Drawer (stays inside live browser!)
+                    AnimatedVisibility(visible = showInlinePageAiPanel) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("browser_inline_page_ai_panel")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(
+                                            selected = inlinePageAiMode == "ASK",
+                                            onClick = { inlinePageAiMode = "ASK" },
+                                            label = { Text("Ask AI", style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                        FilterChip(
+                                            selected = inlinePageAiMode == "SUMMARY",
+                                            onClick = { inlinePageAiMode = "SUMMARY" },
+                                            label = { Text("Instant Summary", style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                        FilterChip(
+                                            selected = inlinePageAiMode == "TRANSLATE",
+                                            onClick = { inlinePageAiMode = "TRANSLATE" },
+                                            label = { Text("Translate", style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                    IconButton(onClick = { showInlinePageAiPanel = false }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Close Page AI panel")
+                                    }
+                                }
+
+                                fun runPageAi(taskInstruction: String) {
+                                    inlinePageAiLoading = true
+                                    inlinePageAiOutput = ""
+                                    fun executeWithPageText(pageBody: String) {
+                                        coroutineScope.launch {
+                                            val sourceText = pageBody.trim().ifBlank {
+                                                parsedPage?.blocks?.joinToString("\n") { it.rawText }.orEmpty()
+                                            }.ifBlank { effectiveUrl }
+                                            val (_, out) = com.example.data.remote.PivaOpenClawAgentEngine.runNlpTransformation(
+                                                textOrUrl = sourceText.take(9000),
+                                                actionLabel = taskInstruction
+                                            )
+                                            inlinePageAiOutput = out
+                                            inlinePageAiLoading = false
+                                        }
+                                    }
+                                    if (geckoController != null && showLiveInteractiveWebView) {
+                                        geckoController?.extractLivePageTextForAi { liveText ->
+                                            executeWithPageText(liveText)
+                                        }
+                                    } else {
+                                        executeWithPageText("")
+                                    }
+                                }
+
+                                fun runInstantExtractiveSummary() {
+                                    inlinePageAiLoading = true
+                                    inlinePageAiOutput = ""
+                                    fun summarizeBody(pageBody: String) {
+                                        val sourceText = pageBody.trim().ifBlank {
+                                            parsedPage?.blocks?.joinToString("\n\n") { it.rawText }.orEmpty()
+                                        }
+                                        val result = com.example.data.PivaSumyExtractiveEngine.summarizeText(
+                                            text = sourceText,
+                                            query = inlinePageAiQuestion.trim(),
+                                            title = activeTitle,
+                                            algorithm = inlineSummaryAlgorithm,
+                                            sentenceCount = inlineSummarySentenceCount
+                                        )
+                                        inlinePageAiOutput = if (result.selectedSentences.isEmpty()) {
+                                            "Not enough readable article paragraphs on this page yet. Wait for the page to finish loading or use Ask AI."
+                                        } else {
+                                            buildString {
+                                                append("### ${result.algorithm.displayName} Summary")
+                                                append(" (${result.selectedSentences.size}/${result.totalSentencesAnalyzed} sentences • ")
+                                                append("${(result.informationRetentionScore * 100).toInt()}% info retention • ${result.latencyMs}ms)\n\n")
+                                                result.selectedSentences.forEach { s ->
+                                                    append("• ").append(s).append("\n")
+                                                }
+                                            }.trim()
+                                        }
+                                        inlinePageAiLoading = false
+                                    }
+                                    if (geckoController != null && showLiveInteractiveWebView) {
+                                        geckoController?.extractLivePageTextForAi { liveText ->
+                                            summarizeBody(liveText)
+                                        }
+                                    } else {
+                                        summarizeBody("")
+                                    }
+                                }
+
+                                if (inlinePageAiMode == "ASK") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = inlinePageAiQuestion,
+                                            onValueChange = { inlinePageAiQuestion = it },
+                                            placeholder = { Text("Ask anything about this page...", style = MaterialTheme.typography.bodySmall) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f).testTag("browser_inline_ai_question_input")
+                                        )
+                                        FilledTonalButton(
+                                            enabled = !inlinePageAiLoading,
+                                            onClick = {
+                                                val q = inlinePageAiQuestion.trim().ifBlank {
+                                                    "Give a clear 3-bullet summary and direct key takeaways of this page"
+                                                }
+                                                runPageAi("Answer this user question directly using ONLY the page content: $q")
+                                            },
+                                            modifier = Modifier.testTag("browser_inline_ai_run_button")
+                                        ) {
+                                            Text(if (inlinePageAiQuestion.isBlank()) "Summarize" else "Ask")
+                                        }
+                                    }
+                                } else if (inlinePageAiMode == "SUMMARY") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        com.example.data.PivaSumyExtractiveEngine.SummarizerAlgorithm.entries.forEach { alg ->
+                                            FilterChip(
+                                                selected = inlineSummaryAlgorithm == alg,
+                                                onClick = { inlineSummaryAlgorithm = alg },
+                                                label = { Text(alg.displayName, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        listOf(3, 5, 8).forEach { cnt ->
+                                            FilterChip(
+                                                selected = inlineSummarySentenceCount == cnt,
+                                                onClick = { inlineSummarySentenceCount = cnt },
+                                                label = { Text("$cnt pts", style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.weight(1f))
+                                        FilledTonalButton(
+                                            enabled = !inlinePageAiLoading,
+                                            onClick = { runInstantExtractiveSummary() },
+                                            modifier = Modifier.testTag("browser_instant_extractive_summary_button")
+                                        ) {
+                                            Text("Summarize Now")
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf("English", "Nepali", "Hindi", "Spanish", "French", "Japanese", "Arabic", "German").forEach { lang ->
+                                            FilterChip(
+                                                selected = inlineTranslateLanguage == lang,
+                                                onClick = { inlineTranslateLanguage = lang },
+                                                label = { Text(lang, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+                                    FilledTonalButton(
+                                        enabled = !inlinePageAiLoading,
+                                        onClick = {
+                                            runPageAi("Translate the main article content cleanly and accurately into natural $inlineTranslateLanguage. Keep headings and key facts intact.")
+                                        },
+                                        modifier = Modifier.fillMaxWidth().testTag("browser_translate_now_button")
+                                    ) {
+                                        Text("Translate Page to $inlineTranslateLanguage")
+                                    }
+                                }
+
+                                if (inlinePageAiLoading) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                if (inlinePageAiOutput.isNotBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            PivaFormattedSummaryProse(text = inlinePageAiOutput, expanded = true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Built-in Browser DevTools (DOM, JS Console, Network & Cookies)
+                    AnimatedVisibility(visible = showDevToolsPanel) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("browser_devtools_panel")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(PivaIcons.DevTools, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Text("Page Inspector & DevTools", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                geckoController?.inspectLivePageDiagnostics { json ->
+                                                    devToolsDiagnosticsRaw = json
+                                                }
+                                            }
+                                        ) { Text("Refresh", style = MaterialTheme.typography.labelSmall) }
+                                        IconButton(onClick = { showDevToolsPanel = false }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Close DevTools", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf("DOM & SEO", "JS Console", "Network", "Storage").forEachIndexed { idx, label ->
+                                        FilterChip(
+                                            selected = devToolsTab == idx,
+                                            onClick = { devToolsTab = idx },
+                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                                val diagObj = remember(devToolsDiagnosticsRaw) {
+                                    runCatching { org.json.JSONObject(devToolsDiagnosticsRaw.ifBlank { "{}" }) }
+                                        .getOrDefault(org.json.JSONObject())
+                                }
+                                when (devToolsTab) {
+                                    0 -> {
+                                        Text(
+                                            text = "DOM Nodes: ${diagObj.optInt("domNodes")} • Meta: ${diagObj.optInt("metaCount")} • Links: ${diagObj.optInt("linkCount")} • Images: ${diagObj.optInt("imgCount")}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        val perf = diagObj.optJSONObject("perf")
+                                        if (perf != null) {
+                                            Text(
+                                                text = "DNS ${perf.optInt("dnsMs")}ms • TTFB ${perf.optInt("ttfbMs")}ms • DOM Ready ${perf.optInt("domReadyMs")}ms",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        val htmlSnippet = diagObj.optString("htmlPreview").take(650)
+                                        if (htmlSnippet.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = htmlSnippet,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                    modifier = Modifier.padding(8.dp),
+                                                    maxLines = 8,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    1 -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = devToolsJsInput,
+                                                onValueChange = { devToolsJsInput = it },
+                                                singleLine = true,
+                                                label = { Text("JavaScript expression") },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    geckoController?.evaluateConsoleJs(devToolsJsInput) { res ->
+                                                        devToolsJsOutput = res
+                                                    }
+                                                }
+                                            ) { Text("Run") }
+                                        }
+                                        if (devToolsJsOutput.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = "> $devToolsJsOutput",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                    modifier = Modifier.padding(8.dp),
+                                                    maxLines = 6,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    2 -> {
+                                        val resArr = diagObj.optJSONArray("resources")
+                                        val count = resArr?.length() ?: 0
+                                        Text(
+                                            text = "Loaded Page Resources ($count)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        (0 until count.coerceAtMost(8)).forEach { i ->
+                                            val r = resArr?.optJSONObject(i) ?: return@forEach
+                                            Text(
+                                                text = "[${r.optString("type")}] ${r.optInt("ms")}ms • ${r.optString("name").take(72)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        val cookies = diagObj.optJSONArray("cookies")
+                                        val lsKeys = diagObj.optJSONArray("localStorageKeys")
+                                        Text(
+                                            text = "Cookies (${cookies?.length() ?: 0}) • LocalStorage Keys (${lsKeys?.length() ?: 0})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        val summary = buildString {
+                                            if ((cookies?.length() ?: 0) > 0) {
+                                                append("Cookies: ")
+                                                append((0 until (cookies?.length() ?: 0).coerceAtMost(5)).mapNotNull { cookies?.optString(it)?.substringBefore("=") }.joinToString(", "))
+                                                append("\n")
+                                            }
+                                            if ((lsKeys?.length() ?: 0) > 0) {
+                                                append("Storage: ")
+                                                append((0 until (lsKeys?.length() ?: 0).coerceAtMost(8)).mapNotNull { lsKeys?.optString(it) }.joinToString(", "))
+                                            }
+                                        }.ifBlank { "No accessible first-party cookies or localStorage keys." }
+                                        Text(summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible In-Browser Tabs Manager (Search, Duplicate, Mute, Recently Closed Recovery)
                     AnimatedVisibility(visible = showTabsPanel) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1813,22 +2721,77 @@ fun ZeroTracePrivacyWebReader(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Open Browser Tabs (${browserEcosystemState.tabs.size})",
+                                        text = "Open Tabs (${browserEcosystemState.tabs.size})",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    FilledTonalButton(
-                                        onClick = {
-                                            com.example.data.PivaBrowserEcosystemStore.openOrUpdateTab(
-                                                title = effectiveTitle,
-                                                url = effectiveUrl
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (recentlyClosedTabs.isNotEmpty()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val restored = recentlyClosedTabs.removeAt(recentlyClosedTabs.lastIndex)
+                                                    com.example.data.PivaBrowserEcosystemStore.openOrUpdateTab(restored.first, restored.second)
+                                                    readerHistoryStack.add(restored)
+                                                    showTabsPanel = false
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Reopen", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                com.example.data.PivaBrowserEcosystemStore.openOrUpdateTab(
+                                                    title = effectiveTitle,
+                                                    url = effectiveUrl
+                                                )
+                                                actionStatusBanner = "Tab pinned to open tabs."
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("+ Keep", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val matchingTab = browserEcosystemState.tabs.firstOrNull {
+                                                    it.url.equals(effectiveUrl, ignoreCase = true)
+                                                }
+                                                recentlyClosedTabs.add(Pair(effectiveTitle, effectiveUrl))
+                                                if (matchingTab != null) {
+                                                    com.example.data.PivaBrowserEcosystemStore.closeTab(matchingTab.tabId)
+                                                }
+                                                showTabsPanel = false
+                                                onClose()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("browser_close_current_tab_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
                                             )
-                                            actionStatusBanner = "Added current page to active browser tabs."
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("+ Keep Tab", style = MaterialTheme.typography.labelSmall)
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Close Tab", style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
+                                }
+                                if (browserEcosystemState.tabs.size > 3) {
+                                    OutlinedTextField(
+                                        value = tabSearchQuery,
+                                        onValueChange = { tabSearchQuery = it },
+                                        singleLine = true,
+                                        placeholder = { Text("Search open tabs…", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                val filteredTabs = remember(browserEcosystemState.tabs, tabSearchQuery, pinnedTabUrls) {
+                                    val base = if (tabSearchQuery.isBlank()) browserEcosystemState.tabs
+                                    else browserEcosystemState.tabs.filter {
+                                        it.title.contains(tabSearchQuery, ignoreCase = true) ||
+                                            it.url.contains(tabSearchQuery, ignoreCase = true)
+                                    }
+                                    base.sortedByDescending { it.url.lowercase() in pinnedTabUrls }
                                 }
                                 Row(
                                     modifier = Modifier
@@ -1836,23 +2799,79 @@ fun ZeroTracePrivacyWebReader(
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    browserEcosystemState.tabs.take(10).forEach { tab ->
+                                    filteredTabs.take(12).forEach { tab ->
                                         val isCurrent = tab.url.equals(effectiveUrl, ignoreCase = true)
-                                        FilterChip(
-                                            selected = isCurrent,
+                                        val isPinnedTab = tab.url.lowercase() in pinnedTabUrls
+                                        Surface(
                                             onClick = {
                                                 showTabsPanel = false
                                                 readerHistoryStack.add(Pair(tab.title, tab.url))
                                             },
-                                            label = {
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isCurrent) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                width = if (isCurrent) 1.5.dp else 1.dp,
+                                                color = if (isCurrent) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant
+                                                }
+                                            ),
+                                            modifier = Modifier.testTag("browser_open_tab_chip_${tab.tabId}")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(start = 8.dp, end = 2.dp)
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        val key = tab.url.lowercase()
+                                                        pinnedTabUrls = if (isPinnedTab) pinnedTabUrls - key else pinnedTabUrls + key
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isPinnedTab) "★" else "☆",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (isPinnedTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                                 Text(
-                                                    text = tab.title.take(26),
+                                                    text = tab.title.take(22).ifBlank { "Tab" },
                                                     style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
+                                                IconButton(
+                                                    onClick = {
+                                                        val remainingAfterClose = browserEcosystemState.tabs.filterNot { it.tabId == tab.tabId }
+                                                        recentlyClosedTabs.add(Pair(tab.title, tab.url))
+                                                        com.example.data.PivaBrowserEcosystemStore.closeTab(tab.tabId)
+                                                        if (remainingAfterClose.isEmpty() || isCurrent) {
+                                                            showTabsPanel = false
+                                                            if (remainingAfterClose.isEmpty()) {
+                                                                onClose()
+                                                            } else {
+                                                                val nextTab = remainingAfterClose.last()
+                                                                readerHistoryStack.add(Pair(nextTab.title, nextTab.url))
+                                                            }
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("browser_delete_tab_button_${tab.tabId}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Delete tab ${tab.title}",
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
                                             }
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -1988,7 +3007,7 @@ fun ZeroTracePrivacyWebReader(
                         }
                     }
 
-                    if (isLoading) {
+                    if (!showLiveInteractiveWebView && isLoading) {
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth(),
                             color = MaterialTheme.colorScheme.primary
@@ -2030,11 +3049,26 @@ fun ZeroTracePrivacyWebReader(
             if (showLiveInteractiveWebView) {
                 val targetWebUrl = activeUrl
 
-                if (liveBrowserProgress in 1..99) {
+                // Smooth left-to-right 1% -> 100% browser progress bar right below the address bar
+                val targetProgressFraction = when {
+                    liveBrowserProgress >= 100 -> 1f
+                    liveBrowserProgress <= 0 -> 0.06f
+                    else -> (liveBrowserProgress / 100f).coerceIn(0.06f, 0.99f)
+                }
+                val animatedProgress by animateFloatAsState(
+                    targetValue = targetProgressFraction,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "live_browser_progress"
+                )
+                if (liveBrowserProgress < 100) {
                     LinearProgressIndicator(
-                        progress = { liveBrowserProgress / 100f },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primary
+                        progress = { animatedProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.5.dp)
+                            .testTag("browser_live_progress_bar"),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                     )
                 }
 
@@ -2361,6 +3395,126 @@ fun ZeroTracePrivacyWebReader(
                         }
                     }
                 }
+                }
+            }
+
+            // Piva Mobile Bottom Browser Navigation Bar (48.dp touch targets, crisp Iconify-style PivaIcons)
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (showLiveInteractiveWebView && liveCanGoBack && geckoController != null) {
+                                geckoController?.goBack()
+                            } else if (readerHistoryStack.size > 1) {
+                                readerHistoryStack.removeAt(readerHistoryStack.lastIndex)
+                            } else {
+                                onClose()
+                            }
+                        },
+                        modifier = Modifier.testTag("browser_bottom_back_button")
+                    ) {
+                        Icon(PivaIcons.ArrowLeft, contentDescription = "Back", modifier = Modifier.size(21.dp))
+                    }
+                    IconButton(
+                        onClick = { geckoController?.goForward() },
+                        enabled = showLiveInteractiveWebView && liveCanGoForward,
+                        modifier = Modifier.testTag("browser_bottom_forward_button")
+                    ) {
+                        Icon(PivaIcons.ArrowRight, contentDescription = "Forward", modifier = Modifier.size(21.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            showSiteShieldPanel = !showSiteShieldPanel
+                            if (showSiteShieldPanel) {
+                                showTabsPanel = false
+                                showNotesPanel = false
+                                showDevToolsPanel = false
+                            }
+                        },
+                        modifier = Modifier.testTag("browser_bottom_shields_button")
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = if (siteShieldOn) PivaIcons.ShieldCheck else PivaIcons.ShieldOff,
+                                contentDescription = "Piva Shield & Privacy",
+                                tint = if (siteShieldOn) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            if (pageBlockedCount > 0) {
+                                Surface(
+                                    color = Color(0xFF10B981),
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        text = if (pageBlockedCount > 99) "99+" else "$pageBlockedCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            onOpenInOpenClaw(effectiveUrl, "Analyze, verify facts, and summarize $effectiveTitle ($effectiveUrl)")
+                        },
+                        modifier = Modifier.testTag("browser_bottom_openclaw_button")
+                    ) {
+                        Icon(
+                            imageVector = PivaIcons.PivaAi,
+                            contentDescription = "Ask Piva AI about page",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onOpenInFirecrawl(effectiveUrl)
+                        },
+                        modifier = Modifier.testTag("browser_bottom_firecrawl_button")
+                    ) {
+                        Icon(
+                            imageVector = PivaIcons.SiteRadar,
+                            contentDescription = "Site Intelligence & Crawl",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            showTabsPanel = !showTabsPanel
+                            if (showTabsPanel) {
+                                showSiteShieldPanel = false
+                                showNotesPanel = false
+                                showDevToolsPanel = false
+                            }
+                        },
+                        modifier = Modifier.testTag("browser_bottom_tabs_button")
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(6.dp))
+                        ) {
+                            Text(
+                                text = "${browserEcosystemState.tabs.size.coerceAtLeast(1)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

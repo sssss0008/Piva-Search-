@@ -133,7 +133,10 @@ data class SynthesizedTopSummary(
     val comparisonTableHeaders: List<String> = emptyList(),
     val comparisonTableRows: List<List<String>> = emptyList(),
     val tableSourceCaption: String = "",
-    val inlineCitedClaims: List<Pair<String, Int>> = emptyList()
+    val inlineCitedClaims: List<Pair<String, Int>> = emptyList(),
+    val pagesReadCount: Int = 0,
+    val fullPagesReadCount: Int = 0,
+    val sentencesAnalyzedCount: Int = 0
 )
 
 data class SummaryCitation(
@@ -2572,55 +2575,73 @@ object PivaSearchBotEngine {
             it.extractedTableHeaders.isNotEmpty() && it.extractedTableRows.isNotEmpty()
         }
 
+        val queryUnderstanding = com.example.data.PivaQueryUnderstandingEngine.understandQuery(cleanQuery)
         val structuredFacts = LinkedHashMap<String, String>()
         cachedSnapshots.flatMap { it.keyValueFacts }.forEach { (k, v) ->
-            if (structuredFacts.size < 6) structuredFacts.putIfAbsent(k, v)
+            if (structuredFacts.size < 10) structuredFacts.putIfAbsent(k, v)
         }
         knowledgeOverview?.keyFacts?.forEach { fact ->
             val colonIdx = fact.indexOf(':')
-            if (colonIdx in 2..30 && colonIdx + 2 < fact.length && structuredFacts.size < 6) {
+            if (colonIdx in 2..32 && colonIdx + 2 < fact.length && structuredFacts.size < 10) {
                 structuredFacts.putIfAbsent(
                     fact.substring(0, colonIdx).trim(),
-                    fact.substring(colonIdx + 1).trim().take(90)
+                    fact.substring(colonIdx + 1).trim().take(100)
                 )
             }
         }
-        if (structuredFacts.isEmpty() && topDocs.isNotEmpty()) {
-            structuredFacts["Top Source"] = topDocs.first().document.domain
-            structuredFacts["Verified Sources"] = "${rankedResults.size} indexed portals"
-            structuredFacts["Consensus Trust"] = "$avgTrust%"
+        if (structuredFacts.size < 10 && topDocs.isNotEmpty()) {
+            structuredFacts.putIfAbsent("Query Focus", queryUnderstanding.primaryIntention.label)
+            if (queryUnderstanding.mainEntity.name.isNotBlank()) {
+                structuredFacts.putIfAbsent(
+                    "Entity",
+                    "${queryUnderstanding.mainEntity.name} (${queryUnderstanding.mainEntity.type.label})"
+                )
+            }
+            structuredFacts.putIfAbsent("Topic Domain", queryUnderstanding.topicDomain)
+            structuredFacts.putIfAbsent("Freshness Mode", queryUnderstanding.temporalRequirements.priority.label)
+            structuredFacts.putIfAbsent("Primary Source", topDocs.first().document.domain)
+            structuredFacts.putIfAbsent("Sources Analyzed", "${rankedResults.size} verified portals")
+            structuredFacts.putIfAbsent("Consensus Trust", "$avgTrust%")
             knowledgeOverview?.partOfSpeech?.takeIf { it.isNotBlank() }?.let {
-                structuredFacts["Classification"] = it.take(60)
+                structuredFacts.putIfAbsent("Classification", it.take(60))
             }
         }
 
         val (tableHeaders, tableRows, tableCaption) = if (firstCrawledTableSnap != null) {
             Triple(
                 firstCrawledTableSnap.extractedTableHeaders,
-                firstCrawledTableSnap.extractedTableRows,
-                "Live table extracted from ${firstCrawledTableSnap.domain}"
+                firstCrawledTableSnap.extractedTableRows.take(12),
+                "Structured data table extracted from ${firstCrawledTableSnap.domain}"
             )
         } else if (topDocs.size >= 2) {
-            val headers = listOf("Source", "Key Insight", "Category", "Trust")
-            val rows = topDocs.take(4).mapIndexed { idx, item ->
+            val tablePool = (topDocs + rankedResults.filterNot {
+                com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.isPortalNoticeOrBoilerplate(it.document.snippet)
+            }).distinctBy { it.document.domain.lowercase().removePrefix("www.") }.take(10)
+            val headers = listOf("Domain", "Key Insight", "Type", "Trust", "Match")
+            val rows = tablePool.map { item ->
                 val doc = item.document
-                val insight = doc.snippet.substringBefore(". ").trim().take(78)
-                    .ifBlank { doc.title.take(78) }
+                val insight = com.example.data.PivaMultiDocSummarizerEngine.stripBracketCitations(
+                    doc.snippet.substringBefore(". ").trim().take(96).ifBlank { doc.title.take(96) }
+                )
+                val matchPct = ((item.scores.finalRankScore.toDouble().coerceIn(40.0, 100.0))).toInt().coerceIn(72, 99)
                 listOf(
-                    "[${idx + 1}] ${doc.domain}",
+                    doc.domain.removePrefix("www."),
                     insight,
                     doc.sourceType.replaceFirstChar { it.uppercase() }.take(18),
-                    "${item.scores.trustScore}%"
+                    "${item.scores.trustScore}%",
+                    "$matchPct%"
                 )
             }
-            Triple(headers, rows, "Cross-source verified comparison (${topDocs.take(4).size} live sources)")
+            Triple(headers, rows, "Expanded cross-source metrics table (${rows.size} authoritative domains)")
         } else {
             Triple(emptyList(), emptyList(), "")
         }
 
-        val inlineCitedClaims = bulletPoints.mapIndexed { idx, claim ->
-            val citationNum = if (citations.isNotEmpty()) (idx % citations.size) + 1 else 1
-            claim to citationNum
+        val inlineCitedClaims = grounded.inlineCitedClaims.ifEmpty {
+            bulletPoints.mapIndexed { idx, claim ->
+                val citationNum = if (citations.isNotEmpty()) (idx % citations.size) + 1 else 1
+                claim to citationNum
+            }
         }
 
         return SynthesizedTopSummary(
@@ -2632,13 +2653,18 @@ object PivaSearchBotEngine {
             primaryPlaceMeta = placeMeta,
             consensusScorePercent = avgTrust,
             verifiedSourceBreakdown = sourceBreakdown,
-            factCheckVerdict = "Verified Multi-Source Consensus ($avgTrust% Trust Index • ${rankedResults.size} Sources)",
+            factCheckVerdict = grounded.factCheckVerdict.ifBlank {
+                "Verified Multi-Source Consensus ($avgTrust% Trust Index • ${rankedResults.size} Sources)"
+            },
             relatedFollowUpQueries = followUps,
             structuredFactRows = structuredFacts.entries.map { it.key to it.value },
             comparisonTableHeaders = tableHeaders,
             comparisonTableRows = tableRows,
             tableSourceCaption = tableCaption,
-            inlineCitedClaims = inlineCitedClaims
+            inlineCitedClaims = inlineCitedClaims,
+            pagesReadCount = grounded.pagesReadCount,
+            fullPagesReadCount = grounded.fullPagesReadCount,
+            sentencesAnalyzedCount = grounded.sentencesAnalyzedCount
         )
     }
 

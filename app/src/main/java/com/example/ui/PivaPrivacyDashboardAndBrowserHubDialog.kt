@@ -1108,7 +1108,7 @@ private fun SplitSerpAndCleanReaderTab(
                         val hubCrashTick by SafeWebViewSupport.rendererCrashCountFlow.collectAsState()
                         val hubStateVersion by SafeWebViewSupport.rendererStateVersionFlow.collectAsState()
                         val hubRendererUnsafe = remember(hubCrashTick, hubStateVersion, renderCrashed) {
-                            SafeWebViewSupport.isWebViewRendererUnsafe() || renderCrashed
+                            !SafeWebViewSupport.isSecondaryWebViewAllowed() || renderCrashed
                         }
                         if (hubRendererUnsafe) {
                             CrashFreeNativeWebPane(

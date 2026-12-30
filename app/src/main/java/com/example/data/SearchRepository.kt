@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.data.local.CrawledPageEntity
 import com.example.data.local.IndexedDocumentEntity
 import com.example.data.local.PinnedVaultEntity
 import com.example.data.local.SearchHistoryEntity
@@ -16,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -453,6 +455,43 @@ class SearchRepository(
                 .replace(Regex("[^a-z0-9]+"), " ")
                 .trim()
         }
+
+        private val SPAM_OR_PARKED_PHRASES = listOf(
+            "buy this domain",
+            "domain is for sale",
+            "this domain may be for sale",
+            "parked free, courtesy of",
+            "click here to claim your prize",
+            "enable cookies and reload",
+            "just a moment... please enable javascript"
+        )
+
+        /**
+         * Removes parked/spam scraper entries and collapses canonical URL & syndicated title duplicates
+         * while preserving the highest-ranked authoritative result for each unique page.
+         */
+        fun filterSpamAndDeduplicateWebsites(
+            websites: List<WebsiteSearchResult>
+        ): List<WebsiteSearchResult> {
+            val seenCanonicalUrls = HashSet<String>(websites.size)
+            val seenTitleSignatures = HashSet<String>(websites.size)
+            val cleaned = ArrayList<WebsiteSearchResult>(websites.size)
+
+            for (site in websites) {
+                val combinedLower = "${site.title} ${site.snippet}".lowercase()
+                val isSpamOrParked = SPAM_OR_PARKED_PHRASES.any { combinedLower.contains(it) }
+                if (isSpamOrParked) continue
+
+                val urlKey = canonicalizeUrlKey(site.url)
+                if (!seenCanonicalUrls.add(urlKey)) continue
+
+                val titleSig = normalizedTitleSignature(site.title)
+                if (titleSig.length >= 18 && !seenTitleSignatures.add(titleSig)) continue
+
+                cleaned.add(site)
+            }
+            return cleaned
+        }
     }
     val indexedDocumentsFlow: Flow<List<IndexedDocumentEntity>> = dao.observeAllIndexedDocuments()
     val indexedDocumentCountFlow: Flow<Int> = dao.observeIndexedDocumentCount()
@@ -490,13 +529,20 @@ class SearchRepository(
             filters = mapOf("region" to regionFilter.code, "time" to timeRange.name)
         )
         val cacheTtlMs = PivaPipelineCoreAlgorithms.cacheTtlMsForVertical(nlpPreAnalysis.vertical)
-        val entry = liveResponseCache[cacheKey] ?: return null
-        return if (System.currentTimeMillis() - entry.first <= cacheTtlMs) {
-            entry.second.copy(executionTimeMs = 2L)
-        } else {
-            liveResponseCache.remove(cacheKey)
-            null
+        val entry = liveResponseCache[cacheKey]
+        if (entry != null) {
+            if (System.currentTimeMillis() - entry.first <= cacheTtlMs) {
+                return entry.second.copy(executionTimeMs = 2L)
+            } else {
+                liveResponseCache.remove(cacheKey)
+            }
         }
+        val diskSnapshot = PivaPersistentSearchCache.loadSnapshot(cacheKey)
+        if (diskSnapshot != null && diskSnapshot.websites.isNotEmpty()) {
+            liveResponseCache[cacheKey] = System.currentTimeMillis() to diskSnapshot
+            return diskSnapshot
+        }
+        return null
     }
 
     fun recordUserClickAffinity(
@@ -778,12 +824,25 @@ class SearchRepository(
         }
 
         val directives = InstantToolsAndOperatorsEngine.parseDirectives(rawQuery)
-        val effectiveQuery = directives.cleanedQuery
-        val didYouMean = InstantToolsAndOperatorsEngine.suggestSpellCorrection(effectiveQuery)
+        val rawEffectiveQuery = directives.cleanedQuery
+        val queryUnderstanding = PivaQueryUnderstandingEngine.understandQuery(rawEffectiveQuery)
+        val effectiveQuery = if (queryUnderstanding.wasSpellCorrected && !rawQuery.contains('"')) {
+            queryUnderstanding.correctedQuery
+        } else {
+            rawEffectiveQuery
+        }
+        val didYouMean = if (queryUnderstanding.wasSpellCorrected && !rawQuery.contains('"')) {
+            queryUnderstanding.correctedQuery
+        } else {
+            InstantToolsAndOperatorsEngine.suggestSpellCorrection(effectiveQuery)
+        }
         val instantTool = InstantToolsAndOperatorsEngine.evaluateInstantTool(rawQuery)
             ?: InstantToolsAndOperatorsEngine.evaluateInstantTool(effectiveQuery)
 
         val coreSubject = Bm25RankingEngine.extractCoreSubject(effectiveQuery)
+        val entityLookupSubject = queryUnderstanding.semanticConceptAliases.firstOrNull()
+            ?.takeIf { queryUnderstanding.mainEntity.type == PivaEntityType.SCIENTIFIC_CONCEPT }
+            ?: queryUnderstanding.mainEntity.name.takeIf { it.isNotBlank() } ?: coreSubject
         val nodes = memoryCachedNodes
         val nodeWeights = nodes.associate { it.nodeId to (it.enabled to it.weightMultiplier) }
 
@@ -837,6 +896,17 @@ class SearchRepository(
                 }
                 }
             }
+            // Instant 0ms matches from Global Missing Sites & Social Media Platforms Index (Threads, Bluesky, Mastodon, TikTok, Codeberg, Substack, etc.)
+            val instantGlobalDir = com.example.data.remote.PivaGlobalScaleIndexConnector
+                .matchMissingGlobalSitesAndSocials(effectiveQuery, limit = 5)
+            if (instantGlobalDir.websites.isNotEmpty()) {
+                val existingLower = localWebsites.map { it.url.lowercase().trimEnd('/') }.toHashSet()
+                instantGlobalDir.websites.forEach { site ->
+                    if (existingLower.add(site.url.lowercase().trimEnd('/'))) {
+                        localWebsites.add(site)
+                    }
+                }
+            }
         }
 
         val localTelemetry = NodeTelemetry(
@@ -857,24 +927,58 @@ class SearchRepository(
         var listedSiteLivePosts = emptyList<WebsiteSearchResult>()
         var listedSiteLiveImages = emptyList<ImageSearchResult>()
         var listedSiteLiveVideos = emptyList<VideoSearchResult>()
+        var restCountriesFacts = emptyList<String>()
+        var referenceTitleMetaMap = emptyMap<String, CrawledPageEntity>()
         val liveBundles = if (directives.localOnlyMode || !includeLiveNetworkNodes) {
             emptyList()
         } else {
             withContext(Dispatchers.IO) {
                 coroutineScope {
-                    val wikidataEntityDeferred = async {
-                        withTimeoutOrNull(1450L) {
-                            com.example.data.remote.PivaWikidataEntityResolver.resolveEntityFromWikidata(coreSubject)
+                    val restCountriesDeferred = if (queryUnderstanding.mainEntity.type == PivaEntityType.COUNTRY &&
+                        queryUnderstanding.mainEntity.name.length >= 3
+                    ) {
+                        async {
+                            withTimeoutOrNull(550L) {
+                                liveEngine.fetchRestCountriesFactBundle(queryUnderstanding.mainEntity.name)
+                            }.orEmpty()
                         }
+                    } else null
+                    val wikidataEntityDeferred = async {
+                        withTimeoutOrNull(if (performLivePageDeepCrawl) 1400L else 780L) {
+                            com.example.data.remote.PivaWikidataEntityResolver.resolveEntityFromWikidata(entityLookupSubject)
+                        }
+                    }
+                    val referenceTitleMetaDeferred = async {
+                        if (!performLivePageDeepCrawl) {
+                            // Fast Stage-2 pass skips network reference meta-crawl; Stage 3 enriches asynchronously
+                            return@async Pair(emptyMap<String, CrawledPageEntity>(), 1L)
+                        }
+                        val t0 = System.currentTimeMillis()
+                        val enriched = withTimeoutOrNull(1250L) {
+                            runCatching {
+                                val topRefSites = PivaMasterDirectoryEngine.findAuthoritativeDomainsForTopic(
+                                    rawQuery = effectiveQuery,
+                                    regionFilter = regionFilter,
+                                    maxDomains = 8
+                                )
+                                PivaContinuousCrawlerEngine.crawlBatchReferenceTitlesAndMetaFast(
+                                    sites = topRefSites,
+                                    budgetMs = 1200L
+                                )
+                            }.getOrNull()
+                        }.orEmpty()
+                        Pair(enriched, (System.currentTimeMillis() - t0).coerceAtLeast(1L))
                     }
                     val listedSitePostsDeferred = async {
                         val t0 = System.currentTimeMillis()
-                        val discovered = withTimeoutOrNull(1650L) {
+                        val listedTimeout = if (performLivePageDeepCrawl) 2000L else 750L
+                        val maxProbe = if (performLivePageDeepCrawl) 10 else 4
+                        val discovered = withTimeoutOrNull(listedTimeout) {
                             runCatching {
                                 PivaContinuousCrawlerEngine.discoverLivePostsFromMatchingListedSites(
                                     rawQuery = effectiveQuery,
                                     regionFilter = regionFilter,
-                                    maxSitesToProbe = 6
+                                    maxSitesToProbe = maxProbe
                                 )
                             }.getOrNull()
                         } ?: Triple(emptyList(), emptyList(), emptyList())
@@ -883,10 +987,19 @@ class SearchRepository(
                     val liveDeferred = async {
                         val liveBreaker = PivaPipelineCoreAlgorithms.PipelineObservabilityRegistry.breakerFor("LiveInternetNodes")
                         val t0 = System.currentTimeMillis()
-                        val bundles = withTimeoutOrNull(2650L) {
+                        val liveSearchQuery = if (
+                            queryUnderstanding.semanticConceptAliases.isNotEmpty() &&
+                            !effectiveQuery.lowercase().contains(queryUnderstanding.semanticConceptAliases.first().lowercase())
+                        ) {
+                            "$effectiveQuery ${queryUnderstanding.semanticConceptAliases.first()}"
+                        } else {
+                            effectiveQuery
+                        }
+                        val liveHardCapMs = if (performLivePageDeepCrawl) 2800L else 1120L
+                        val bundles = withTimeoutOrNull(liveHardCapMs) {
                             runCatching {
                                 liveEngine.executeFederatedLiveSearch(
-                                    rawQuery = effectiveQuery,
+                                    rawQuery = liveSearchQuery,
                                     nodeWeights = nodeWeights,
                                     regionFilter = regionFilter,
                                     timeRange = timeRange
@@ -904,7 +1017,7 @@ class SearchRepository(
                     }
                     val socialDeferred = async {
                         val socialStart = System.currentTimeMillis()
-                        val discovered = withTimeoutOrNull(1150L) {
+                        val discovered = withTimeoutOrNull(if (performLivePageDeepCrawl) 1100L else 680L) {
                             com.example.data.remote.PivaSocialConnectorAndTrendsEngine.discoverSocialAndTrends(
                                 rawQuery = coreSubject,
                                 limitPerPlatform = 5
@@ -992,6 +1105,9 @@ class SearchRepository(
                         )
                     }
                     resolvedPinnedEntity = wikidataEntityDeferred.await()
+                    if (restCountriesDeferred != null) {
+                        restCountriesFacts = runCatching { restCountriesDeferred.await() }.getOrDefault(emptyList())
+                    }
                     val (listedTriple, listedLatency) = listedSitePostsDeferred.await()
                     listedSiteLivePosts = listedTriple.first
                     listedSiteLiveImages = listedTriple.second
@@ -1008,6 +1124,20 @@ class SearchRepository(
                             )
                         )
                     }
+                    val (refMetaMap, refMetaLatency) = referenceTitleMetaDeferred.await()
+                    referenceTitleMetaMap = refMetaMap
+                    if (refMetaMap.isNotEmpty()) {
+                        openStackTelemetryList.add(
+                            NodeTelemetry(
+                                nodeId = "piva_reference_title_meta",
+                                nodeName = "Reference Sites <title> + <meta> Crawler",
+                                latencyMs = refMetaLatency,
+                                resultCount = refMetaMap.size,
+                                isLiveInternet = true,
+                                status = "LIVE"
+                            )
+                        )
+                    }
                     liveDeferred.await()
                 }
             }
@@ -1016,13 +1146,15 @@ class SearchRepository(
         // 3. Cross-Lens Surface Promotion (NLP-Gated Technical, Academic, News) + Strict Relevance Gate + Zero-Ad SERP Filter
         val nlpQueryAnalysis = PivaNlpIntentAndGeoEngine.analyzeQuery(effectiveQuery, regionFilter)
         val allowCodingNodes = PivaNlpIntentAndGeoEngine.shouldQueryCodingDeveloperNodes(nlpQueryAnalysis)
-        val allowAcademicPromotion = nlpQueryAnalysis.vertical in setOf(
-            PivaNlpVertical.HEALTH_MEDICAL,
-            PivaNlpVertical.SCIENCE_SPACE,
-            PivaNlpVertical.EDUCATION_LEARNING,
-            PivaNlpVertical.CODING_TUTORIAL,
-            PivaNlpVertical.ENCYCLOPEDIC_CIVICS
-        )
+        val lowerEffectiveQ = effectiveQuery.lowercase()
+        val allowAcademicPromotion = lowerEffectiveQ.contains("arxiv") ||
+            lowerEffectiveQ.contains("!scholar") ||
+            lowerEffectiveQ.contains("research paper") ||
+            lowerEffectiveQ.contains("academic paper") ||
+            lowerEffectiveQ.contains("preprint") ||
+            lowerEffectiveQ.contains("doi") ||
+            lowerEffectiveQ.contains("thesis") ||
+            lowerEffectiveQ.contains("peer reviewed")
         val detectedQueryLens = detectPrimaryQueryLens(effectiveQuery)
         val localDomainPrefs = PivaBrowserEcosystemStore.state.value.domainPreferences
             .associateBy { it.domainHost.lowercase().removePrefix("www.") }
@@ -1059,8 +1191,13 @@ class SearchRepository(
         }
 
         val promotedAcademicSites = if (allowAcademicPromotion) {
+            val seenAcadDomains = HashSet<String>()
             liveBundles.flatMap { it.scholarPapers }
-                .take(20)
+                .filter { paper ->
+                    val dom = paper.doiUrl.substringAfter("://").substringBefore("/").removePrefix("www.").ifBlank { "arxiv.org" }
+                    seenAcadDomains.add(dom.lowercase())
+                }
+                .take(3)
                 .map { paper ->
                     val dom = paper.doiUrl.substringAfter("://").substringBefore("/").removePrefix("www.").ifBlank { "arxiv.org" }
                     val baseScore = Bm25RankingEngine.scoreDocument(
@@ -1069,8 +1206,8 @@ class SearchRepository(
                         snippet = paper.abstractSnippet,
                         urlOrDomain = paper.doiUrl,
                         keywords = "${paper.authors} ${paper.journalOrPublisher} academic research",
-                        baseDomainAuthority = 0.94,
-                        nodeWeight = 1.20
+                        baseDomainAuthority = 0.84,
+                        nodeWeight = 0.95
                     )
                     WebsiteSearchResult(
                         id = "promoted_acad_${paper.id}",
@@ -1145,18 +1282,35 @@ class SearchRepository(
             return false
         }
 
-        val masterDirLimit = if (includeLiveNetworkNodes) 6 else 16
+        val masterDirLimit = if (includeLiveNetworkNodes) 14 else 24
         val masterDirMatches = PivaMasterDirectoryEngine
             .searchDirectory(
                 rawQuery = effectiveQuery,
                 regionFilter = regionFilter,
                 maxResults = masterDirLimit
             )
-            .filter { site ->
-                !includeLiveNetworkNodes ||
-                    isNavigationalDirectoryHit(coreSubject.ifBlank { effectiveQuery }, site.brandName, site.domain)
+            .mapNotNull { site ->
+                val domKey = site.domain.lowercase().removePrefix("www.")
+                val crawledMeta = referenceTitleMetaMap[domKey]
+                    ?: PivaContinuousCrawlerEngine.getCachedCrawledPage(site.url)
+                val hasVerifiedTitleAndMeta = crawledMeta != null &&
+                    crawledMeta.title.length >= 6 &&
+                    crawledMeta.metaDescription.length >= 28
+                val isNavHit = isNavigationalDirectoryHit(
+                    coreSubject.ifBlank { effectiveQuery },
+                    site.brandName,
+                    site.domain
+                )
+                if (!includeLiveNetworkNodes || isNavHit || hasVerifiedTitleAndMeta) {
+                    PivaMasterDirectoryEngine.toWebsiteSearchResult(
+                        site = site,
+                        query = effectiveQuery,
+                        crawledOverride = crawledMeta
+                    )
+                } else {
+                    null
+                }
             }
-            .map { site -> PivaMasterDirectoryEngine.toWebsiteSearchResult(site, effectiveQuery) }
         val masterDirDomains = masterDirMatches.map { it.domain.lowercase() }.toMutableSet()
 
         val globalRegistryMatches = PivaGlobalTopSitesRegistry
@@ -1314,6 +1468,8 @@ class SearchRepository(
                     site.sourceNode.contains("Live Web Search", ignoreCase = true) ||
                     site.sourceNode.contains("Live Authority", ignoreCase = true) ||
                     site.sourceNode.contains("Live Medical", ignoreCase = true) ||
+                    site.sourceNode.contains("Live Coding Authority", ignoreCase = true) ||
+                    site.sourceNode.contains("Global Live Wire", ignoreCase = true) ||
                     site.sourceNode.contains("Vertical Specialist", ignoreCase = true) ||
                     site.sourceNode.contains("Publisher RSS", ignoreCase = true) ||
                     site.sourceNode.contains("Live RSS Post", ignoreCase = true) ||
@@ -1360,13 +1516,42 @@ class SearchRepository(
                         return@mapNotNull null
                     }
                 }
-                val lensTag = classifyResultLensTag(site.domain, site.sourceNode, site.tags)
-                val updatedTags = if (lensTag != null && site.tags.none { it.equals(lensTag, ignoreCase = true) }) {
-                    listOf(lensTag) + site.tags
+                val cachedCrawled = PivaContinuousCrawlerEngine.getCachedCrawledPage(cleanUrl)
+                val fusedTitle = if (cachedCrawled != null &&
+                    cachedCrawled.title.length >= 8 &&
+                    (site.title.length < 18 || site.title.equals(site.domain, ignoreCase = true))
+                ) {
+                    cachedCrawled.title
                 } else {
-                    site.tags
+                    site.title
                 }
-                site.copy(url = cleanUrl, tags = updatedTags)
+                val fusedSnippet = if (cachedCrawled != null &&
+                    cachedCrawled.metaDescription.length >= 32 &&
+                    (site.snippet.length < 75 || site.snippet.startsWith("Curated ", ignoreCase = true))
+                ) {
+                    cachedCrawled.metaDescription
+                } else {
+                    site.snippet
+                }
+                val hasCrawledTitleMeta = cachedCrawled != null &&
+                    cachedCrawled.title.length >= 6 &&
+                    cachedCrawled.metaDescription.length >= 28
+                val lensTag = classifyResultLensTag(site.domain, site.sourceNode, site.tags)
+                val updatedTags = buildList {
+                    if (lensTag != null && site.tags.none { it.equals(lensTag, ignoreCase = true) }) {
+                        add(lensTag)
+                    }
+                    if (hasCrawledTitleMeta && site.tags.none { it.equals("Title+Meta Indexed", ignoreCase = true) }) {
+                        add("Title+Meta Indexed")
+                    }
+                    addAll(site.tags)
+                }.distinct().take(6)
+                site.copy(
+                    title = fusedTitle,
+                    snippet = fusedSnippet,
+                    url = cleanUrl,
+                    tags = updatedTags
+                )
             }
 
         // 4A. Piva Search Ranker v6 (Pass 1 — Domain-Authority-First BM25F + RRF + Cross-Encoder + PivaRanker + MMR)
@@ -1399,9 +1584,9 @@ class SearchRepository(
                 tags = (listOf("Meta Verified") + site.tags).distinct().take(6)
             )
         }
-        val metaEnrichedPass1 = if (includeLiveNetworkNodes && !directives.localOnlyMode && cacheUpgradedPass1.isNotEmpty()) {
-            val metaMaxPages = if (performLivePageDeepCrawl) 24 else 6
-            val metaBudgetMs = if (performLivePageDeepCrawl) 1450L else 350L
+        val metaEnrichedPass1 = if (performLivePageDeepCrawl && includeLiveNetworkNodes && !directives.localOnlyMode && cacheUpgradedPass1.isNotEmpty()) {
+            val metaMaxPages = 24
+            val metaBudgetMs = 1450L
             val (upgradedWithMeta, enrichedCount) = runCatching {
                 PivaLiveWebSearchCrawler.gatherTitleAndMetaDescriptionsForCandidates(
                     rawQuery = effectiveQuery,
@@ -1428,16 +1613,19 @@ class SearchRepository(
             cacheUpgradedPass1
         }
 
-        // 4B. Parallel Live Website Deep Crawl & Query-Focused Passage Enrichment
+        // 4B. Parallel Live Website Full-Page Post Crawl & Query-Focused Passage Enrichment
+        //     Runs in Stage-3 deep crawl (performLivePageDeepCrawl = true) so Stage-2 displays live results in <1s!
         var crawledSnapshots: List<LiveCrawledPageSnapshot> = emptyList()
         var liveCrawlTelemetry: NodeTelemetry? = null
         val rankedWebsites = if (performLivePageDeepCrawl && includeLiveNetworkNodes && !directives.localOnlyMode && metaEnrichedPass1.isNotEmpty()) {
             val crawlStart = System.currentTimeMillis()
-            val crawlOutcome = withTimeoutOrNull(4200L) {
+            val maxCrawlTargets = 20
+            val crawlTimeoutMs = 4600L
+            val crawlOutcome = withTimeoutOrNull(crawlTimeoutMs) {
                 PivaLiveWebSearchCrawler.crawlAndEnrichTopWebsites(
                     rawQuery = effectiveQuery,
                     candidates = metaEnrichedPass1,
-                    maxPagesToCrawl = 16
+                    maxPagesToCrawl = maxCrawlTargets
                 )
             }
             val crawlElapsed = (System.currentTimeMillis() - crawlStart).coerceAtLeast(1L)
@@ -1445,19 +1633,19 @@ class SearchRepository(
                 crawledSnapshots = crawlOutcome.second
                 liveCrawlTelemetry = NodeTelemetry(
                     nodeId = "live_page_deep_crawler",
-                    nodeName = "Piva Live Page Deep Crawler",
+                    nodeName = "Piva Live Full-Page Content Crawler",
                     latencyMs = crawlElapsed,
                     resultCount = crawledSnapshots.size,
                     isLiveInternet = true,
                     status = "LIVE"
                 )
                 // Harvest real official social profile links (YouTube, Facebook, Instagram, X, LinkedIn, GitHub, Reddit)
-                // discovered directly on crawled official websites so related social pages appear across ALL topics!
+                // discovered directly on top 10 crawled official websites so related social pages appear across ALL topics!
                 val existingUrlsLower = crawlOutcome.first.map { it.url.lowercase().trimEnd('/') }.toHashSet()
                 val harvestedSocials = buildList<WebsiteSearchResult> {
                     val seenPlatforms = HashSet<String>()
                     val displaySubject = coreSubject.replaceFirstChar { it.uppercase() }
-                    for (snap in crawledSnapshots.take(5)) {
+                    for (snap in crawledSnapshots.take(10)) {
                         for ((anchor, href) in snap.outboundUrls) {
                             val cleanHref = href.trim().trimEnd('/')
                             if (cleanHref.lowercase() in existingUrlsLower) continue
@@ -1494,13 +1682,20 @@ class SearchRepository(
                                         snippet = "Official $platform page linked directly from ${snap.domain} covering $displaySubject.",
                                         sourceNode = "Official Entity Social",
                                         faviconUrl = "https://$host/favicon.ico",
-                                        tags = listOf("Official Social", platform),
+                                        tags = listOf(platform),
                                         score = socialScore
                                     )
                                 )
                             }
-                            if (seenPlatforms.size >= 5) break
+                            if (seenPlatforms.size >= 6) break
                         }
+                    }
+                }
+                val fullBodyMap = crawledSnapshots.associate { snap ->
+                    snap.url to buildString {
+                        if (snap.headings.isNotEmpty()) append(snap.headings.take(8).joinToString(" ")).append(" ")
+                        if (snap.bestQueryPassage.isNotBlank()) append(snap.bestQueryPassage).append(" ")
+                        append(snap.fullCleanText.take(3600))
                     }
                 }
                 PivaSearchRankerV6.rankCandidates(
@@ -1511,7 +1706,8 @@ class SearchRepository(
                     affinityBoostProvider = { site -> getDomainAffinityBoost(site.domain, site.id, site.sourceNode) },
                     hasExplicitSiteFilter = directives.siteDomainFilter != null,
                     regionFilter = regionFilter,
-                    entityPinnedUrls = emptySet()
+                    entityPinnedUrls = emptySet(),
+                    fullBodyByUrl = fullBodyMap
                 )
             } else {
                 metaEnrichedPass1
@@ -1541,7 +1737,7 @@ class SearchRepository(
                 }
         }
         val discoveredRssFeedUrls = crawledSnapshots.flatMap { it.rssFeedUrls }.distinct().take(2)
-        val crawledRssNews = if (discoveredRssFeedUrls.isNotEmpty() && includeLiveNetworkNodes) {
+        val crawledRssNews = if (performLivePageDeepCrawl && discoveredRssFeedUrls.isNotEmpty() && includeLiveNetworkNodes) {
             withTimeoutOrNull(1200L) {
                 PivaLiveWebSearchCrawler.fetchAndParseRssAtomFeeds(
                     feedUrls = discoveredRssFeedUrls,
@@ -1561,7 +1757,12 @@ class SearchRepository(
             val thumb = site.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             ImageSearchResult(
                 id = "web_img_${site.id}",
-                title = site.title.substringBefore(" — ").substringBefore(" - ").trim(),
+                title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                    rawTitle = site.title,
+                    sourcePostTitle = site.title,
+                    sourcePageUrl = site.url,
+                    domain = site.domain
+                ),
                 imageUrl = thumb,
                 thumbnailUrl = thumb,
                 sourcePageUrl = site.url,
@@ -1569,8 +1770,8 @@ class SearchRepository(
                 width = 800,
                 height = 600,
                 mimeType = "image/jpeg",
-                authorOrLicense = "Verified Article Illustration • ${site.domain}",
-                sourceNode = site.sourceNode,
+                authorOrLicense = site.domain,
+                sourceNode = site.domain,
                 score = site.score.totalScore
             )
         }
@@ -1583,7 +1784,7 @@ class SearchRepository(
                     add(
                         ImageSearchResult(
                             id = "entity_logo_${ent.qid}",
-                            title = "${ent.name} — Official Brand Logo",
+                            title = ent.name,
                             imageUrl = logo,
                             thumbnailUrl = logo,
                             sourcePageUrl = srcUrl,
@@ -1591,8 +1792,8 @@ class SearchRepository(
                             width = 256,
                             height = 256,
                             mimeType = "image/png",
-                            authorOrLicense = "Wikidata Brand Logo (P154)",
-                            sourceNode = "Wikidata Entity",
+                            authorOrLicense = srcDomain,
+                            sourceNode = srcDomain,
                             score = 96.0
                         )
                     )
@@ -1609,8 +1810,8 @@ class SearchRepository(
                             width = 640,
                             height = 480,
                             mimeType = "image/jpeg",
-                            authorOrLicense = "Wikidata Entity Media (P18)",
-                            sourceNode = "Wikidata Entity",
+                            authorOrLicense = srcDomain,
+                            sourceNode = srcDomain,
                             score = 94.0
                         )
                     )
@@ -1622,7 +1823,12 @@ class SearchRepository(
             val img = n.imageUrl?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
             ImageSearchResult(
                 id = "news_img_${n.id}",
-                title = n.title,
+                title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                    rawTitle = n.title,
+                    sourcePostTitle = n.title,
+                    sourcePageUrl = n.url,
+                    domain = n.domain
+                ),
                 imageUrl = img,
                 thumbnailUrl = img,
                 sourcePageUrl = n.url,
@@ -1630,8 +1836,8 @@ class SearchRepository(
                 width = 800,
                 height = 500,
                 mimeType = "image/jpeg",
-                authorOrLicense = "News Photo • ${n.domain}",
-                sourceNode = "Related News Media",
+                authorOrLicense = n.authorOrOutlet.ifBlank { n.domain },
+                sourceNode = n.domain,
                 score = 88.0
             )
         }
@@ -1644,7 +1850,12 @@ class SearchRepository(
                 .mapIndexed { idx, imgUrl ->
                     ImageSearchResult(
                         id = "crawl_img_${snap.docId.ifBlank { snap.url.hashCode().toString() }}_$idx",
-                        title = snap.title.ifBlank { coreSubject },
+                        title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                            rawTitle = snap.title,
+                            sourcePostTitle = snap.title,
+                            sourcePageUrl = snap.canonicalUrl,
+                            domain = snap.domain
+                        ),
                         imageUrl = imgUrl,
                         thumbnailUrl = imgUrl,
                         sourcePageUrl = snap.canonicalUrl,
@@ -1652,49 +1863,109 @@ class SearchRepository(
                         width = 800,
                         height = 600,
                         mimeType = "image/jpeg",
-                        authorOrLicense = "Site Photo • ${snap.domain}",
+                        authorOrLicense = snap.domain,
                         sourceNode = snap.domain,
                         score = 94.0 - idx * 1.2
                     )
                 }
         }
 
-        val crawled24x7Images = PivaContinuousCrawlerEngine.searchCrawledImagesFast(coreSubject, maxResults = 60)
+        val crawled24x7Images = PivaContinuousCrawlerEngine.searchCrawledImagesFast(coreSubject, maxResults = 90)
         val preBoostedImages = (entityMediaImages + listedSiteLiveImages + crawledDerivedImages + crawled24x7Images + newsDerivedImages + websiteDerivedImages + liveBundles.flatMap { it.images })
+            .filterNot { PivaLiveWebSearchCrawler.isSyntheticPlaceholderMedia(it.id, it.title, it.imageUrl) }
             .map { img ->
                 val boost = getDomainAffinityBoost(img.domain, img.id, img.sourceNode)
-                if (boost > 0.0) img.copy(score = img.score + boost) else img
+                val cleanTitle = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                    rawTitle = img.title,
+                    sourcePageUrl = img.sourcePageUrl,
+                    domain = img.domain
+                )
+                val cleanAttr = PivaLiveWebSearchCrawler.cleanMediaAttribution(img.authorOrLicense, img.domain)
+                img.copy(
+                    title = cleanTitle,
+                    authorOrLicense = cleanAttr,
+                    score = if (boost > 0.0) img.score + boost else img.score
+                )
             }
         val rankedImages = PivaOpenSourceAiSearchEngine.rerankImagesWithOpenSourceAi(
             rawQuery = coreSubject,
             images = diversifyAndRankImages(
                 rawImages = preBoostedImages,
                 query = coreSubject,
-                maxPerDomain = 5,
-                maxWikiCombined = 3
+                maxPerDomain = 7,
+                maxWikiCombined = 4
             )
-        ).take(140)
+        ).take(200)
 
         val crawledDerivedVideos = crawledSnapshots.flatMap { snap ->
-            snap.videoEmbedUrls.take(5).mapIndexed { idx, embedUrl ->
+            val originalPostTitle = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                rawTitle = snap.title,
+                sourcePostTitle = snap.title,
+                sourcePageUrl = snap.canonicalUrl,
+                domain = snap.domain
+            )
+            val embeddedList = snap.videoEmbedUrls.take(6).mapIndexed { idx, embedUrl ->
                 VideoSearchResult(
                     id = "crawl_vid_${snap.docId.ifBlank { snap.url.hashCode().toString() }}_$idx",
-                    title = snap.title.ifBlank { coreSubject },
+                    title = originalPostTitle,
                     description = snap.metaDescription.ifBlank { snap.bestQueryPassage }.take(200),
                     thumbnailUrl = snap.ogImageUrl.orEmpty(),
                     videoPageUrl = snap.canonicalUrl,
                     directStreamUrl = embedUrl,
                     creator = snap.domain,
-                    durationOrFormat = "Embedded Video",
-                    viewsOrDownloads = "Crawled Media",
+                    durationOrFormat = "Video",
+                    viewsOrDownloads = snap.domain,
                     publishedDate = snap.publishedHint ?: "Live",
-                    sourceNode = "Piva Autonomous Crawler",
-                    score = 86.0 - idx * 1.5
+                    sourceNode = snap.domain,
+                    score = 88.0 - idx * 1.4
                 )
             }
+            val linkedVideos = snap.outboundUrls.mapNotNull { (anchor, href) ->
+                val clean = href.trim()
+                val ytId = Regex("""(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/)([A-Za-z0-9_-]{11})""")
+                    .find(clean)?.groupValues?.getOrNull(1)
+                val videoTitle = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                    rawTitle = anchor.takeIf { it.length >= 8 }.orEmpty(),
+                    sourcePostTitle = originalPostTitle,
+                    sourcePageUrl = clean,
+                    domain = snap.domain
+                )
+                when {
+                    ytId != null -> VideoSearchResult(
+                        id = "crawl_yt_${ytId}_${snap.url.hashCode()}",
+                        title = videoTitle,
+                        description = snap.metaDescription.ifBlank { snap.bestQueryPassage }.take(200),
+                        thumbnailUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
+                        videoPageUrl = "https://www.youtube.com/watch?v=$ytId",
+                        directStreamUrl = "https://www.youtube.com/embed/$ytId",
+                        creator = snap.domain,
+                        durationOrFormat = "YouTube",
+                        viewsOrDownloads = "youtube.com",
+                        publishedDate = snap.publishedHint ?: "Live",
+                        sourceNode = "youtube.com",
+                        score = 90.0
+                    )
+                    clean.contains("vimeo.com/") || clean.contains("dailymotion.com/video/") -> VideoSearchResult(
+                        id = "crawl_extvid_${clean.hashCode()}",
+                        title = videoTitle,
+                        description = snap.metaDescription.ifBlank { snap.bestQueryPassage }.take(200),
+                        thumbnailUrl = snap.ogImageUrl.orEmpty(),
+                        videoPageUrl = clean,
+                        directStreamUrl = null,
+                        creator = snap.domain,
+                        durationOrFormat = "Video",
+                        viewsOrDownloads = snap.domain,
+                        publishedDate = snap.publishedHint ?: "Live",
+                        sourceNode = snap.domain,
+                        score = 87.0
+                    )
+                    else -> null
+                }
+            }.distinctBy { it.videoPageUrl.lowercase() }.take(4)
+            embeddedList + linkedVideos
         }
 
-        val crawled24x7Videos = PivaContinuousCrawlerEngine.searchCrawledVideosFast(coreSubject, maxResults = 45)
+        val crawled24x7Videos = PivaContinuousCrawlerEngine.searchCrawledVideosFast(coreSubject, maxResults = 75)
         val rawRankedVideos = (liveBundles.flatMap { it.videos } + listedSiteLiveVideos + crawledDerivedVideos + crawled24x7Videos)
             .filter { !isSyntheticSearchPortalUrl(it.videoPageUrl) }
             .map { vid ->
@@ -1714,7 +1985,7 @@ class SearchRepository(
             for (v in rawRankedVideos) {
                 val srcKey = v.sourceNode.lowercase().ifBlank { "web" }
                 val isWiki = srcKey.contains("wikimedia") || srcKey.contains("wikipedia") || v.videoPageUrl.contains("wikimedia.org", true)
-                val cap = if (isWiki) 2 else 10
+                val cap = if (isWiki) 3 else 14
                 val cur = if (isWiki) wikiCount else (sourceCounts[srcKey] ?: 0)
                 if (cur < cap) {
                     selected.add(v)
@@ -1725,8 +1996,16 @@ class SearchRepository(
             }
             PivaOpenSourceAiSearchEngine.rerankVideosWithOpenSourceAi(
                 rawQuery = coreSubject,
-                videos = selected + spillover.take(24)
-            ).take(80)
+                videos = selected + spillover.take(36)
+            ).take(120)
+        }
+        // Continuously feed high-res live images & videos into the 24/7 on-device media index
+        runCatching {
+            PivaContinuousCrawlerEngine.indexExternalMediaBatch(
+                query = coreSubject,
+                images = rankedImages,
+                videos = rankedVideos
+            )
         }
 
         val rankedScholarPapers = liveBundles
@@ -1743,6 +2022,58 @@ class SearchRepository(
             .flatMap { it.openData }
             .distinctBy { "${it.categoryBadge}_${it.title}_${it.url}" }
             .sortedByDescending { it.score }
+
+        val rankedQaDiscussions = liveBundles
+            .flatMap { it.qaDiscussions }
+            .distinctBy { it.url.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+
+        val rankedBooks = liveBundles
+            .flatMap { it.books }
+            .distinctBy { it.title.lowercase().take(48) }
+            .sortedByDescending { it.score }
+
+        val rankedAudioItems = liveBundles
+            .flatMap { it.audioItems }
+            .distinctBy { it.audioPageUrl.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+
+        val verifiedDirectorySocialProfiles = com.example.data.remote.PivaExpandedVerticalsSearchEngine
+            .collectVerifiedDirectorySocialProfiles(coreSubject, limit = 10)
+        val globalEntitySocialProfiles = liveBundles.flatMap { it.socialPosts }
+        val mergedSocialPosts = (socialDiscoveryBundle.posts + globalEntitySocialProfiles + verifiedDirectorySocialProfiles)
+            .distinctBy { it.url.lowercase().trimEnd('/') }
+            .take(36)
+
+        val crossChannelScores = PivaGlobalTaxonomyEngine.verifyCrossChannelReliability(
+            websites = rankedWebsites,
+            newsItems = rankedNewsItems,
+            codeRepos = rankedCodeRepos,
+            scholarPapers = rankedScholarPapers,
+            qaItems = rankedQaDiscussions,
+            openData = rankedOpenData,
+            books = rankedBooks,
+            audioItems = rankedAudioItems
+        )
+        val crossVerifiedWebsites = filterSpamAndDeduplicateWebsites(
+            rankedWebsites.map { site ->
+                val verification = crossChannelScores[site.url]
+                if (verification != null) {
+                    val levelBoost = when (verification.authorityTierLevel) {
+                        1 -> 2.4 + (verification.corroboratedAcrossChannels - 1).coerceAtLeast(0) * 1.1
+                        2 -> 0.8 + (verification.corroboratedAcrossChannels - 1).coerceAtLeast(0) * 0.7
+                        else -> (verification.corroboratedAcrossChannels - 1).coerceAtLeast(0) * 0.4
+                    }
+                    site.copy(
+                        score = site.score.copy(
+                            trustScorePercent = maxOf(site.score.trustScorePercent, verification.verifiedReliabilityPercent),
+                            multiEngineConsensusCount = maxOf(site.score.multiEngineConsensusCount, verification.corroboratedAcrossChannels),
+                            totalScore = site.score.totalScore + levelBoost
+                        )
+                    )
+                } else site
+            }.sortedByDescending { it.score.totalScore }
+        ).mapIndexed { idx, site -> site.copy(score = site.score.copy(rankPosition = idx + 1)) }
 
         // 4. Synthesize & Enrich Grounded Knowledge Overview from Live Crawled Pages + Encyclopedia
         val wikiOrDdgOverview = liveBundles.mapNotNull { it.knowledgeOverview }
@@ -1764,12 +2095,38 @@ class SearchRepository(
             else -> null
         }
 
-        val synthesizedOverview = PivaLiveWebSearchCrawler.enrichOrSynthesizeKnowledgeOverview(
+        val baseSynthesizedOverview = PivaLiveWebSearchCrawler.enrichOrSynthesizeKnowledgeOverview(
             coreSubject = coreSubject,
             existingOverview = baseOverview,
             rankedWebsites = rankedWebsites,
             crawledSnapshots = crawledSnapshots
         )
+        val synthesizedOverview = if (restCountriesFacts.isNotEmpty()) {
+            if (baseSynthesizedOverview != null) {
+                baseSynthesizedOverview.copy(
+                    keyFacts = (restCountriesFacts + baseSynthesizedOverview.keyFacts)
+                        .distinctBy { it.substringBefore(":").trim().lowercase() }
+                        .take(8)
+                )
+            } else {
+                val leadSite = rankedWebsites.firstOrNull()
+                val countryTitle = queryUnderstanding.mainEntity.name.ifBlank { coreSubject }
+                val summaryBody = leadSite?.snippet?.takeIf { it.length >= 40 }
+                    ?: "$countryTitle — ${restCountriesFacts.take(4).joinToString(" • ")}."
+                KnowledgeOverview(
+                    term = countryTitle,
+                    phonetic = null,
+                    partOfSpeech = "Country",
+                    primaryDefinition = summaryBody,
+                    encyclopedicSummary = summaryBody,
+                    primarySourceUrl = leadSite?.url ?: "https://restcountries.com",
+                    keyFacts = restCountriesFacts.take(8),
+                    relatedQueries = listOf("$countryTitle economy", "$countryTitle geography", "$countryTitle history")
+                )
+            }
+        } else {
+            baseSynthesizedOverview
+        }
 
         // 5. Generate Google-Style "People Also Ask" (PAA) Expandable Q&A List
         val peopleAlsoAskList = buildList {
@@ -1888,6 +2245,13 @@ class SearchRepository(
             strictVerification = directives.siteDomainFilter == null
         )
 
+        val coverageAssessment = PivaQueryUnderstandingEngine.assessSourceCoverage(
+            understanding = queryUnderstanding,
+            websites = rankedWebsites,
+            hasKnowledgeOverview = synthesizedOverview != null,
+            crawledPagesCount = crawledSnapshots.size
+        )
+
         val finalResponse = FederatedSearchResponse(
             query = rawQuery,
             correctedOrNormalizedQuery = coreSubject,
@@ -1899,24 +2263,30 @@ class SearchRepository(
             executionTimeMs = totalTime,
             knowledgeOverview = synthesizedOverview,
             peopleAlsoAsk = peopleAlsoAskList,
-            websites = rankedWebsites,
+            websites = crossVerifiedWebsites,
             images = rankedImages,
             videos = rankedVideos,
             scholarPapers = rankedScholarPapers,
             codeRepos = rankedCodeRepos,
             newsItems = rankedNewsItems,
             openData = rankedOpenData,
+            qaDiscussions = rankedQaDiscussions,
+            books = rankedBooks,
+            audioItems = rankedAudioItems,
             nodeTelemetries = allTelemetries,
-            totalResultsCount = rankedWebsites.size + rankedImages.size + rankedVideos.size +
-                rankedScholarPapers.size + rankedCodeRepos.size + rankedNewsItems.size + rankedOpenData.size,
-            socialPosts = socialDiscoveryBundle.posts,
+            totalResultsCount = crossVerifiedWebsites.size + rankedImages.size + rankedVideos.size +
+                rankedScholarPapers.size + rankedCodeRepos.size + rankedNewsItems.size + rankedOpenData.size +
+                rankedQaDiscussions.size + rankedBooks.size + rankedAudioItems.size,
+            socialPosts = mergedSocialPosts,
             socialTrends = socialDiscoveryBundle.trends,
             pinnedEntity = resolvedPinnedEntity,
             mapPins = initialMapPins,
             localRadiusUsedKm = 0,
             crawledPagesCount = crawledSnapshots.size,
             classifiedIntent = classifiedIntent,
-            multimodalRankedFeed = multimodalFeed
+            multimodalRankedFeed = multimodalFeed,
+            queryUnderstanding = queryUnderstanding,
+            coverageAssessment = coverageAssessment
         )
 
         PivaPipelineCoreAlgorithms.PipelineObservabilityRegistry.recordSearchLatency(totalTime)
@@ -1925,6 +2295,9 @@ class SearchRepository(
             val existingCached = liveResponseCache[cacheKey]?.second
             if (performLivePageDeepCrawl || existingCached == null || existingCached.crawledPagesCount == 0) {
                 liveResponseCache[cacheKey] = System.currentTimeMillis() to finalResponse
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    PivaPersistentSearchCache.saveSnapshot(cacheKey, finalResponse)
+                }
             }
         }
         if (rawQuery.isNotBlank()) {
@@ -1961,28 +2334,105 @@ class SearchRepository(
         val localDomainPrefs = PivaBrowserEcosystemStore.state.value.domainPreferences
             .associateBy { PivaBrowserEcosystemStore.normalizeDomainHost(it.domainHost) }
 
-        val (metaEnrichedBase, metaCount) = runCatching {
-            PivaLiveWebSearchCrawler.gatherTitleAndMetaDescriptionsForCandidates(
-                rawQuery = coreSubject,
-                candidates = baseResponse.websites,
-                maxPages = 24,
-                totalBudgetMs = 1650L
-            )
-        }.getOrDefault(baseResponse.websites to 0)
-
-        val crawlOutcome = runCatching {
-            withTimeoutOrNull(4200L) {
-                PivaLiveWebSearchCrawler.crawlAndEnrichTopWebsites(
-                    rawQuery = coreSubject,
-                    candidates = metaEnrichedBase,
-                    maxPagesToCrawl = 16
-                )
+        // Run full non-truncated Media & Vertical Backfill (Images, Videos, News, Q&A, Books, Audio, Data, Scholar, Social)
+        // in PARALLEL with full-page deep crawling of top websites, news articles, and Q&A posts!
+        val (backfillBundles, metaEnrichedBase, metaCount, crawlOutcome, extraPostSnaps) = coroutineScope<Stage3ParallelOutcome> {
+            val backfillDeferred = async(Dispatchers.IO) {
+                runCatching {
+                    liveEngine.fetchRichMediaAndVerticalBackfill(
+                        rawQuery = coreSubject,
+                        existingImagesCount = baseResponse.images.size,
+                        existingVideosCount = baseResponse.videos.size,
+                        existingNewsCount = baseResponse.newsItems.size,
+                        existingQaCount = baseResponse.qaDiscussions.size,
+                        existingBooksCount = baseResponse.books.size,
+                        existingAudioCount = baseResponse.audioItems.size,
+                        existingDataCount = baseResponse.openData.size,
+                        existingScholarCount = baseResponse.scholarPapers.size,
+                        existingSocialCount = baseResponse.socialPosts.size,
+                        regionFilter = regionFilter
+                    )
+                }.getOrDefault(emptyList())
             }
-        }.getOrNull()
 
-        val enrichedWebsites = crawlOutcome?.first ?: metaEnrichedBase
-        val crawledSnapshots = crawlOutcome?.second.orEmpty()
-        if (crawledSnapshots.isEmpty() && metaCount == 0) {
+            val metaDeferred = async(Dispatchers.IO) {
+                runCatching {
+                    PivaLiveWebSearchCrawler.gatherTitleAndMetaDescriptionsForCandidates(
+                        rawQuery = coreSubject,
+                        candidates = baseResponse.websites,
+                        maxPages = 24,
+                        totalBudgetMs = 1500L
+                    )
+                }.getOrDefault(baseResponse.websites to 0)
+            }
+
+            // Read full bodies of top News articles & Q&A discussions too so the summarizer reads WHOLE posts!
+            val extraPostsDeferred = async(Dispatchers.IO) {
+                val postUrls = (
+                    baseResponse.newsItems.take(6).map { it.url } +
+                        baseResponse.qaDiscussions.take(4).map { it.url }
+                    )
+                    .filter { it.startsWith("https://", ignoreCase = true) }
+                    .distinctBy { PivaLiveWebSearchCrawler.normalizeUrl(it).lowercase() }
+                    .take(8)
+                postUrls.map { postUrl ->
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            PivaLiveWebSearchCrawler.crawlSingleUrlForLiveSnapshot(
+                                rawUrl = postUrl,
+                                rawQuery = coreSubject,
+                                timeoutMs = 1850L
+                            )
+                        }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
+            }
+
+            val (metaWebs, mCount) = metaDeferred.await()
+            val cOutcome = runCatching {
+                withTimeoutOrNull(4200L) {
+                    PivaLiveWebSearchCrawler.crawlAndEnrichTopWebsites(
+                        rawQuery = coreSubject,
+                        candidates = metaWebs,
+                        maxPagesToCrawl = 18
+                    )
+                }
+            }.getOrNull()
+
+            Stage3ParallelOutcome(
+                bundles = backfillDeferred.await(),
+                metaWebs = metaWebs,
+                metaCount = mCount,
+                crawl = cOutcome,
+                postSnaps = extraPostsDeferred.await()
+            )
+        }
+
+        val backfillWebsites = backfillBundles.flatMap { it.websites }
+        val backfillImages = backfillBundles.flatMap { it.images }
+        val backfillVideos = backfillBundles.flatMap { it.videos }
+        val backfillNews = backfillBundles.flatMap { it.newsItems }
+        val backfillQa = backfillBundles.flatMap { it.qaDiscussions }
+        val backfillBooks = backfillBundles.flatMap { it.books }
+        val backfillAudio = backfillBundles.flatMap { it.audioItems }
+        val backfillData = backfillBundles.flatMap { it.openData }
+        val backfillScholar = backfillBundles.flatMap { it.scholarPapers }
+        val backfillCode = backfillBundles.flatMap { it.codeRepos }
+        val backfillSocials = backfillBundles.flatMap { it.socialPosts }
+        val backfillTelemetries = backfillBundles.map { it.telemetry }
+
+        val enrichedWebsites = ((crawlOutcome?.first ?: metaEnrichedBase) + backfillWebsites)
+            .distinctBy { PivaLiveWebSearchCrawler.normalizeUrl(it.url).lowercase() }
+        val crawledSnapshots = (crawlOutcome?.second.orEmpty() + extraPostSnaps)
+            .distinctBy { it.docId.ifBlank { it.canonicalUrl } }
+
+        val hasAnyUpgrade = crawledSnapshots.isNotEmpty() || metaCount > 0 ||
+            backfillImages.isNotEmpty() || backfillVideos.isNotEmpty() ||
+            backfillNews.isNotEmpty() || backfillQa.isNotEmpty() ||
+            backfillBooks.isNotEmpty() || backfillAudio.isNotEmpty() ||
+            backfillData.isNotEmpty() || backfillScholar.isNotEmpty() ||
+            backfillSocials.isNotEmpty()
+        if (!hasAnyUpgrade) {
             return@withContext baseResponse to emptyList()
         }
 
@@ -2005,6 +2455,13 @@ class SearchRepository(
         }
         val allCrawledSnapshots = (extraOfficialSnaps + crawledSnapshots).distinctBy { it.docId.ifBlank { it.canonicalUrl } }
 
+        val stage3FullBodyMap = allCrawledSnapshots.associate { snap ->
+            snap.url to buildString {
+                if (snap.headings.isNotEmpty()) append(snap.headings.take(8).joinToString(" ")).append(" ")
+                if (snap.bestQueryPassage.isNotBlank()) append(snap.bestQueryPassage).append(" ")
+                append(snap.fullCleanText.take(3600))
+            }
+        }
         val rerankedWebsites = PivaSearchRankerV6.rankCandidates(
             rawQuery = coreSubject,
             candidates = enrichedWebsites,
@@ -2013,7 +2470,8 @@ class SearchRepository(
             affinityBoostProvider = { site -> getDomainAffinityBoost(site.domain, site.id, site.sourceNode) },
             hasExplicitSiteFilter = directives.siteDomainFilter != null,
             regionFilter = regionFilter,
-            entityPinnedUrls = emptySet()
+            entityPinnedUrls = emptySet(),
+            fullBodyByUrl = stage3FullBodyMap
         )
 
         val crawledNews = allCrawledSnapshots.flatMap { snap ->
@@ -2026,7 +2484,7 @@ class SearchRepository(
                         title = ld.headline?.takeIf { it.isNotBlank() } ?: snap.title,
                         url = ld.url ?: snap.canonicalUrl,
                         domain = snap.domain,
-                        summary = snap.metaDescription.ifBlank { snap.chunks.firstOrNull().orEmpty() }.ifBlank { snap.bestQueryPassage }.take(260),
+                        summary = snap.metaDescription.ifBlank { snap.chunks.firstOrNull().orEmpty() }.ifBlank { snap.bestQueryPassage }.take(320),
                         authorOrOutlet = ld.name.takeIf { it.isNotBlank() } ?: snap.domain,
                         publishedDate = ld.datePublished?.take(10) ?: snap.publishedHint ?: "Live",
                         engagementLabel = "Verified NewsArticle",
@@ -2046,18 +2504,36 @@ class SearchRepository(
             } else emptyList()
         }
         val mergedNews = PivaLiveWebSearchCrawler.clusterNearDuplicateNews(
-            crawledNews + rssFeedNews + baseResponse.newsItems
-        ).take(60)
+            crawledNews + rssFeedNews + backfillNews + baseResponse.newsItems
+        ).take(80)
 
         val crawledImages = allCrawledSnapshots.flatMap { snap ->
             val candidateImgs = (listOfNotNull(snap.ogImageUrl) + snap.inlineImageUrls)
-                .filter { it.startsWith("http") }
+                .filter { img ->
+                    img.startsWith("http", ignoreCase = true) &&
+                        !img.endsWith(".svg", ignoreCase = true) &&
+                        !img.contains("spacer.", ignoreCase = true) &&
+                        !img.contains("pixel.", ignoreCase = true) &&
+                        !img.contains("favicon", ignoreCase = true)
+                }
                 .distinct()
-                .take(6)
+                .take(10)
+            val originalPostTitle = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                rawTitle = snap.title,
+                sourcePostTitle = snap.title,
+                sourcePageUrl = snap.canonicalUrl,
+                domain = snap.domain
+            )
             candidateImgs.mapIndexed { idx, imgUrl ->
+                val caption = snap.imageCaptions.firstOrNull { it.first == imgUrl }?.second.orEmpty()
                 ImageSearchResult(
                     id = "live_crawl_img_${snap.docId.ifBlank { snap.url.hashCode().toString() }}_$idx",
-                    title = snap.title.ifBlank { coreSubject },
+                    title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                        rawTitle = caption,
+                        sourcePostTitle = originalPostTitle,
+                        sourcePageUrl = snap.canonicalUrl,
+                        domain = snap.domain
+                    ),
                     imageUrl = imgUrl,
                     thumbnailUrl = imgUrl,
                     sourcePageUrl = snap.canonicalUrl,
@@ -2065,17 +2541,23 @@ class SearchRepository(
                     width = 800,
                     height = 600,
                     mimeType = "image/jpeg",
-                    authorOrLicense = "Live Web Photo • ${snap.domain}",
-                    sourceNode = "Live Page Deep Crawler",
-                    score = 90.0 - idx * 2.0
+                    authorOrLicense = snap.domain,
+                    sourceNode = snap.domain,
+                    score = 90.0 - idx * 1.5
                 )
             }
         }
         val newsPhotos = mergedNews.mapNotNull { n ->
-            val img = n.imageUrl?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            val img = n.imageUrl?.takeIf { it.startsWith("http") && !it.endsWith(".svg", ignoreCase = true) }
+                ?: return@mapNotNull null
             ImageSearchResult(
                 id = "live_news_img_${n.id}",
-                title = n.title,
+                title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                    rawTitle = n.title,
+                    sourcePostTitle = n.title,
+                    sourcePageUrl = n.url,
+                    domain = n.domain
+                ),
                 imageUrl = img,
                 thumbnailUrl = img,
                 sourcePageUrl = n.url,
@@ -2083,40 +2565,77 @@ class SearchRepository(
                 width = 800,
                 height = 500,
                 mimeType = "image/jpeg",
-                authorOrLicense = "News Photo • ${n.domain}",
-                sourceNode = "Related News Media",
+                authorOrLicense = n.authorOrOutlet.ifBlank { n.domain },
+                sourceNode = n.domain,
                 score = 88.0
             )
         }
         val mergedImages = PivaOpenSourceAiSearchEngine.rerankImagesWithOpenSourceAi(
             rawQuery = coreSubject,
-            images = (crawledImages + newsPhotos + baseResponse.images)
+            images = (backfillImages + crawledImages + newsPhotos + baseResponse.images)
+                .filterNot { PivaLiveWebSearchCrawler.isSyntheticPlaceholderMedia(it.id, it.title, it.imageUrl) }
                 .distinctBy { it.imageUrl.lowercase() }
-        ).take(140)
+        ).take(180)
 
         val crawledVideos = allCrawledSnapshots.flatMap { snap ->
-            snap.videoEmbedUrls.take(5).mapIndexed { idx, embedUrl ->
+            val originalPostTitle = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                rawTitle = snap.title,
+                sourcePostTitle = snap.title,
+                sourcePageUrl = snap.canonicalUrl,
+                domain = snap.domain
+            )
+            snap.videoEmbedUrls.take(6).mapIndexed { idx, embedUrl ->
                 VideoSearchResult(
                     id = "live_crawl_vid_${snap.docId.ifBlank { snap.url.hashCode().toString() }}_$idx",
-                    title = snap.title.ifBlank { coreSubject },
-                    description = snap.metaDescription.ifBlank { snap.bestQueryPassage }.take(200),
+                    title = originalPostTitle,
+                    description = snap.metaDescription.ifBlank { snap.bestQueryPassage }.take(240),
                     thumbnailUrl = snap.ogImageUrl.orEmpty(),
                     videoPageUrl = snap.canonicalUrl,
                     directStreamUrl = embedUrl,
                     creator = snap.domain,
-                    durationOrFormat = "Embedded Video",
-                    viewsOrDownloads = "Crawled Media",
+                    durationOrFormat = "Video",
+                    viewsOrDownloads = snap.domain,
                     publishedDate = snap.publishedHint ?: "Live",
-                    sourceNode = "Live Page Deep Crawler",
+                    sourceNode = snap.domain,
                     score = 86.0 - idx * 1.5
                 )
             }
         }
         val mergedVideos = PivaOpenSourceAiSearchEngine.rerankVideosWithOpenSourceAi(
             rawQuery = coreSubject,
-            videos = (baseResponse.videos + crawledVideos)
+            videos = (backfillVideos + baseResponse.videos + crawledVideos)
+                .filterNot { PivaLiveWebSearchCrawler.isSyntheticPlaceholderMedia(it.id, it.title, it.directStreamUrl ?: it.videoPageUrl) }
                 .distinctBy { (it.directStreamUrl ?: it.videoPageUrl).lowercase() }
-        ).take(80)
+        ).take(100)
+
+        val mergedQa = (baseResponse.qaDiscussions + backfillQa)
+            .distinctBy { it.url.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+            .take(50)
+        val mergedBooks = (baseResponse.books + backfillBooks)
+            .distinctBy { it.infoUrl.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+            .take(45)
+        val mergedAudio = (baseResponse.audioItems + backfillAudio)
+            .distinctBy { it.audioPageUrl.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+            .take(45)
+        val mergedData = (baseResponse.openData + backfillData)
+            .distinctBy { it.url.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+            .take(45)
+        val mergedScholar = (baseResponse.scholarPapers + backfillScholar)
+            .distinctBy { it.doiUrl.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+            .take(45)
+        val mergedCode = (baseResponse.codeRepos + backfillCode)
+            .distinctBy { it.repoUrl.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+            .take(45)
+        val mergedSocials = (baseResponse.socialPosts + backfillSocials)
+            .distinctBy { it.url.lowercase().trimEnd('/') }
+            .sortedByDescending { it.likes + it.shares * 2 + it.comments * 2 + (it.views / 100) }
+            .take(60)
 
         val upgradedOverview = PivaLiveWebSearchCrawler.enrichOrSynthesizeKnowledgeOverview(
             coreSubject = coreSubject,
@@ -2126,7 +2645,7 @@ class SearchRepository(
         )
 
         if (autoIndexDiscoveredWebsites && !directives.localOnlyMode) {
-            val freshDocs = allCrawledSnapshots.take(20).map { snap ->
+            val freshDocs = allCrawledSnapshots.take(24).map { snap ->
                 val bestSnippet = snap.bestQueryPassage.ifBlank { snap.metaDescription }.ifBlank { snap.title }
                 IndexedDocumentEntity(
                     url = snap.url,
@@ -2151,13 +2670,17 @@ class SearchRepository(
         val elapsedCrawl = (System.currentTimeMillis() - start).coerceAtLeast(1L)
         val crawlTelemetry = NodeTelemetry(
             nodeId = "live_page_deep_crawler",
-            nodeName = "Piva Live Page Deep Crawler",
+            nodeName = "Piva Live Page Deep Crawler (${allCrawledSnapshots.size} full pages + media backfill)",
             latencyMs = elapsedCrawl,
-            resultCount = allCrawledSnapshots.size,
+            resultCount = allCrawledSnapshots.size + backfillImages.size + backfillVideos.size,
             isLiveInternet = true,
             status = "LIVE"
         )
-        val updatedTelemetries = baseResponse.nodeTelemetries.filterNot { it.nodeId == "live_page_deep_crawler" } + crawlTelemetry
+        val updatedTelemetries = (
+            baseResponse.nodeTelemetries.filterNot { it.nodeId == "live_page_deep_crawler" } +
+                backfillTelemetries +
+                crawlTelemetry
+            ).distinctBy { it.nodeId }
 
         val (upgradedIntent, upgradedMultimodalFeed) = PivaRanker.buildMultimodalBlendedFeed(
             rawQuery = coreSubject,
@@ -2165,7 +2688,7 @@ class SearchRepository(
             news = mergedNews,
             images = mergedImages,
             videos = mergedVideos,
-            limit = 40,
+            limit = 48,
             maxPerDomain = if (directives.siteDomainFilter != null) 10 else 3,
             strictVerification = directives.siteDomainFilter == null
         )
@@ -2174,12 +2697,19 @@ class SearchRepository(
             websites = rerankedWebsites,
             images = mergedImages,
             videos = mergedVideos,
+            scholarPapers = mergedScholar,
+            codeRepos = mergedCode,
             newsItems = mergedNews,
+            openData = mergedData,
+            qaDiscussions = mergedQa,
+            books = mergedBooks,
+            audioItems = mergedAudio,
+            socialPosts = mergedSocials,
             knowledgeOverview = upgradedOverview ?: baseResponse.knowledgeOverview,
             nodeTelemetries = updatedTelemetries,
             totalResultsCount = rerankedWebsites.size + mergedImages.size + mergedVideos.size +
-                baseResponse.scholarPapers.size + baseResponse.codeRepos.size + mergedNews.size +
-                baseResponse.openData.size,
+                mergedScholar.size + mergedCode.size + mergedNews.size +
+                mergedData.size + mergedQa.size + mergedBooks.size + mergedAudio.size + mergedSocials.size,
             crawledPagesCount = allCrawledSnapshots.size,
             classifiedIntent = upgradedIntent,
             multimodalRankedFeed = upgradedMultimodalFeed
@@ -2192,7 +2722,18 @@ class SearchRepository(
         )
         if (rerankedWebsites.size > 6) {
             liveResponseCache[cacheKey] = System.currentTimeMillis() to upgradedResponse
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                PivaPersistentSearchCache.saveSnapshot(cacheKey, upgradedResponse)
+            }
         }
         upgradedResponse to allCrawledSnapshots
     }
 }
+
+private data class Stage3ParallelOutcome(
+    val bundles: List<LiveInternetSearchEngine.LiveNodeBundle>,
+    val metaWebs: List<WebsiteSearchResult>,
+    val metaCount: Int,
+    val crawl: Pair<List<WebsiteSearchResult>, List<LiveCrawledPageSnapshot>>?,
+    val postSnaps: List<LiveCrawledPageSnapshot>
+)

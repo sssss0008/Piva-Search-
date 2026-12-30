@@ -2790,8 +2790,8 @@ class PivaCrawlerAndRankerTest {
             com.example.data.PivaMasterDirectoryEngine.loadFromStream(it)
         }
         val categories = com.example.data.PivaMasterDirectoryEngine.getAllCategories()
-        assertEquals("Must parse all 490 industry categories", 490, categories.size)
-        assertTrue("Must parse >= 24,000 curated websites (got $parsedCount)", parsedCount >= 24_000)
+        assertEquals("Must parse all 700 industry categories", 700, categories.size)
+        assertTrue("Must parse >= 25,000 curated websites (got $parsedCount)", parsedCount >= 25_000)
         assertEquals("Category 1 should be FINANCE & INVESTING", "FINANCE & INVESTING", categories.first().name)
         assertEquals("Category 230 should be CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", "CITIZEN SCIENCE, BIODIVERSITY & OPEN EARTH OBSERVATION", categories.first { it.id == 230 }.name)
         assertEquals("Category 267 should be GRAPHIC DESIGN, CANVA TEMPLATES, LOGOS, ICONS & VECTOR ART", "GRAPHIC DESIGN, CANVA TEMPLATES, LOGOS, ICONS & VECTOR ART", categories.first { it.id == 267 }.name)
@@ -2804,7 +2804,11 @@ class PivaCrawlerAndRankerTest {
         assertEquals("Category 421 should be GLOBAL BREAKING NEWS & WIRE SERVICES", "GLOBAL BREAKING NEWS & WIRE SERVICES", categories.first { it.id == 421 }.name)
         assertEquals("Category 460 should be GLOBAL DEVELOPMENT, AID, THINK TANKS & POLICY", "GLOBAL DEVELOPMENT, AID, THINK TANKS & POLICY", categories.first { it.id == 460 }.name)
         assertEquals("Category 461 should be VENTURE CAPITAL, STARTUPS, M&A & DEALFLOW", "VENTURE CAPITAL, STARTUPS, M&A & DEALFLOW", categories.first { it.id == 461 }.name)
-        assertEquals("Category 490 should be SPORTS ANALYTICS, TACTICS, TRANSFERS & SCOUTING", "SPORTS ANALYTICS, TACTICS, TRANSFERS & SCOUTING", categories.last().name)
+        assertEquals("Category 490 should be SPORTS ANALYTICS, TACTICS, TRANSFERS & SCOUTING", "SPORTS ANALYTICS, TACTICS, TRANSFERS & SCOUTING", categories.first { it.id == 490 }.name)
+        assertEquals("Category 520 should be GLOBAL LANGUAGE, TRANSLATION, SCHOLARSHIP & TESTING", "GLOBAL LANGUAGE, TRANSLATION, SCHOLARSHIP & TESTING", categories.first { it.id == 520 }.name)
+        assertEquals("Category 600 should be GLOBAL TIME, UNITS, CALCULATORS & EVERYDAY UTILITIES", "GLOBAL TIME, UNITS, CALCULATORS & EVERYDAY UTILITIES", categories.first { it.id == 600 }.name)
+        assertEquals("Category 610 should be SOCIAL ANALYTICS, CREATOR TOOLS & PUBLIC TRENDS", "SOCIAL ANALYTICS, CREATOR TOOLS & PUBLIC TRENDS", categories.first { it.id == 610 }.name)
+        assertEquals("Category 700 should be the latest global expansion category", 700, categories.last().id)
 
         // Verify comma-containing brands, slash aliases, and deep paths parsed intact
         assertNotNull("80,000 Hours brand with comma must be indexed", com.example.data.PivaMasterDirectoryEngine.lookupOfficialBrand("80,000 Hours"))
@@ -4849,10 +4853,10 @@ class PivaCrawlerAndRankerTest {
             topSummary.overviewParagraph.contains("live overview compiled from", ignoreCase = true)
         )
         assertTrue(
-            "Summary must contain citation-grounded factual sentences and latest news update (got: ${topSummary.overviewParagraph})",
-            topSummary.overviewParagraph.contains("[1]") &&
-                topSummary.overviewParagraph.contains("quantum", ignoreCase = true) &&
-                topSummary.overviewParagraph.contains("Reuters", ignoreCase = true)
+            "Summary must contain clean factual sentences without inline [1] brackets (got: ${topSummary.overviewParagraph})",
+            !topSummary.overviewParagraph.contains("[1]") &&
+                topSummary.citations.isNotEmpty() &&
+                topSummary.overviewParagraph.contains("quantum", ignoreCase = true)
         )
 
         // 4. Verify Categories 416..460 including pipe-delimited Verified Newsrooms & Social Handles
@@ -5015,6 +5019,601 @@ class PivaCrawlerAndRankerTest {
             categoryHint = "ROBOTICS"
         )
         assertTrue("Crawler must extract & index official social pages from HTML", socialCount >= 2)
+    }
+
+    @Test
+    fun safeWebViewSupport_blocksHeavySubResourcesAndGuardsSecondaryWebViews() {
+        com.example.ui.SafeWebViewSupport.resetRendererCrashLatchForTest()
+        // Never block main-frame navigation
+        assertFalse(
+            com.example.ui.SafeWebViewSupport.shouldBlockHeavySubResource(
+                requestUrl = "https://en.wikipedia.org/wiki/Nepal",
+                isForMainFrame = true,
+                isLowRamEnv = true
+            )
+        )
+        // Block known ad/analytics/telemetry subresources & source maps that bloat Chromium renderer RAM
+        assertTrue(
+            com.example.ui.SafeWebViewSupport.shouldBlockHeavySubResource(
+                requestUrl = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                isForMainFrame = false,
+                isLowRamEnv = false
+            )
+        )
+        assertTrue(
+            com.example.ui.SafeWebViewSupport.shouldBlockHeavySubResource(
+                requestUrl = "https://cdn.example.com/bundle.js.map",
+                isForMainFrame = false,
+                isLowRamEnv = false
+            )
+        )
+        // Block background streaming video segments on low-RAM environments while preserving main-frame pages
+        assertTrue(
+            com.example.ui.SafeWebViewSupport.shouldBlockHeavySubResource(
+                requestUrl = "https://cdn.example.com/hero-loop/seg01.m4s?token=abc",
+                isForMainFrame = false,
+                isLowRamEnv = true
+            )
+        )
+        assertTrue(
+            "Secondary WebViews allowed on non-emulator JVM when no crash latched",
+            com.example.ui.SafeWebViewSupport.isSecondaryWebViewAllowed()
+        )
+        com.example.ui.SafeWebViewSupport.recordRendererCrash()
+        assertFalse(
+            "Secondary WebViews must disable immediately once a renderer crash is latched",
+            com.example.ui.SafeWebViewSupport.isSecondaryWebViewAllowed()
+        )
+        com.example.ui.SafeWebViewSupport.resetRendererCrashLatchForTest()
+    }
+
+    @Test
+    fun worldCountriesEngine_hasAll195CountriesWithFlagsSearchAndLocalizedResults() {
+        assertEquals(
+            "Must include all 195 UN-recognized countries",
+            195,
+            com.example.data.PivaWorldCountriesEngine.ALL_COUNTRIES.size
+        )
+        val nepal = com.example.data.PivaWorldCountriesEngine.findByCode("NP")
+        assertNotNull(nepal)
+        assertEquals("Nepal", nepal!!.name)
+        assertEquals("🇳🇵", nepal.flagEmoji)
+        assertEquals(".np", nepal.ccTld)
+
+        val japanSearch = com.example.data.PivaWorldCountriesEngine.searchCountries("japan")
+        assertTrue(japanSearch.any { it.isoCode == "JP" && it.flagEmoji == "🇯🇵" })
+
+        val tldSearch = com.example.data.PivaWorldCountriesEngine.searchCountries(".br")
+        assertTrue(tldSearch.any { it.isoCode == "BR" && it.name == "Brazil" })
+
+        val localNepalFinance = com.example.data.PivaWorldCountriesEngine.findLocalizedCategoryResults(
+            country = nepal,
+            rawQuery = "Nepal debt finance bank",
+            maxResults = 6
+        )
+        assertTrue("Localized Nepal finance search must return local portals", localNepalFinance.isNotEmpty())
+        assertTrue(localNepalFinance.any { it.domain.contains("nrb.org.np") || it.domain.contains("mof.gov.np") })
+        assertTrue(
+            com.example.data.PivaWorldCountriesEngine.computeLocalCountryBoost(nepal, "nrb.org.np", "Nepal Rastra Bank") > 10.0
+        )
+    }
+
+    @Test
+    fun newsSummarySanitizer_stripsRawBbcAndGoogleNewsUrlsFromDescriptions() {
+        val rawUrlSummary = "https://www.bbc.co.uk/news/world-asia-68912345"
+        val cleaned = com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+            rawSummary = rawUrlSummary,
+            title = "Global climate summit reaches clean energy accord",
+            outletName = "BBC News",
+            regionLabel = "Global"
+        )
+        assertFalse("Sanitized summary must NEVER contain raw http URL", cleaned.contains("http://") || cleaned.contains("https://"))
+        assertFalse("Sanitized summary must NEVER contain raw www URL", cleaned.contains("www.bbc.co.uk"))
+        assertTrue("Sanitized summary must remain meaningful", cleaned.contains("BBC News") && cleaned.contains("clean energy"))
+    }
+
+    @Test
+    fun searchViewModel_excludesInternalPivaSearchDomainsFromOrganicResults() {
+        assertTrue(com.example.ui.SearchViewModel.isInternalPivaDomain("https://piva.search/llm-knowledge/debt", "piva.search"))
+        assertTrue(com.example.ui.SearchViewModel.isInternalPivaDomain("https://www.piva.search/privacy", "www.piva.search"))
+        assertTrue(com.example.ui.SearchViewModel.isInternalPivaDomain("https://pivasearch.org/about", "pivasearch.org"))
+        assertFalse(com.example.ui.SearchViewModel.isInternalPivaDomain("https://www.bbc.co.uk/news", "bbc.co.uk"))
+        assertFalse(com.example.ui.SearchViewModel.isInternalPivaDomain("https://en.wikipedia.org/wiki/Debt", "en.wikipedia.org"))
+    }
+
+    @Test
+    fun oauthWebSupport_identifiesGmailAndCloudAuthFlowsAndUsesCleanChromeUa() {
+        assertFalse(
+            "OAuth User-Agent must never contain '; wv' WebView token",
+            com.example.ui.PivaOAuthWebSupport.CLEAN_CHROME_MOBILE_UA.contains("; wv")
+        )
+        assertTrue(com.example.ui.PivaOAuthWebSupport.isAuthOrCloudLoginUrl("https://accounts.google.com/o/oauth2/v2/auth?client_id=123"))
+        assertTrue(com.example.ui.PivaOAuthWebSupport.isAuthOrCloudLoginUrl("https://claude.ai/login"))
+        assertTrue(com.example.ui.PivaOAuthWebSupport.isAuthOrCloudLoginUrl("https://console.cloud.google.com/"))
+        assertTrue(com.example.ui.PivaOAuthWebSupport.shouldBypassPrivacyRewritesForAuth("https://mail.google.com/"))
+        assertFalse(com.example.ui.PivaOAuthWebSupport.isAuthOrCloudLoginUrl("https://en.wikipedia.org/wiki/Nepal"))
+    }
+
+    @Test
+    fun authenticMediaTitles_alwaysPreferOriginalPostTitleAndRejectSyntheticLabels() {
+        val fromSynthetic = com.example.data.remote.PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+            rawTitle = "Wealth Harvester Image",
+            sourcePostTitle = "Nepal Hydropower Exports Reach Record High in 2026",
+            sourcePageUrl = "https://kathmandupost.com/money/2026/04/hydropower-exports",
+            domain = "kathmandupost.com"
+        )
+        assertEquals("Nepal Hydropower Exports Reach Record High in 2026", fromSynthetic)
+
+        val fromWikiSuffix = com.example.data.remote.PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+            rawTitle = "Mount Everest — Wikipedia Visual",
+            sourcePageUrl = "https://en.wikipedia.org/wiki/Mount_Everest",
+            domain = "en.wikipedia.org"
+        )
+        assertEquals("Mount Everest", fromWikiSuffix)
+
+        val fromFilename = com.example.data.remote.PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+            rawTitle = "IMG_20260412_183044.jpg",
+            sourcePostTitle = "Kathmandu Valley Autumn Festival Photo Essay",
+            sourcePageUrl = "https://example.org/kathmandu-autumn-festival",
+            domain = "example.org"
+        )
+        assertEquals("Kathmandu Valley Autumn Festival Photo Essay", fromFilename)
+
+        assertTrue(
+            com.example.data.remote.PivaLiveWebSearchCrawler.isSyntheticPlaceholderMedia(
+                id = "vertical_img_0_unsplash.com",
+                title = "Finance — Mountain Peak & Cloud Horizon",
+                mediaUrl = "https://upload.wikimedia.org/example.jpg"
+            )
+        )
+        assertTrue(
+            "Bm25RankingEngine must not synthesize invented stock images",
+            com.example.data.Bm25RankingEngine.buildVerticalAuthorityImages("finance", "finance").isEmpty()
+        )
+        assertTrue(
+            "Bm25RankingEngine must not synthesize invented stock videos",
+            com.example.data.Bm25RankingEngine.buildVerticalAuthorityVideos("finance", "finance").isEmpty()
+        )
+    }
+
+    @Test
+    fun firecrawlTieredRanking_placesFirecrawlTop1To3_HighDa4To6_LatestPosts7To8() {
+        fun mkSite(
+            id: String,
+            title: String,
+            url: String,
+            domain: String,
+            sourceNode: String,
+            publishedHint: String? = null,
+            tags: List<String> = emptyList(),
+            totalScore: Double
+        ) = com.example.data.WebsiteSearchResult(
+            id = id,
+            title = title,
+            url = url,
+            domain = domain,
+            faviconUrl = "",
+            snippet = "$title detailed live content and facts.",
+            sourceNode = sourceNode,
+            publishedHint = publishedHint,
+            tags = tags,
+            score = com.example.data.ScoreBreakdown(
+                bm25Score = totalScore,
+                titleMatchBoost = 2.0,
+                domainAuthority = 0.90,
+                matchedTerms = listOf("solar", "energy"),
+                trustScorePercent = 94,
+                accuracyConfidencePercent = 95,
+                searchIntent = "General",
+                totalScore = totalScore
+            )
+        )
+
+        val candidates = listOf(
+            mkSite("social_1", "Renewable Energy on X", "https://x.com/cleanenergy", "x.com", "Official Social", tags = listOf("Official Social"), totalScore = 99.0),
+            mkSite("post_1", "Today's Solar Microgrid Field Report", "https://solarblog.org/2026/microgrid-report", "solarblog.org", "Today's Post • 24/7 Crawler", publishedHint = "Today's Post", tags = listOf("Today's Post"), totalScore = 97.0),
+            mkSite("news_1", "Global Solar Capacity Breaks Records", "https://www.reuters.com/business/energy/solar-2026", "reuters.com", "Live Newsroom", publishedHint = "Today", tags = listOf("Latest News"), totalScore = 96.0),
+            mkSite("da_1", "Solar Power — Wikipedia", "https://en.wikipedia.org/wiki/Solar_power", "en.wikipedia.org", "Wikipedia Live", tags = listOf("Encyclopedia"), totalScore = 95.0),
+            mkSite("da_2", "Solar Energy | Britannica", "https://www.britannica.com/science/solar-energy", "britannica.com", "Britannica Live", tags = listOf("Encyclopedia"), totalScore = 94.0),
+            mkSite("da_3", "US Department of Energy Solar Office", "https://www.energy.gov/eere/solar", "energy.gov", "Official Government Portal", tags = listOf("Official Gov", ".gov"), totalScore = 93.0),
+            mkSite("fc_1", "How Utility-Scale Solar Works Guide", "https://iea.org/reports/solar-pv-overview", "iea.org", "Firecrawl Live", tags = listOf("Firecrawl-Ranked", "Firecrawl Live"), totalScore = 98.0),
+            mkSite("fc_2", "Perovskite Tandem Cell Efficiency Guide", "https://nrel.gov/pv/tandem-guide", "nrel.gov", "Firecrawl Live", tags = listOf("Firecrawl-Ranked", "Firecrawl Live"), totalScore = 95.5),
+            mkSite("web_1", "Solar Power Portal — Industry Directory", "https://solarpowerhub.org", "solarpowerhub.org", "Web Portal", tags = listOf("Website"), totalScore = 92.0)
+        )
+
+        val ordered = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("solar energy guide", candidates)
+        assertEquals(9, ordered.size)
+        // Tier 1 (Positions 1–3): High Domain Authority websites
+        assertEquals("en.wikipedia.org", ordered[0].domain)
+        assertEquals("britannica.com", ordered[1].domain)
+        assertEquals("energy.gov", ordered[2].domain)
+        // Tier 2 (Positions 4–5): Related Posts for the user query (Firecrawl deep posts)
+        assertEquals("iea.org", ordered[3].domain)
+        assertEquals("nrel.gov", ordered[4].domain)
+        // Tier 3 (Position 6): Related Website
+        assertEquals("solarpowerhub.org", ordered[5].domain)
+        // Tier 4 (Positions 7–8): ALL Latest Posts (non-news fresh blog post FIRST, then latest news)
+        assertEquals("solarblog.org", ordered[6].domain)
+        assertEquals("reuters.com", ordered[7].domain)
+        // Tier 5 (Position 9): Related Social Media Page
+        assertEquals("x.com", ordered[8].domain)
+    }
+
+    @Test
+    fun firecrawlFastSummarizer_andOpenClawExpandedToolsWorkDeterministically() {
+        val samplePage = com.example.data.remote.PivaFirecrawlEngine.FirecrawlScrapeResult(
+            success = true,
+            url = "https://example.org/solar-efficiency-2026",
+            markdown = """
+                # Solar Panel Efficiency Benchmarks in 2026
+
+                Modern residential and utility solar panels now achieve between 22% and 26% conversion efficiency using TOPCon and heterojunction silicon architectures.
+
+                Tandem perovskite-silicon cells have surpassed 30% efficiency in commercial pilot lines, lowering levelized energy costs worldwide.
+            """.trimIndent(),
+            metadata = com.example.data.remote.PivaFirecrawlEngine.FirecrawlPageMetadata(
+                title = "Solar Panel Efficiency Benchmarks in 2026",
+                description = "Overview of 2026 solar panel efficiency records.",
+                sourceUrl = "https://example.org/solar-efficiency-2026",
+                canonicalUrl = "https://example.org/solar-efficiency-2026",
+                domain = "example.org",
+                language = "en",
+                author = "",
+                publishedTime = "2026-04-01",
+                ogImage = null,
+                keywords = listOf("solar", "efficiency"),
+                jsonLdTypes = listOf("Article"),
+                statusCode = 200,
+                wordCount = 440,
+                latencyMs = 120L
+            )
+        )
+        val fastSum = com.example.data.remote.PivaFirecrawlEngine.buildFastExtractiveSummary(
+            query = "solar panel efficiency",
+            scrapedPages = listOf(samplePage)
+        )
+        assertTrue("Fast Firecrawl summary must contain extracted facts", fastSum.summaryText.contains("22%"))
+        assertEquals(1, fastSum.suggestedArticles.size)
+        assertEquals("Solar Panel Efficiency Benchmarks in 2026", fastSum.suggestedArticles.first().title)
+
+        // Firecrawl SPA hydration & embedded video extraction
+        val spaHtml = """
+            <html><head>
+            <meta property="og:video" content="https://cdn.example.org/demo-solar.mp4" />
+            <script type="application/ld+json">
+            {"@type":"Article","articleBody":"Installing rooftop solar panels requires measuring roof azimuth, sizing a 6 kW inverter, securing local utility net-metering permits, and mounting weatherproof racking rails."}
+            </script>
+            </head><body><div id="root"></div><iframe src="https://www.youtube.com/embed/abc123xyz"></iframe></body></html>
+        """.trimIndent()
+        val hydrated = com.example.data.remote.PivaFirecrawlEngine.extractHydrationFallbackMarkdown(
+            rawHtml = spaHtml,
+            title = "How to Install Rooftop Solar Panels",
+            metaDescription = "Step-by-step home solar panel installation checklist."
+        )
+        assertTrue("SPA hydration must recover JSON-LD articleBody", hydrated.contains("net-metering permits"))
+        val videos = com.example.data.remote.PivaFirecrawlEngine.extractVideoUrls(spaHtml, "https://example.org/solar")
+        assertTrue("Must extract og:video and YouTube embed", videos.size == 2)
+
+        // Query-focused summarizer verification: prioritizes direct how-to answer over generic Wikipedia intro
+        val howToResponse = com.example.data.FederatedSearchResponse(
+            query = "how to install solar panels at home",
+            correctedOrNormalizedQuery = "how to install solar panels at home",
+            executionTimeMs = 42L,
+            knowledgeOverview = com.example.data.KnowledgeOverview(
+                term = "Solar panel",
+                phonetic = null,
+                partOfSpeech = "noun",
+                primaryDefinition = "A solar panel is a device that converts sunlight into electricity using photovoltaic cells.",
+                encyclopedicSummary = "Solar panels were first invented in the 19th century and are widely deployed in space satellites and terrestrial farms.",
+                primarySourceUrl = "https://en.wikipedia.org/wiki/Solar_panel",
+                keyFacts = listOf("First silicon cell built in 1954"),
+                relatedQueries = emptyList()
+            ),
+            peopleAlsoAsk = emptyList(),
+            websites = listOf(
+                com.example.data.WebsiteSearchResult(
+                    id = "howto_1",
+                    title = "How to Install Solar Panels at Home Step by Step",
+                    url = "https://solarguide.org/how-to-install-solar-panels",
+                    domain = "solarguide.org",
+                    faviconUrl = "",
+                    snippet = "To install solar panels at home, first inspect your roof structure, mount the aluminum racking rails, connect the inverter wiring, and pass utility inspection.",
+                    sourceNode = "Live Web",
+                    score = com.example.data.ScoreBreakdown(
+                        bm25Score = 12.0,
+                        titleMatchBoost = 2.0,
+                        domainAuthority = 0.90,
+                        matchedTerms = listOf("install", "solar", "panels", "home"),
+                        trustScorePercent = 94,
+                        accuracyConfidencePercent = 95,
+                        searchIntent = "How-To",
+                        totalScore = 95.0
+                    )
+                )
+            ),
+            images = emptyList(),
+            videos = emptyList(),
+            scholarPapers = emptyList(),
+            codeRepos = emptyList(),
+            newsItems = emptyList(),
+            openData = emptyList(),
+            nodeTelemetries = emptyList(),
+            totalResultsCount = 1
+        )
+        val qvReport = com.example.data.PivaQueryVerificationEngine.verifyQueryAndBuildGroundedAnswer(
+            rawQuery = "how to install solar panels at home",
+            response = howToResponse
+        )
+        val instant = qvReport.instantVerifiedAnswer.orEmpty()
+        assertTrue("Summary must anchor to exact user query", instant.contains("how to install solar panels at home", ignoreCase = true))
+        assertTrue("Summary must lead with direct installation steps rather than generic 19th century trivia", instant.indexOf("inspect your roof") in 0..320)
+
+        // OpenClaw expanded skills, multi-session switching, custom monitor & calculator/unit tool
+        val commands = com.example.data.remote.PivaOpenClawAgentEngine.DEFAULT_SKILLS.map { it.command }.toSet()
+        assertTrue("/map" in commands && "/crawl" in commands && "/extract" in commands && "/compare" in commands && "/academic" in commands)
+        assertEquals("125 * 48 = 6000", com.example.data.remote.PivaOpenClawAgentEngine.evaluateQuickMathOrUnit("125 * 48"))
+        val tempConv = com.example.data.remote.PivaOpenClawAgentEngine.evaluateQuickMathOrUnit("100 c to f")
+        assertTrue("Temperature conversion should compute 212 °F", tempConv != null && tempConv.contains("212.00"))
+
+        val newSess = com.example.data.remote.PivaOpenClawAgentEngine.createNewSession("Solar Research")
+        assertEquals(newSess.id, com.example.data.remote.PivaOpenClawAgentEngine.state.value.activeSessionId)
+        com.example.data.remote.PivaOpenClawAgentEngine.deleteSession(newSess.id)
+
+        val customHb = com.example.data.remote.PivaOpenClawAgentEngine.addCustomHeartbeatTask(
+            context = null,
+            name = "Nepal Energy Monitor",
+            scheduleLabel = "Daily",
+            prompt = "/research Latest hydropower & solar projects in Nepal"
+        )
+        assertNotNull("Custom heartbeat monitor should be created", customHb)
+        com.example.data.remote.PivaOpenClawAgentEngine.deleteHeartbeatTask(null, customHb!!.id)
+    }
+
+    @Test
+    fun sumyExtractiveAlgorithms_allNineAlgorithmsHtmlParserAndRougeWork() {
+        val sampleArticle = """
+            Solar microgrids are transforming rural electricity access across Asia and Africa in 2026.
+            Modern solar panels achieve between 22 and 26 percent conversion efficiency using heterojunction silicon cells.
+            Installing a home solar microgrid requires sizing battery storage, selecting a hybrid inverter, and connecting weatherproof rooftop arrays.
+            Governments in Nepal, India, and Kenya have launched low-interest financing programs for community renewable energy projects.
+            Engineers report that lithium iron phosphate batteries now last over 6000 charge cycles with minimal degradation.
+            University research centers also publish open-source forecasting models that predict daily solar generation from satellite weather data.
+            As battery manufacturing costs decline, small businesses and rural schools gain reliable clean power throughout the year.
+            In summary, combining high-efficiency panels with local storage delivers resilient, affordable electricity to underserved regions.
+        """.trimIndent()
+
+        com.example.data.PivaSumyExtractiveEngine.SummarizerAlgorithm.entries.forEach { alg ->
+            val out = com.example.data.PivaSumyExtractiveEngine.summarizeText(
+                text = sampleArticle,
+                query = "how to install home solar microgrid battery storage",
+                title = "Rural Solar Microgrids 2026",
+                algorithm = alg,
+                sentenceCount = 3
+            )
+            assertEquals("Algorithm ${alg.id} must return 3 sentences", 3, out.selectedSentences.size)
+            assertTrue("Algorithm ${alg.id} must retain meaningful document information", out.informationRetentionScore > 0.35)
+        }
+
+        val queryFocused = com.example.data.PivaSumyExtractiveEngine.summarizeText(
+            text = sampleArticle,
+            query = "how to install home solar microgrid battery storage",
+            title = "Rural Solar Microgrids 2026",
+            algorithm = com.example.data.PivaSumyExtractiveEngine.SummarizerAlgorithm.QUERY_ENSEMBLE,
+            sentenceCount = 3
+        )
+        assertTrue(
+            "Query-focused ensemble must pick direct installation step sentence",
+            queryFocused.selectedSentences.any { it.contains("hybrid inverter") }
+        )
+
+        val htmlOut = com.example.data.PivaSumyExtractiveEngine.summarizeHtml(
+            html = "<html><head><title>Hydropower Guide</title></head><body><nav>Home Menu</nav><p>Hydropower generates renewable electricity by channeling river water through high-efficiency turbines.</p><p>Nepal holds over 42,000 megawatts of economically feasible hydroelectric capacity across its Himalayan river basins.</p><p>Pumped-storage hydro plants stabilize regional power grids during peak evening demand.</p><footer>All rights reserved</footer></body></html>",
+            sentenceCount = 2
+        )
+        assertEquals("Hydropower Guide", htmlOut.title)
+        assertEquals(2, htmlOut.selectedSentences.size)
+        assertTrue(
+            "ROUGE-1 F1 must be positive for overlapping summary",
+            com.example.data.PivaSumyExtractiveEngine.computeRouge1F1(sampleArticle, queryFocused.paragraphSummary) > 0.25
+        )
+    }
+
+    @Test
+    fun world195Countries_coverGovNewsFinanceEducationInfoAndCleanLabels() {
+        val countries = com.example.data.PivaWorldCountriesEngine.ALL_COUNTRIES
+        assertEquals("Must include all 195 countries", 195, countries.size)
+        countries.forEach { country ->
+            assertTrue("${country.name} must have popular portals across categories", country.localPortals.size >= 5)
+            val labels = country.localPortals.joinToString(" ") { it.categoryLabel.lowercase() }
+            assertTrue("${country.name} must include Government portal", labels.contains("government"))
+            assertTrue("${country.name} must include News portal", labels.contains("news"))
+            assertTrue("${country.name} must include Finance portal", labels.contains("finance"))
+            assertTrue("${country.name} must include Education/Student portal", labels.contains("education"))
+        }
+
+        val nepal = com.example.data.PivaWorldCountriesEngine.findByCode("NP")!!
+        val nepalEdu = com.example.data.PivaWorldCountriesEngine.findLocalizedCategoryResults(nepal, "student university education nepal")
+        assertTrue("Nepal education search must return local universities/student portals", nepalEdu.isNotEmpty())
+        assertTrue("Country search results must not include 700-Cat clutter text", nepalEdu.none { it.snippet.contains("700-Cat") })
+
+        val seeds = com.example.data.PivaWorldCountriesEngine.getRotating195CountryCrawlerSeeds(cycleIndex = 0, batchSize = 12)
+        assertEquals(12, seeds.size)
+        assertEquals("solar site:.np", com.example.data.PivaWorldCountriesEngine.buildCountryLiveCcTldQuery(nepal, "solar"))
+    }
+
+    @Test
+    fun structuredRanking_enforcesGeneralInfoFinanceHealthCompanySocialAndDoajLast() {
+        fun mkSite(
+            id: String,
+            domain: String,
+            url: String,
+            title: String,
+            tags: List<String> = emptyList(),
+            sourceNode: String = "Web Index",
+            totalScore: Double = 85.0
+        ) = com.example.data.WebsiteSearchResult(
+            id = id,
+            title = title,
+            url = url,
+            domain = domain,
+            snippet = "$title comprehensive authoritative guide and reference",
+            sourceNode = sourceNode,
+            faviconUrl = "https://$domain/favicon.ico",
+            tags = tags,
+            score = com.example.data.ScoreBreakdown(
+                bm25Score = 10.0,
+                titleMatchBoost = 2.0,
+                domainAuthority = 0.90,
+                matchedTerms = listOf("guide"),
+                trustScorePercent = 94,
+                accuracyConfidencePercent = 95,
+                searchIntent = "General",
+                totalScore = totalScore
+            )
+        )
+
+        // 1. General Information: Wikipedia #1 -> Britannica #2 -> High-DA Related #3 -> Social NOT #1 -> doaj.org VERY LAST
+        val generalCandidates = listOf(
+            mkSite("g_soc", "facebook.com", "https://www.facebook.com/NepalTourism", "Nepal Official Facebook Page", listOf("Social"), totalScore = 96.0),
+            mkSite("g_doaj", "doaj.org", "https://doaj.org/article/nepal-study", "DOAJ Journal Record Nepal", listOf("Academic"), totalScore = 95.0),
+            mkSite("g_natgeo", "nationalgeographic.com", "https://www.nationalgeographic.com/travel/destination/nepal", "Nepal Travel & Geography Guide", listOf("Reference"), totalScore = 88.0),
+            mkSite("g_brit", "britannica.com", "https://www.britannica.com/place/Nepal", "Nepal | History, Map & Facts | Britannica", listOf("Encyclopedia"), totalScore = 89.0),
+            mkSite("g_wiki", "en.wikipedia.org", "https://en.wikipedia.org/wiki/Nepal", "Nepal - Wikipedia", listOf("Encyclopedia"), totalScore = 91.0),
+            mkSite("g_news", "bbc.com", "https://www.bbc.com/news/world-asia-nepal-2026", "Latest Nepal News Updates 2026", listOf("News", "Latest"), totalScore = 86.0)
+        )
+        val generalRanked = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("Nepal history and geography", generalCandidates)
+        assertEquals("General Info #1 must be Wikipedia", "en.wikipedia.org", generalRanked[0].domain)
+        assertEquals("General Info #2 must be Britannica", "britannica.com", generalRanked[1].domain)
+        assertFalse("Social media must NEVER be #1 for general info", generalRanked[0].domain == "facebook.com")
+        assertEquals("doaj.org must be ranked VERY LAST", "doaj.org", generalRanked.last().domain)
+
+        // 2. Finance query: Investopedia / Investing.com #1 -> Wikipedia #2 -> Social NOT #1 -> doaj.org VERY LAST
+        val financeCandidates = listOf(
+            mkSite("f_soc", "youtube.com", "https://www.youtube.com/watch?v=compound-interest", "Compound Interest Video", listOf("Social"), totalScore = 97.0),
+            mkSite("f_doaj", "doaj.org", "https://doaj.org/article/interest-rates", "DOAJ Compound Interest Paper", listOf("Academic"), totalScore = 95.0),
+            mkSite("f_wiki", "en.wikipedia.org", "https://en.wikipedia.org/wiki/Compound_interest", "Compound interest - Wikipedia", listOf("Encyclopedia"), totalScore = 94.0),
+            mkSite("f_inv", "investopedia.com", "https://www.investopedia.com/terms/c/compoundinterest.asp", "Compound Interest Meaning & Formula", listOf("Finance"), totalScore = 88.0),
+            mkSite("f_investing", "investing.com", "https://www.investing.com/analysis/compound-interest-guide", "Compound Interest Investing Guide", listOf("Finance"), totalScore = 86.0)
+        )
+        val financeRanked = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("compound interest stock investing", financeCandidates)
+        assertEquals("Finance #1 must be Investopedia", "investopedia.com", financeRanked[0].domain)
+        assertEquals("Finance #2 must be Wikipedia", "en.wikipedia.org", financeRanked[1].domain)
+        assertFalse("Social media must NEVER be #1 for finance", financeRanked[0].domain == "youtube.com")
+        assertEquals("doaj.org must be VERY LAST for finance", "doaj.org", financeRanked.last().domain)
+
+        // 3. Health query: Mayo Clinic #1 -> Wikipedia #2 -> doaj.org VERY LAST
+        val healthCandidates = listOf(
+            mkSite("h_doaj", "doaj.org", "https://doaj.org/article/diabetes-2026", "DOAJ Diabetes Journal", listOf("Academic"), totalScore = 96.0),
+            mkSite("h_wiki", "en.wikipedia.org", "https://en.wikipedia.org/wiki/Diabetes", "Diabetes - Wikipedia", listOf("Encyclopedia"), totalScore = 94.0),
+            mkSite("h_mayo", "mayoclinic.org", "https://www.mayoclinic.org/diseases-conditions/diabetes/symptoms-causes", "Diabetes - Symptoms and causes - Mayo Clinic", listOf("Health"), totalScore = 89.0),
+            mkSite("h_soc", "facebook.com", "https://www.facebook.com/DiabetesCommunity", "Diabetes Facebook Group", listOf("Social"), totalScore = 92.0)
+        )
+        val healthRanked = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("diabetes symptoms treatment", healthCandidates)
+        assertEquals("Health #1 must be Mayo Clinic", "mayoclinic.org", healthRanked[0].domain)
+        assertEquals("Health #2 must be Wikipedia", "en.wikipedia.org", healthRanked[1].domain)
+        assertEquals("doaj.org must be VERY LAST for health", "doaj.org", healthRanked.last().domain)
+
+        // 4. Company / Brand Name query: Official Company Website #1 -> Wikipedia #2 -> Britannica #3 -> Social after websites
+        val companyCandidates = listOf(
+            mkSite("c_soc", "x.com", "https://x.com/stripe", "Stripe (@stripe) / X", listOf("Social"), totalScore = 96.0),
+            mkSite("c_brit", "britannica.com", "https://www.britannica.com/money/Stripe", "Stripe | Company History | Britannica", listOf("Encyclopedia"), totalScore = 90.0),
+            mkSite("c_wiki", "en.wikipedia.org", "https://en.wikipedia.org/wiki/Stripe,_Inc.", "Stripe, Inc. - Wikipedia", listOf("Encyclopedia"), totalScore = 93.0),
+            mkSite("c_official", "stripe.com", "https://stripe.com/", "Stripe | Financial Infrastructure Platform", listOf("Official"), totalScore = 88.0),
+            mkSite("c_doaj", "doj.org", "https://doj.org/record/stripe", "DOJ Stub Record", emptyList(), totalScore = 95.0)
+        )
+        val companyRanked = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("Stripe", companyCandidates)
+        assertEquals("Company #1 must be official website stripe.com", "stripe.com", companyRanked[0].domain)
+        assertEquals("Company #2 must be Wikipedia", "en.wikipedia.org", companyRanked[1].domain)
+        assertEquals("Company #3 must be Britannica", "britannica.com", companyRanked[2].domain)
+        assertEquals("doj.org must be VERY LAST for company query", "doj.org", companyRanked.last().domain)
+
+        // 5. Active-search crawler yield eliminates background crawl contention during live search
+        com.example.data.PivaContinuousCrawlerEngine.yieldForActiveSearch(1_500L)
+        assertTrue(
+            "24/7 crawler must immediately pause during active user search",
+            com.example.data.PivaContinuousCrawlerEngine.isPausedForActiveSearch()
+        )
+    }
+
+    @Test
+    fun pageOne_blocksArxivFivePostFloodPrioritizesWikipediaBritannicaAndFirecrawlTitleMeta() {
+        fun mkSite(
+            id: String,
+            domain: String,
+            url: String,
+            title: String,
+            tags: List<String> = emptyList(),
+            totalScore: Double = 90.0
+        ) = com.example.data.WebsiteSearchResult(
+            id = id,
+            title = title,
+            url = url,
+            domain = domain,
+            snippet = "$title complete authoritative reference guide.",
+            sourceNode = domain,
+            faviconUrl = "https://$domain/favicon.ico",
+            publishedHint = "2026",
+            tags = tags,
+            score = com.example.data.ScoreBreakdown(
+                bm25Score = 12.0,
+                titleMatchBoost = 2.0,
+                domainAuthority = 0.90,
+                matchedTerms = listOf("quantum"),
+                trustScorePercent = 94,
+                accuracyConfidencePercent = 95,
+                searchIntent = "General",
+                totalScore = totalScore
+            )
+        )
+
+        val floodedWith5Arxiv = listOf(
+            mkSite("ax1", "arxiv.org", "https://arxiv.org/abs/2601.0001", "Quantum Paper 1 — arXiv", listOf("Academic", "arXiv"), 99.0),
+            mkSite("ax2", "arxiv.org", "https://arxiv.org/abs/2601.0002", "Quantum Paper 2 — arXiv", listOf("Academic", "arXiv"), 98.5),
+            mkSite("ax3", "arxiv.org", "https://arxiv.org/abs/2601.0003", "Quantum Paper 3 — arXiv", listOf("Academic", "arXiv"), 98.0),
+            mkSite("ax4", "arxiv.org", "https://arxiv.org/abs/2601.0004", "Quantum Paper 4 — arXiv", listOf("Academic", "arXiv"), 97.5),
+            mkSite("ax5", "arxiv.org", "https://arxiv.org/abs/2601.0005", "Quantum Paper 5 — arXiv", listOf("Academic", "arXiv"), 97.0),
+            mkSite("wiki", "en.wikipedia.org", "https://en.wikipedia.org/wiki/Quantum_mechanics", "Quantum mechanics — Wikipedia", listOf("Encyclopedia"), 91.0),
+            mkSite("brit", "britannica.com", "https://www.britannica.com/science/quantum-mechanics-physics", "Quantum mechanics | Britannica", listOf("Encyclopedia"), 90.0),
+            mkSite("nasa", "nasa.gov", "https://science.nasa.gov/quantum-overview", "Quantum Science — NASA", listOf("Science"), 89.0),
+            mkSite("nat", "nature.com", "https://www.nature.com/subjects/quantum-physics", "Quantum physics — Nature", listOf("Science"), 88.0),
+            mkSite("khan", "khanacademy.org", "https://www.khanacademy.org/science/physics/quantum-physics", "Quantum Physics | Khan Academy", listOf("Education"), 87.0)
+        )
+
+        val ranked = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("quantum mechanics", floodedWith5Arxiv)
+        assertEquals("Position #1 must be Wikipedia", "en.wikipedia.org", ranked[0].domain)
+        assertEquals("Position #2 must be Britannica", "britannica.com", ranked[1].domain)
+        assertEquals("No arXiv preprints should flood top 5 for general science query", 0, ranked.take(5).count { it.domain == "arxiv.org" })
+        assertTrue("Total arXiv entries after deduplication must be at most 1", ranked.count { it.domain == "arxiv.org" } <= 1)
+
+        // Even on an explicit arXiv query, Page 1 must NEVER be flooded with 5 arXiv posts (max 1 on Page 1)
+        val explicitArxivRanked = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering("arxiv quantum mechanics paper", floodedWith5Arxiv)
+        assertTrue(
+            "Explicit arXiv query must cap arXiv to max 1 on Page 1 (top 10)",
+            explicitArxivRanked.take(10).count { it.domain == "arxiv.org" } <= 1
+        )
+
+        // Firecrawl HTML <title> + <meta name="description"> + JSON-LD extraction boosts relevance ranking
+        val sampleHtml = """
+            <html>
+              <head>
+                <title>Quantum Mechanics Overview | Britannica</title>
+                <meta name="description" content="Complete encyclopedia explanation of quantum mechanics, wave-particle duality, and Planck constant." />
+              </head>
+              <body><main><p>Quantum mechanics explains nature at atomic scales.</p></main></body>
+            </html>
+        """.trimIndent()
+        val parsedFc = com.example.data.remote.PivaFirecrawlEngine.parseHtmlToFirecrawlDocument(
+            rawHtml = sampleHtml,
+            sourceUrl = "https://www.britannica.com/science/quantum-mechanics"
+        )
+        assertEquals("Quantum Mechanics Overview | Britannica", parsedFc.metadata.title)
+        assertTrue(parsedFc.metadata.description.contains("wave-particle duality"))
+        val relScore = com.example.data.remote.PivaFirecrawlEngine.scoreFirecrawlContentRelevance(
+            query = "quantum mechanics wave particle duality",
+            queryTokens = listOf("quantum", "mechanics", "wave", "particle", "duality"),
+            scraped = parsedFc
+        )
+        assertTrue("Firecrawl crawled title+meta match must yield strong relevance score ($relScore)", relScore >= 25.0)
     }
 }
 

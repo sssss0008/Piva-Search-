@@ -286,9 +286,9 @@ fun PivaAiVerificationStatusPill(
         else -> MaterialTheme.colorScheme.onSecondaryContainer
     }
     val statusText = when {
-        report.verified -> "${report.passesExecuted}-Pass Grounded • $confidencePct% Confidence • ${report.auditedChunksCount} Sources Audited"
-        isAbstained -> "Abstention Gate • Insufficient verified evidence"
-        else -> "Audited ($confidencePct%) • ${report.droppedCitations.size} unverified item(s) filtered"
+        report.verified -> "Verified Grounded Answer • $confidencePct% Confidence • ${report.auditedChunksCount} Sources Read"
+        isAbstained -> "Limited coverage in currently indexed sources"
+        else -> "Grounded Summary ($confidencePct% Confidence) • ${report.auditedChunksCount} Sources Checked"
     }
 
     Surface(

@@ -45,6 +45,7 @@ enum class SafeSearchLevel(val label: String) {
 data class AdvancedSearchFilterState(
     val timeRange: SearchTimeRange = SearchTimeRange.ANY_TIME,
     val region: SearchRegionFilter = SearchRegionFilter.GLOBAL,
+    val selectedCountryCode: String = "ALL",
     val safeSearch: SafeSearchLevel = SafeSearchLevel.MODERATE,
     val fileTypeFilter: String = "" // "", "pdf", "doc", "csv", "json", "md"
 )

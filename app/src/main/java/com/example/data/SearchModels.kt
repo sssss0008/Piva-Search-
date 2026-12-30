@@ -1,14 +1,17 @@
 package com.example.data
 
 enum class SearchSection(val label: String) {
-    WEBSITES("All"),
-    CODE("Technical"),
+    WEBSITES("Web"),
+    CODE("Code"),
     NEWS("News"),
-    SCHOLAR("Academic"),
+    SCHOLAR("Scholar"),
+    QA("Q&A"),
+    BOOKS("Books"),
+    AUDIO("Audio"),
     IMAGES("Images"),
     VIDEOS("Videos"),
     MAPS("Maps"),
-    OTHER("Open Data")
+    OTHER("Data")
 }
 
 enum class PrimaryResultFilter(val label: String) {
@@ -284,6 +287,52 @@ data class OpenDataSearchResult(
     val score: Double
 )
 
+data class QaDiscussionResult(
+    val id: String,
+    val questionTitle: String,
+    val answerExcerpt: String,
+    val url: String,
+    val domain: String,
+    val platform: String,
+    val authorOrCommunity: String,
+    val votesOrAnswersLabel: String,
+    val publishedDate: String,
+    val isAcceptedOrVerified: Boolean = false,
+    val sourceNode: String,
+    val score: Double
+)
+
+data class BookSearchResult(
+    val id: String,
+    val title: String,
+    val authors: String,
+    val publisherOrEdition: String,
+    val publishYear: String,
+    val description: String,
+    val coverUrl: String?,
+    val infoUrl: String,
+    val previewOrReadUrl: String?,
+    val isbnOrId: String,
+    val subjectTags: List<String> = emptyList(),
+    val sourceNode: String,
+    val score: Double
+)
+
+data class AudioSearchResult(
+    val id: String,
+    val title: String,
+    val artistOrHost: String,
+    val collectionOrAlbum: String,
+    val genreOrType: String,
+    val durationLabel: String,
+    val artworkUrl: String?,
+    val audioPageUrl: String,
+    val previewStreamUrl: String?,
+    val publishedDate: String,
+    val sourceNode: String,
+    val score: Double
+)
+
 data class InstantToolResult(
     val toolType: String,
     val title: String,
@@ -350,7 +399,12 @@ data class FederatedSearchResponse(
     val localRadiusUsedKm: Int = 0,
     val crawledPagesCount: Int = 0,
     val classifiedIntent: QueryIntent = QueryIntent.GENERAL_WEB,
-    val multimodalRankedFeed: List<RankedResult> = emptyList()
+    val multimodalRankedFeed: List<RankedResult> = emptyList(),
+    val queryUnderstanding: PivaQueryUnderstandingResult? = null,
+    val coverageAssessment: PivaCoverageAssessment? = null,
+    val qaDiscussions: List<QaDiscussionResult> = emptyList(),
+    val books: List<BookSearchResult> = emptyList(),
+    val audioItems: List<AudioSearchResult> = emptyList()
 )
 
 enum class BrowserContainerProfile(

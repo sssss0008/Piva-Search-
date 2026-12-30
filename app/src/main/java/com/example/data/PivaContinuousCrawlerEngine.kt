@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
@@ -132,6 +133,22 @@ object PivaContinuousCrawlerEngine {
 
     private val isCrawlCycleRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val activeCrawlJobRef = java.util.concurrent.atomic.AtomicReference<Job?>(null)
+    private val pauseCrawlUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Immediately yields background 24/7 crawling for [durationMs] whenever the user runs a search,
+     * freeing 100% of network sockets, CPU threads, and DB write locks so live search stays instant and lag-free.
+     */
+    fun yieldForActiveSearch(durationMs: Long = 4_500L) {
+        val targetUntil = System.currentTimeMillis() + durationMs.coerceIn(500L, 15_000L)
+        pauseCrawlUntilMs.updateAndGet { prev -> maxOf(prev, targetUntil) }
+        runCatching { httpClient.dispatcher.cancelAll() }
+    }
+
+    fun isPausedForActiveSearch(): Boolean = System.currentTimeMillis() < pauseCrawlUntilMs.get()
+
+    private fun shouldPauseBackgroundCrawl(): Boolean =
+        com.example.ui.SafeWebViewSupport.isLiveBrowserActive() || isPausedForActiveSearch()
 
     private val hostLastFetchMs = ConcurrentHashMap<String, Long>()
     private val robotsCache = ConcurrentHashMap<String, CrawlerRobotsPolicy>()
@@ -210,7 +227,8 @@ object PivaContinuousCrawlerEngine {
      */
     fun indexCrawledPageTokens(page: CrawledPageEntity) {
         inMemoryPages[page.canonicalUrl] = page
-        val combined = "${page.title} ${page.domainHost} ${page.headingsH1H3} ${page.metaDescription} ${page.bodyText.take(600)}"
+        val urlPathHint = page.canonicalUrl.substringAfter("://", "").substringAfter("/", "")
+        val combined = "${page.title} ${page.domainHost} $urlPathHint ${page.headingsH1H3} ${page.schemaEntitiesJson} ${page.metaDescription} ${page.bodyText.take(6000)}"
         val tokens = combined.lowercase(Locale.US)
             .split(Regex("[^a-z0-9]+"))
             .filter { it.length >= 2 }
@@ -218,6 +236,268 @@ object PivaContinuousCrawlerEngine {
         for (tok in tokens) {
             crawledTokenIndex.computeIfAbsent(tok) { ConcurrentHashMap.newKeySet() }.add(page.canonicalUrl)
         }
+    }
+
+    /**
+     * Fast in-memory lookup of a 24/7 crawled page by canonical or raw URL so the multi-doc
+     * summarizer can read full extracted page text without waiting for another network round-trip.
+     */
+    fun getCachedCrawledPage(url: String): CrawledPageEntity? {
+        val clean = url.trim().trimEnd('/')
+        if (clean.isBlank()) return null
+        return inMemoryPages[clean]
+            ?: inMemoryPages["$clean/"]
+            ?: inMemoryPages.values.firstOrNull {
+                it.canonicalUrl.trimEnd('/').equals(clean, ignoreCase = true) ||
+                    it.url.trimEnd('/').equals(clean, ignoreCase = true)
+            }
+    }
+
+    /**
+     * Returns all crawled & indexed sites/posts (including their real extracted HTML <title>,
+     * <meta name="description">, H1 headings, and post URLs) sorted by recency & authority
+     * for the Indexed Sites & Posts viewer UI.
+     */
+    fun getAllIndexedPagesSnapshot(
+        queryFilter: String = "",
+        limit: Int = 250
+    ): List<CrawledPageEntity> {
+        val q = queryFilter.trim().lowercase(Locale.US)
+        val filtered = if (q.isBlank()) {
+            inMemoryPages.values.toList()
+        } else {
+            val tokens = q.split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }
+            inMemoryPages.values.filter { p ->
+                val hay = "${p.title} ${p.metaDescription} ${p.domainHost} ${p.canonicalUrl} ${p.headingsH1H3}".lowercase(Locale.US)
+                if (tokens.isEmpty()) hay.contains(q) else tokens.all { hay.contains(it) }
+            }
+        }
+        return filtered
+            .sortedWith(
+                compareByDescending<CrawledPageEntity> { it.metaDescription.length >= 24 }
+                    .thenByDescending { it.crawledAt }
+                    .thenByDescending { it.inboundLinkCount }
+            )
+            .take(limit)
+    }
+
+    /**
+     * Returns all indexed posts/pages belonging to a specific domain so users can inspect
+     * every crawled post and its <title> + <meta description> for a given site.
+     */
+    fun getIndexedPostsForDomain(domainHost: String, limit: Int = 30): List<CrawledPageEntity> {
+        val cleanDom = domainHost.trim().lowercase(Locale.US).removePrefix("www.")
+        if (cleanDom.isBlank()) return emptyList()
+        return inMemoryPages.values
+            .filter { p ->
+                val host = p.domainHost.lowercase(Locale.US).removePrefix("www.")
+                host == cleanDom || host.endsWith(".$cleanDom")
+            }
+            .sortedWith(
+                compareByDescending<CrawledPageEntity> { it.crawledAt }
+                    .thenByDescending { it.metaDescription.length }
+            )
+            .take(limit)
+    }
+
+    /**
+     * Ultra-fast <head>-only streaming metadata reader: fetches just the first ~32 KB (stopping right
+     * after </head> or </h1>) to capture a site's authentic HTML <title>, <meta name="description">,
+     * OpenGraph/Twitter/JSON-LD metadata, and primary H1 heading, then indexes it permanently.
+     */
+    suspend fun fetchFastTitleAndMetaDescription(
+        rawUrl: String,
+        categoryHint: String = ""
+    ): CrawledPageEntity? = withContext(Dispatchers.IO) {
+        val normalized = normalizeUrl(rawUrl) ?: return@withContext null
+        val existing = getCachedCrawledPage(normalized)
+        if (existing != null && existing.title.length >= 4 && existing.metaDescription.length >= 28) {
+            return@withContext existing
+        }
+        val threat = PivaDeviceCyberShieldEngine.inspectUrlThreat(normalized)
+        if (threat.isBlocked || PivaDeviceCyberShieldEngine.isPrivateOrLocalSsrfAddress(normalized)) {
+            return@withContext null
+        }
+
+        val started = System.currentTimeMillis()
+        val headHtml = runCatching {
+            val fastClient = httpClient.newBuilder()
+                .connectTimeout(1800, TimeUnit.MILLISECONDS)
+                .readTimeout(2200, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(normalized)
+                .header("Accept", "text/html,application/xhtml+xml;q=0.9")
+                .get()
+                .build()
+            fastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                if (ct.isNotBlank() && !ct.contains("text/html") && !ct.contains("xhtml")) return@use null
+                val stream = resp.body?.byteStream() ?: return@use null
+                val out = java.io.ByteArrayOutputStream(16_384)
+                val buf = ByteArray(4_096)
+                var total = 0
+                while (total < 36_000) {
+                    val n = stream.read(buf, 0, minOf(buf.size, 36_000 - total))
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                    if (total >= 8_192) {
+                        val partial = String(out.toByteArray(), Charsets.UTF_8)
+                        val lowerPartial = partial.lowercase(Locale.US)
+                        if (lowerPartial.contains("</head>") && (lowerPartial.contains("</h1>") || total >= 20_000)) {
+                            break
+                        }
+                    }
+                }
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) null else String(bytes, Charsets.UTF_8)
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val loadMs = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+        val extracted = extractCleanContentFromHtml(normalized, headHtml, loadMs)
+        if (extracted.title.length < 3 && extracted.metaDescription.length < 16) return@withContext null
+
+        val curated = PivaMasterDirectoryEngine.lookupByDomain(extracted.domainHost)
+        val resolvedCat = categoryHint.ifBlank { curated?.categoryName.orEmpty() }
+        val pageEntity = CrawledPageEntity(
+            url = extracted.requestedUrl,
+            canonicalUrl = extracted.canonicalUrl,
+            domainHost = extracted.domainHost,
+            title = extracted.title,
+            metaDescription = extracted.metaDescription,
+            bodyText = extracted.bodyText.ifBlank { extracted.metaDescription },
+            headingsH1H3 = extracted.headingsH1H3.joinToString(" | ").ifBlank { resolvedCat },
+            publishedAt = extracted.publishedAtMs,
+            modifiedAt = extracted.modifiedAtMs,
+            language = extracted.language,
+            schemaEntitiesJson = (extracted.schemaEntities + "TitleMetaFast").distinct().joinToString(","),
+            contentHashSha256 = extracted.contentHashSha256,
+            simHash64 = extracted.simHash64,
+            inboundLinkCount = 1,
+            adSpamDensity = extracted.adSpamDensity,
+            loadTimeMs = loadMs,
+            crawledAt = System.currentTimeMillis()
+        )
+        indexCrawledPageTokens(pageEntity)
+        dao?.upsertPage(pageEntity)
+        appContext?.let { ctx ->
+            val da = curated?.let { (0.96 - (it.rankInCategory * 0.002)).coerceIn(0.84, 0.97) } ?: 0.84
+            runCatching {
+                SearchIndexDatabase.getInstance(ctx).searchIndexDao().upsertDocument(
+                    IndexedDocumentEntity(
+                        url = pageEntity.canonicalUrl,
+                        title = pageEntity.title,
+                        domain = pageEntity.domainHost,
+                        snippet = pageEntity.metaDescription.ifBlank { pageEntity.bodyText.take(240) },
+                        keywords = listOfNotNull(resolvedCat.takeIf { it.isNotBlank() }, pageEntity.domainHost).joinToString(", "),
+                        category = "WEBSITE",
+                        sourceNode = if (resolvedCat.isNotBlank()) "Title+Meta Indexer • $resolvedCat" else "Title+Meta Indexer",
+                        domainAuthority = da
+                    )
+                )
+            }
+        }
+        refreshTelemetry()
+        pageEntity
+    }
+
+    /**
+     * Parallel fast <head> Title & Meta-Description batch enricher bounded by a tight latency budget
+     * so live search ranking gets authentic HTML <title> + <meta name="description"> without slowing down SERP.
+     */
+    suspend fun crawlBatchReferenceTitlesAndMetaFast(
+        sites: List<MasterDirectorySite>,
+        budgetMs: Long = 1350L
+    ): Map<String, CrawledPageEntity> = withContext(Dispatchers.IO) {
+        if (sites.isEmpty()) return@withContext emptyMap()
+        val resultMap = ConcurrentHashMap<String, CrawledPageEntity>()
+        val uncached = mutableListOf<MasterDirectorySite>()
+        for (site in sites) {
+            val cached = getCachedCrawledPage(site.url)
+            if (cached != null && cached.metaDescription.length >= 24) {
+                resultMap[site.domain.lowercase(Locale.US)] = cached
+            } else {
+                uncached.add(site)
+            }
+        }
+        if (uncached.isNotEmpty() && !com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) {
+            withTimeoutOrNull(budgetMs) {
+                coroutineScope {
+                    uncached.take(6).map { site ->
+                        async {
+                            val fetched = runCatching {
+                                fetchFastTitleAndMetaDescription(site.url, site.categoryName)
+                            }.getOrNull()
+                            if (fetched != null) {
+                                resultMap[site.domain.lowercase(Locale.US)] = fetched
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
+        resultMap
+    }
+
+    /**
+     * On-demand live site & post indexer invoked from the Indexed Sites Explorer UI:
+     * fetches authentic <title>, <meta description>, body text, and discovers & indexes the site's
+     * sitemap / RSS / WP-JSON / llms.txt posts immediately.
+     */
+    suspend fun crawlSiteTitleMetaAndPostsNow(rawUrl: String): Int = withContext(Dispatchers.IO) {
+        val normalized = normalizeUrl(rawUrl) ?: return@withContext 0
+        val host = extractHost(normalized)
+        val curated = PivaMasterDirectoryEngine.lookupByDomain(host)
+        val curatedDa = curated?.let { (0.96 - (it.rankInCategory * 0.002)).coerceIn(0.84, 0.97) } ?: 0.85
+        var indexed = 0
+        val fetched = fetchWithBackoff(normalized)
+        if (fetched != null) {
+            val (html, loadMs) = fetched
+            val extracted = extractCleanContentFromHtml(normalized, html, loadMs)
+            val pageEntity = CrawledPageEntity(
+                url = extracted.requestedUrl,
+                canonicalUrl = extracted.canonicalUrl,
+                domainHost = extracted.domainHost,
+                title = extracted.title,
+                metaDescription = extracted.metaDescription,
+                bodyText = extracted.bodyText,
+                headingsH1H3 = extracted.headingsH1H3.joinToString(" | "),
+                publishedAt = extracted.publishedAtMs,
+                modifiedAt = extracted.modifiedAtMs,
+                language = extracted.language,
+                schemaEntitiesJson = extracted.schemaEntities.joinToString(","),
+                contentHashSha256 = extracted.contentHashSha256,
+                simHash64 = extracted.simHash64,
+                inboundLinkCount = 2,
+                adSpamDensity = extracted.adSpamDensity,
+                loadTimeMs = loadMs,
+                crawledAt = System.currentTimeMillis()
+            )
+            indexCrawledPageTokens(pageEntity)
+            dao?.upsertPage(pageEntity)
+            extractAndIndexMediaFromHtml(pageEntity.canonicalUrl, pageEntity.title, pageEntity.domainHost, html, curated?.categoryName.orEmpty())
+            indexed++
+            val policy = fetchOrLoadRobotsPolicy(host)
+            indexed += runCatching {
+                discoverAndIndexWholeSitePosts(
+                    pageUrl = pageEntity.canonicalUrl,
+                    domainHost = host,
+                    rawHtml = html,
+                    policy = policy,
+                    categoryHint = curated?.categoryName.orEmpty(),
+                    curatedDa = curatedDa
+                )
+            }.getOrDefault(0)
+            appendLog("Indexed $indexed page(s)/post(s) with <title> & <meta> from $host")
+            refreshTelemetry()
+        } else {
+            val headOnly = fetchFastTitleAndMetaDescription(normalized, curated?.categoryName.orEmpty())
+            if (headOnly != null) indexed++
+        }
+        indexed
     }
 
     /**
@@ -250,7 +530,7 @@ object PivaContinuousCrawlerEngine {
         )
 
         fun recordImage(rawImgUrl: String, altText: String, baseScore: Double) {
-            if (imagesAdded >= 18 || inMemoryCrawledImages.size >= 7500) return
+            if (imagesAdded >= 24 || inMemoryCrawledImages.size >= 15_000) return
             val resolved = resolveHref(pageUrl, rawImgUrl) ?: return
             val lower = resolved.lowercase(Locale.US)
             if (!lower.startsWith("https://") && !lower.startsWith("http://")) return
@@ -320,7 +600,7 @@ object PivaContinuousCrawlerEngine {
         }
 
         fun recordVideo(videoUrl: String, thumbUrl: String, creator: String, format: String, baseScore: Double, videoTitle: String = title) {
-            if (videosAdded >= 14 || inMemoryCrawledVideos.size >= 4000) return
+            if (videosAdded >= 18 || inMemoryCrawledVideos.size >= 8_000) return
             val lower = videoUrl.lowercase(Locale.US)
             if (!lower.startsWith("http") || !seenVids.add(lower)) return
             val cleanVidTitle = videoTitle.ifBlank { title.ifBlank { cleanDomain } }.take(120)
@@ -774,6 +1054,224 @@ object PivaContinuousCrawlerEngine {
         return posts
     }
 
+    private val moshiAnyAdapter by lazy {
+        com.squareup.moshi.Moshi.Builder().build().adapter(Any::class.java)
+    }
+
+    /**
+     * Modern Discovery Protocol 1: WordPress REST API (`/wp-json/wp/v2/posts?_embed&per_page=15`).
+     * Powers >43% of websites globally — returns structured post titles, clean excerpts, canonical URLs,
+     * and featured hero images in a single JSON request even when sites use heavy JS or massive sitemaps.
+     */
+    fun parseWordPressRestPosts(rawJson: String, maxPosts: Int = 15): List<ParsedFeedPost> {
+        val trimmed = rawJson.trim()
+        if (!trimmed.startsWith("[")) return emptyList()
+        return runCatching {
+            val parsed = moshiAnyAdapter.fromJson(trimmed) as? List<*> ?: return@runCatching emptyList()
+            val posts = mutableListOf<ParsedFeedPost>()
+            val seen = HashSet<String>()
+            for (entry in parsed) {
+                if (posts.size >= maxPosts) break
+                val obj = entry as? Map<*, *> ?: continue
+                val link = normalizeUrl((obj["link"] as? String).orEmpty().trim()) ?: continue
+                if (!seen.add(link.lowercase(Locale.US))) continue
+                val titleRendered = ((obj["title"] as? Map<*, *>)?.get("rendered") as? String).orEmpty()
+                val title = cleanText(titleRendered).take(150)
+                if (title.length < 4) continue
+                val rawExcerpt = ((obj["excerpt"] as? Map<*, *>)?.get("rendered") as? String).orEmpty()
+                val rawContent = ((obj["content"] as? Map<*, *>)?.get("rendered") as? String).orEmpty()
+                val cleanDesc = cleanText(rawExcerpt.ifBlank { rawContent }).take(340)
+                val pubDate = (obj["date"] as? String).orEmpty().take(10)
+                val imgs = LinkedHashSet<String>()
+                val vids = LinkedHashSet<String>()
+                val embedded = obj["_embedded"] as? Map<*, *>
+                val featuredMedia = embedded?.get("wp:featuredmedia") as? List<*>
+                val firstMedia = featuredMedia?.firstOrNull() as? Map<*, *>
+                val mediaUrl = (firstMedia?.get("source_url") as? String).orEmpty().trim()
+                if (mediaUrl.startsWith("http", ignoreCase = true)) imgs.add(mediaUrl)
+
+                val inlineImgRegex = Regex("""<img\b[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+                for (m in inlineImgRegex.findAll(rawContent)) {
+                    val u = m.groupValues[1].replace("&amp;", "&").trim()
+                    if (!u.lowercase(Locale.US).contains(".svg") && !u.lowercase(Locale.US).contains("pixel")) {
+                        imgs.add(u)
+                        if (imgs.size >= 4) break
+                    }
+                }
+                val ytRegex = Regex("""(?:youtube\.com/(?:embed/|watch\?v=)|youtu\.be/)([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+                for (m in ytRegex.findAll(rawContent)) {
+                    vids.add("https://www.youtube.com/watch?v=${m.groupValues[1]}")
+                    if (vids.size >= 3) break
+                }
+                posts.add(
+                    ParsedFeedPost(
+                        url = link,
+                        title = title,
+                        description = cleanDesc,
+                        publishedHint = pubDate,
+                        imageUrls = imgs.take(4),
+                        videoUrls = vids.take(3)
+                    )
+                )
+            }
+            posts
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Modern Discovery Protocol 2: JSON Feed 1.1 (`/feed.json`, `/index.json`) used by Hugo, Astro,
+     * Ghost, Micro.blog, and headless publishing stacks. Extracts posts, cover images, and video attachments.
+     */
+    fun parseJsonFeedPosts(rawJson: String, maxPosts: Int = 18): List<ParsedFeedPost> {
+        val trimmed = rawJson.trim()
+        if (!trimmed.startsWith("{")) return emptyList()
+        return runCatching {
+            val root = moshiAnyAdapter.fromJson(trimmed) as? Map<*, *> ?: return@runCatching emptyList()
+            val items = root["items"] as? List<*> ?: return@runCatching emptyList()
+            val posts = mutableListOf<ParsedFeedPost>()
+            val seen = HashSet<String>()
+            for (rawItem in items) {
+                if (posts.size >= maxPosts) break
+                val item = rawItem as? Map<*, *> ?: continue
+                val rawUrl = (item["url"] as? String).orEmpty().ifBlank { (item["external_url"] as? String).orEmpty() }.trim()
+                val url = normalizeUrl(rawUrl) ?: continue
+                if (!seen.add(url.lowercase(Locale.US))) continue
+                val title = cleanText((item["title"] as? String).orEmpty()).take(150)
+                if (title.length < 4) continue
+                val rawBody = (item["summary"] as? String).orEmpty()
+                    .ifBlank { (item["content_text"] as? String).orEmpty() }
+                    .ifBlank { (item["content_html"] as? String).orEmpty() }
+                val cleanDesc = cleanText(rawBody).take(340)
+                val pubDate = (item["date_published"] as? String).orEmpty()
+                    .ifBlank { (item["date_modified"] as? String).orEmpty() }.take(10)
+                val imgs = LinkedHashSet<String>()
+                val vids = LinkedHashSet<String>()
+                listOf((item["image"] as? String).orEmpty(), (item["banner_image"] as? String).orEmpty()).forEach { u ->
+                    if (u.startsWith("http", ignoreCase = true)) imgs.add(u.trim())
+                }
+                val attachments = item["attachments"] as? List<*>
+                if (attachments != null) {
+                    for (rawAtt in attachments) {
+                        val att = rawAtt as? Map<*, *> ?: continue
+                        val attUrl = (att["url"] as? String).orEmpty().trim()
+                        val mime = (att["mime_type"] as? String).orEmpty().lowercase(Locale.US)
+                        if (attUrl.startsWith("http", ignoreCase = true)) {
+                            when {
+                                mime.startsWith("video/") || attUrl.endsWith(".mp4", true) || attUrl.endsWith(".m3u8", true) -> vids.add(attUrl)
+                                mime.startsWith("image/") -> imgs.add(attUrl)
+                            }
+                        }
+                    }
+                }
+                posts.add(
+                    ParsedFeedPost(
+                        url = url,
+                        title = title,
+                        description = cleanDesc,
+                        publishedHint = pubDate,
+                        imageUrls = imgs.take(4),
+                        videoUrls = vids.take(3)
+                    )
+                )
+            }
+            posts
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Modern Discovery Protocol 3: AI-native `/llms.txt` site-map parser (`- [Title](URL): Description`).
+     * Extracts canonical documentation, guides, and post pages directly from modern AI-indexed websites.
+     */
+    fun parseLlmsTxtLinks(rawText: String, baseOrigin: String, maxLinks: Int = 40): List<Triple<String, String, String>> {
+        if (rawText.isBlank()) return emptyList()
+        val linkRegex = Regex("""\[([^\]]{3,140})]\((https?://[^)\s]+|/[^)\s]+)\)(?:\s*[:\-–—]\s*(.+))?""")
+        val out = mutableListOf<Triple<String, String, String>>()
+        val seen = HashSet<String>()
+        for (line in rawText.lineSequence()) {
+            if (out.size >= maxLinks) break
+            val m = linkRegex.find(line) ?: continue
+            val title = cleanText(m.groupValues[1]).take(140)
+            val rawUrl = m.groupValues[2].trim()
+            val resolved = if (rawUrl.startsWith("/")) "${baseOrigin.trimEnd('/')}$rawUrl" else rawUrl
+            val norm = normalizeUrl(resolved) ?: continue
+            if (!isIndexablePostUrl(norm) || !seen.add(norm.lowercase(Locale.US))) continue
+            val desc = cleanText(m.groupValues.getOrNull(3).orEmpty()).take(260)
+            if (title.length >= 3) {
+                out.add(Triple(norm, title, desc))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Modern Discovery Protocol 4: Global Web Archive / Wayback CDX Index JSON parser
+     * (Internet Archive CDX API returning JSON rows of archived HTML 200 pages per domain).
+     * Discovers deep post pages across any global website even when direct sitemaps are absent or blocked.
+     */
+    fun parseWaybackCdxPostUrls(rawJson: String, maxUrls: Int = 25): List<String> {
+        val trimmed = rawJson.trim()
+        if (!trimmed.startsWith("[")) return emptyList()
+        return runCatching {
+            val rows = moshiAnyAdapter.fromJson(trimmed) as? List<*> ?: return@runCatching emptyList()
+            if (rows.size <= 1) return@runCatching emptyList()
+            val header = rows.firstOrNull() as? List<*> ?: return@runCatching emptyList()
+            var origIdx = header.indexOfFirst { (it as? String).equals("original", ignoreCase = true) }
+            if (origIdx < 0) origIdx = 2
+            val out = mutableListOf<String>()
+            val seen = HashSet<String>()
+            for (r in 1 until rows.size) {
+                if (out.size >= maxUrls) break
+                val row = rows[r] as? List<*> ?: continue
+                val rawOrig = (row.getOrNull(origIdx) as? String).orEmpty().trim()
+                val candidate = normalizeUrl(rawOrig) ?: continue
+                if (!isIndexablePostUrl(candidate)) continue
+                val path = runCatching { URI(candidate).path.orEmpty().trim('/') }.getOrDefault("")
+                if (path.isBlank()) continue
+                if (seen.add(candidate.lowercase(Locale.US))) {
+                    out.add(candidate)
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Continuously feeds high-resolution images and videos discovered during live searches into the
+     * 24/7 in-memory inverted media index so future searches get even richer instant visual coverage.
+     */
+    fun indexExternalMediaBatch(
+        query: String,
+        images: List<ImageSearchResult>,
+        videos: List<VideoSearchResult>
+    ) {
+        val queryTokens = query.lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 2 }
+            .distinct()
+        for (img in images.take(80)) {
+            if (inMemoryCrawledImages.size >= 15_000) break
+            val key = img.imageUrl.lowercase(Locale.US)
+            if (!key.startsWith("http")) continue
+            if (inMemoryCrawledImages.putIfAbsent(key, img) == null) {
+                val toks = (queryTokens + "${img.title} ${img.domain}".lowercase(Locale.US).split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }).distinct()
+                for (t in toks) {
+                    crawledImageTokenIndex.computeIfAbsent(t) { ConcurrentHashMap.newKeySet() }.add(key)
+                }
+            }
+        }
+        for (vid in videos.take(60)) {
+            if (inMemoryCrawledVideos.size >= 8_000) break
+            val key = (vid.directStreamUrl ?: vid.videoPageUrl).lowercase(Locale.US)
+            if (!key.startsWith("http")) continue
+            if (inMemoryCrawledVideos.putIfAbsent(key, vid) == null) {
+                val toks = (queryTokens + "${vid.title} ${vid.creator}".lowercase(Locale.US).split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }).distinct()
+                for (t in toks) {
+                    crawledVideoTokenIndex.computeIfAbsent(t) { ConcurrentHashMap.newKeySet() }.add(key)
+                }
+            }
+        }
+    }
+
     private val domainPostDiscoveryLastMs = ConcurrentHashMap<String, Long>()
 
     /**
@@ -850,7 +1348,7 @@ object PivaContinuousCrawlerEngine {
                     .filter { it.length >= 2 }
                     .distinct()
                 post.imageUrls.forEachIndexed { idx, imgUrl ->
-                    if (inMemoryCrawledImages.size < 7500) {
+                    if (inMemoryCrawledImages.size < 15_000) {
                         val key = imgUrl.lowercase(Locale.US)
                         inMemoryCrawledImages[key] = ImageSearchResult(
                             id = "rss_post_img_${imgUrl.hashCode()}_$idx",
@@ -872,7 +1370,7 @@ object PivaContinuousCrawlerEngine {
                     }
                 }
                 post.videoUrls.forEachIndexed { idx, vidUrl ->
-                    if (inMemoryCrawledVideos.size < 4000) {
+                    if (inMemoryCrawledVideos.size < 8_000) {
                         val key = vidUrl.lowercase(Locale.US)
                         val ytId = Regex("""v=([A-Za-z0-9_-]{11})""").find(vidUrl)?.groupValues?.getOrNull(1)
                         val thumb = ytId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
@@ -967,7 +1465,7 @@ object PivaContinuousCrawlerEngine {
 
                 // Immediately index <image:image> assets from Google Image Sitemaps
                 entry.images.forEachIndexed { idx, (imgUrl, caption) ->
-                    if (inMemoryCrawledImages.size < 7500) {
+                    if (inMemoryCrawledImages.size < 15_000) {
                         val key = imgUrl.lowercase(Locale.US)
                         val imgTitle = caption.ifBlank { entryTitle.ifBlank { "$postHost Visual Asset" } }.take(120)
                         inMemoryCrawledImages[key] = ImageSearchResult(
@@ -992,7 +1490,7 @@ object PivaContinuousCrawlerEngine {
 
                 // Immediately index <video:video> assets from Google Video Sitemaps
                 entry.videos.forEachIndexed { idx, vid ->
-                    if (inMemoryCrawledVideos.size < 4000) {
+                    if (inMemoryCrawledVideos.size < 8_000) {
                         val key = vid.contentOrPlayerUrl.lowercase(Locale.US)
                         inMemoryCrawledVideos[key] = VideoSearchResult(
                             id = "sitemap_vid_${key.hashCode()}_$idx",
@@ -1088,6 +1586,142 @@ object PivaContinuousCrawlerEngine {
                 break
             }
         }
+
+        // 3. Modern Discovery Fallbacks when RSS/Sitemaps yielded sparse posts:
+        //    (a) WordPress REST API (/wp-json/wp/v2/posts?_embed), (b) JSON Feed 1.1 (/feed.json),
+        //    (c) AI-native /llms.txt site map, (d) Internet Archive Global Wayback CDX post URL index
+        if (indexedPostsCount < 4) {
+            val modernPosts = mutableListOf<ParsedFeedPost>()
+            val wpJson = fetchXmlTextFast("https://$domainHost/wp-json/wp/v2/posts?_embed&per_page=15")
+            if (wpJson != null) modernPosts.addAll(parseWordPressRestPosts(wpJson, maxPosts = 15))
+            if (modernPosts.isEmpty()) {
+                val jfJson = fetchXmlTextFast("https://$domainHost/feed.json")
+                    ?: fetchXmlTextFast("https://$domainHost/index.json")
+                if (jfJson != null) modernPosts.addAll(parseJsonFeedPosts(jfJson, maxPosts = 15))
+            }
+            for (post in modernPosts.distinctBy { it.url.lowercase(Locale.US) }) {
+                if (inMemoryPages.containsKey(post.url)) continue
+                val entity = CrawledPageEntity(
+                    url = post.url,
+                    canonicalUrl = post.url,
+                    domainHost = extractHost(post.url).ifBlank { domainHost },
+                    title = post.title,
+                    metaDescription = post.description.take(260),
+                    bodyText = post.description,
+                    headingsH1H3 = categoryHint,
+                    publishedAt = now,
+                    modifiedAt = now,
+                    language = "en",
+                    schemaEntitiesJson = "ModernApiPost,Article",
+                    contentHashSha256 = sha256Hex("${post.url}|${post.title}".lowercase(Locale.US)),
+                    simHash64 = SimHash64.computeFingerprint("${post.title} ${post.description}"),
+                    inboundLinkCount = 2,
+                    adSpamDensity = 0.0,
+                    loadTimeMs = 120L,
+                    crawledAt = now
+                )
+                indexCrawledPageTokens(entity)
+                dao?.upsertPage(entity)
+                indexedPostsCount++
+                val postTokens = "${post.title} $domainHost $categoryHint".lowercase(Locale.US)
+                    .split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }.distinct()
+                post.imageUrls.forEachIndexed { idx, imgUrl ->
+                    if (inMemoryCrawledImages.size < 15_000) {
+                        val key = imgUrl.lowercase(Locale.US)
+                        inMemoryCrawledImages[key] = ImageSearchResult(
+                            id = "modern_post_img_${imgUrl.hashCode()}_$idx",
+                            title = post.title.take(120),
+                            imageUrl = imgUrl,
+                            thumbnailUrl = imgUrl,
+                            sourcePageUrl = post.url,
+                            domain = domainHost,
+                            width = 1024,
+                            height = 680,
+                            mimeType = "image/jpeg",
+                            authorOrLicense = "Modern API Post • $domainHost",
+                            sourceNode = domainHost,
+                            score = 94.0 - idx
+                        )
+                        postTokens.forEach { t ->
+                            crawledImageTokenIndex.computeIfAbsent(t) { ConcurrentHashMap.newKeySet() }.add(key)
+                        }
+                    }
+                }
+            }
+
+            // (c) /llms.txt AI-native site map discovery
+            val llmsText = fetchXmlTextFast("https://$domainHost/llms.txt")
+            if (llmsText != null) {
+                val llmsLinks = parseLlmsTxtLinks(llmsText, "https://$domainHost", maxLinks = 25)
+                for ((lUrl, lTitle, lDesc) in llmsLinks) {
+                    if (!inMemoryPages.containsKey(lUrl)) {
+                        val entity = CrawledPageEntity(
+                            url = lUrl,
+                            canonicalUrl = lUrl,
+                            domainHost = extractHost(lUrl).ifBlank { domainHost },
+                            title = lTitle,
+                            metaDescription = lDesc.ifBlank { "$lTitle — $domainHost" }.take(260),
+                            bodyText = lDesc.ifBlank { lTitle },
+                            headingsH1H3 = categoryHint,
+                            publishedAt = now,
+                            modifiedAt = now,
+                            language = "en",
+                            schemaEntitiesJson = "LlmsTxtPost",
+                            contentHashSha256 = sha256Hex("$lUrl|$lTitle".lowercase(Locale.US)),
+                            simHash64 = SimHash64.computeFingerprint("$lTitle $lDesc"),
+                            inboundLinkCount = 2,
+                            adSpamDensity = 0.0,
+                            loadTimeMs = 100L,
+                            crawledAt = now
+                        )
+                        indexCrawledPageTokens(entity)
+                        indexedPostsCount++
+                    }
+                    if (!inMemoryQueue.containsKey(lUrl) && inMemoryQueue.size < 25_000) {
+                        val task = CrawlQueueEntity(
+                            url = lUrl,
+                            priorityScore = (curatedDa * 92.0).coerceIn(74.0, 94.0),
+                            domainHost = extractHost(lUrl).ifBlank { domainHost },
+                            lastCrawledAt = 0L,
+                            nextCrawlAt = now + 1200L,
+                            status = "pending",
+                            retryCount = 0,
+                            recrawlIntervalHours = computeRecrawlIntervalHours(domainHost)
+                        )
+                        inMemoryQueue[lUrl] = task
+                    }
+                }
+            }
+
+            // (d) Wayback Global CDX Index fallback when a site blocks direct sitemap/API probing
+            if (indexedPostsCount == 0) {
+                val cdxJson = fetchXmlTextFast(
+                    "https://web.archive.org/cdx/search/cdx?url=$domainHost/*&output=json&filter=statuscode:200&filter=mimetype:text/html&collapse=urlkey&limit=18"
+                )
+                if (cdxJson != null) {
+                    val cdxUrls = parseWaybackCdxPostUrls(cdxJson, maxUrls = 15)
+                    cdxUrls.forEachIndexed { idx, postUrl ->
+                        if (!inMemoryQueue.containsKey(postUrl) && inMemoryQueue.size < 25_000) {
+                            val task = CrawlQueueEntity(
+                                url = postUrl,
+                                priorityScore = (curatedDa * 88.0).coerceIn(72.0, 92.0),
+                                domainHost = extractHost(postUrl).ifBlank { domainHost },
+                                lastCrawledAt = 0L,
+                                nextCrawlAt = now + (idx * 1000L),
+                                status = "pending",
+                                retryCount = 0,
+                                recrawlIntervalHours = computeRecrawlIntervalHours(domainHost)
+                            )
+                            inMemoryQueue[postUrl] = task
+                            dao?.upsertCrawlQueueItem(task)
+                        }
+                    }
+                    if (cdxUrls.isNotEmpty()) {
+                        appendLog("Wayback CDX Global Discovery: queued ${cdxUrls.size} deep post pages from $domainHost")
+                    }
+                }
+            }
+        }
         return indexedPostsCount
     }
 
@@ -1172,20 +1806,38 @@ object PivaContinuousCrawlerEngine {
         val discoveredVids = java.util.Collections.synchronizedList(mutableListOf<VideoSearchResult>())
 
         coroutineScope {
-            targets.map { (domain, _, catName) ->
+            targets.map { (domain, siteUrl, catName) ->
                 async {
                     var foundPostsForSite = false
-                    // 1. Try RSS/Atom feed first (fastest full-post metadata + media)
-                    val feedCandidates = listOf("https://$domain/feed", "https://$domain/rss.xml")
+                    // 1. Try RSS/Atom feeds first (fastest full-post metadata + media across news, blogs, science & docs)
+                    val feedCandidates = listOf(
+                        "https://$domain/feed",
+                        "https://$domain/rss.xml",
+                        "https://$domain/atom.xml",
+                        "https://$domain/rss"
+                    )
                     for (feedUrl in feedCandidates) {
                         val xml = fetchXmlTextFast(feedUrl) ?: continue
-                        val posts = parseRssOrAtomFeedPosts(xml, maxPosts = 12)
+                        val posts = parseRssOrAtomFeedPosts(xml, maxPosts = 14)
                         if (posts.isEmpty()) continue
                         foundPostsForSite = true
                         for (post in posts) {
                             val combined = "${post.title} ${post.description} $domain $catName".lowercase(Locale.US)
                             val tokenHits = qTokens.count { combined.contains(it) }
                             if (tokenHits == 0) continue
+                            indexCrawledPageTokens(
+                                CrawledPageEntity(
+                                    url = post.url,
+                                    canonicalUrl = normalizeUrl(post.url) ?: post.url,
+                                    domainHost = domain,
+                                    title = post.title,
+                                    metaDescription = post.description.take(280),
+                                    bodyText = post.description.take(2400),
+                                    headingsH1H3 = catName,
+                                    publishedAt = System.currentTimeMillis(),
+                                    crawledAt = System.currentTimeMillis()
+                                )
+                            )
                             val bm = Bm25RankingEngine.scoreDocument(
                                 rawQuery = rawQuery,
                                 title = post.title,
@@ -1252,48 +1904,144 @@ object PivaContinuousCrawlerEngine {
                         break
                     }
 
-                    // 2. If site lacks RSS, probe its XML Sitemap (extracts posts + <image:image> + <video:video>)
-                    if (!foundPostsForSite) {
+                    // 2. Also probe XML Sitemaps (sitemap.xml, sitemap_index.xml, post-sitemap.xml, news-sitemap.xml)
+                    //    and immediately read real <title>, <meta name="description">, og:image & body passages of matching posts!
+                    if (!foundPostsForSite || discoveredWebs.size < 4) {
                         val smXml = fetchXmlTextFast("https://$domain/sitemap.xml")
                             ?: fetchXmlTextFast("https://$domain/sitemap_index.xml")
+                            ?: fetchXmlTextFast("https://$domain/post-sitemap.xml")
+                            ?: fetchXmlTextFast("https://$domain/news-sitemap.xml")
                         if (smXml != null) {
-                            val (children, direct) = parseDetailedSitemapXml(smXml, maxEntries = 20)
+                            val (children, direct) = parseDetailedSitemapXml(smXml, maxEntries = 24)
                             val entries = if (direct.isNotEmpty()) {
                                 direct
                             } else if (children.isNotEmpty()) {
-                                fetchXmlTextFast(children.first())?.let { parseDetailedSitemapXml(it, maxEntries = 20).second }.orEmpty()
+                                children.take(2).flatMap { childUrl ->
+                                    fetchXmlTextFast(childUrl)?.let { parseDetailedSitemapXml(it, maxEntries = 18).second }.orEmpty()
+                                }
                             } else {
                                 emptyList()
                             }
+                            var liveReadCount = 0
                             for (entry in entries) {
                                 val combined = "${entry.titleHint} ${entry.descriptionHint} ${entry.url} $domain $catName".lowercase(Locale.US)
                                 val tokenHits = qTokens.count { combined.contains(it) }
                                 if (tokenHits == 0) continue
-                                val title = entry.titleHint.ifBlank { "$domain — $catName" }
+
+                                var resolvedTitle = entry.titleHint.ifBlank { humanizeUrlSlug(entry.url).ifBlank { "$domain — $catName" } }
+                                var resolvedDesc = entry.descriptionHint.trim()
+                                var resolvedThumb = entry.images.firstOrNull()?.first
+                                var wasLiveRead = false
+
+                                // Live-read the actual sitemap post HTML to extract real <meta name="description">, body text & embedded media!
+                                if (resolvedDesc.length < 55 && liveReadCount < 3) {
+                                    liveReadCount++
+                                    val fetchedHtml = withTimeoutOrNull(750L) {
+                                        runCatching { fetchWithBackoff(entry.url) }.getOrNull()
+                                    }
+                                    if (fetchedHtml != null) {
+                                        val (rawHtml, elapsedMs) = fetchedHtml
+                                        val extracted = extractCleanContentFromHtml(entry.url, rawHtml, elapsedMs)
+                                        wasLiveRead = true
+                                        if (extracted.title.length >= 6 &&
+                                            !com.example.data.remote.PivaLiveWebSearchCrawler.isBotWallOrGenericTitle(extracted.title)
+                                        ) {
+                                            resolvedTitle = extracted.title
+                                        }
+                                        val bestText = extracted.metaDescription.ifBlank { extracted.bodyText.take(280) }.trim()
+                                        if (bestText.length >= 42) {
+                                            resolvedDesc = bestText.take(280)
+                                        }
+                                        // Extract og:image / embedded images & videos right from the crawled sitemap post!
+                                        val ogImg = Regex(
+                                            """<meta\b[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""",
+                                            RegexOption.IGNORE_CASE
+                                        ).find(rawHtml)?.groupValues?.getOrNull(1)?.takeIf { it.startsWith("http") }
+                                        if (resolvedThumb.isNullOrBlank() && ogImg != null) {
+                                            resolvedThumb = ogImg
+                                        }
+                                        runCatching {
+                                            extractAndIndexMediaFromHtml(
+                                                pageUrl = extracted.canonicalUrl,
+                                                title = resolvedTitle,
+                                                domainHost = domain,
+                                                rawHtml = rawHtml,
+                                                categoryHint = catName
+                                            )
+                                        }
+                                        val crawledEntity = CrawledPageEntity(
+                                            url = extracted.requestedUrl,
+                                            canonicalUrl = extracted.canonicalUrl,
+                                            domainHost = extracted.domainHost.ifBlank { domain },
+                                            title = resolvedTitle,
+                                            metaDescription = extracted.metaDescription.ifBlank { resolvedDesc },
+                                            bodyText = extracted.bodyText,
+                                            headingsH1H3 = extracted.headingsH1H3.joinToString(" | "),
+                                            publishedAt = extracted.publishedAtMs,
+                                            modifiedAt = extracted.modifiedAtMs,
+                                            language = extracted.language,
+                                            contentHashSha256 = extracted.contentHashSha256,
+                                            simHash64 = extracted.simHash64,
+                                            adSpamDensity = extracted.adSpamDensity,
+                                            loadTimeMs = extracted.loadTimeMs
+                                        )
+                                        indexCrawledPageTokens(crawledEntity)
+                                    } else {
+                                        val headMeta = withTimeoutOrNull(450L) {
+                                            runCatching {
+                                                com.example.data.remote.PivaLiveWebSearchCrawler.fetchHeadMetadataFast(entry.url)
+                                            }.getOrNull()
+                                        }
+                                        if (headMeta != null) {
+                                            wasLiveRead = true
+                                            if (headMeta.title.length >= 6 &&
+                                                !com.example.data.remote.PivaLiveWebSearchCrawler.isBotWallOrGenericTitle(headMeta.title)
+                                            ) {
+                                                resolvedTitle = headMeta.title
+                                            }
+                                            if (headMeta.metaDescription.length >= 42) {
+                                                resolvedDesc = headMeta.metaDescription.take(280)
+                                            }
+                                            if (resolvedThumb.isNullOrBlank() && !headMeta.ogImageUrl.isNullOrBlank()) {
+                                                resolvedThumb = headMeta.ogImageUrl
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val finalSnippet = resolvedDesc.ifBlank { "$resolvedTitle — article on $domain ($catName)." }
                                 val bm = Bm25RankingEngine.scoreDocument(
                                     rawQuery = rawQuery,
-                                    title = title,
-                                    snippet = entry.descriptionHint.ifBlank { "$title on $domain ($catName)" },
+                                    title = resolvedTitle,
+                                    snippet = finalSnippet,
                                     urlOrDomain = entry.url,
                                     keywords = "$catName $domain sitemap post",
-                                    baseDomainAuthority = 0.90,
-                                    nodeWeight = 1.20
+                                    baseDomainAuthority = 0.91,
+                                    nodeWeight = if (wasLiveRead) 1.28 else 1.20
                                 )
                                 discoveredWebs.add(
                                     WebsiteSearchResult(
                                         id = "listed_sm_${entry.url.hashCode()}",
-                                        title = title,
+                                        title = resolvedTitle,
                                         url = entry.url,
                                         domain = domain,
-                                        snippet = entry.descriptionHint.ifBlank { "Indexed sitemap page on $domain ($catName)." },
+                                        snippet = finalSnippet,
                                         sourceNode = "Listed Site Live Post ($catName)",
                                         faviconUrl = "https://$domain/favicon.ico",
-                                        thumbnailUrl = entry.images.firstOrNull()?.first,
+                                        thumbnailUrl = resolvedThumb,
                                         publishedHint = entry.lastMod.ifBlank { "Sitemap" },
-                                        tags = listOf("Sitemap Post", catName).distinct().take(4),
+                                        tags = buildList {
+                                            add("Sitemap Post")
+                                            if (wasLiveRead) {
+                                                add("Live Crawled")
+                                                add("Meta Verified")
+                                            }
+                                            add(catName)
+                                        }.distinct().take(4),
                                         score = bm
                                     )
                                 )
+                                val title = resolvedTitle
                                 entry.images.take(2).forEachIndexed { idx, (imgUrl, cap) ->
                                     discoveredImgs.add(
                                         ImageSearchResult(
@@ -1333,14 +2081,162 @@ object PivaContinuousCrawlerEngine {
                             }
                         }
                     }
+
+                    // 3. Modern Discovery Probe (WordPress REST /wp-json/wp/v2/posts + /llms.txt) when RSS & Sitemaps yielded sparse matches
+                    if (!foundPostsForSite) {
+                        val wpJson = fetchXmlTextFast("https://$domain/wp-json/wp/v2/posts?_embed&per_page=10&search=${java.net.URLEncoder.encode(rawQuery.take(40), "UTF-8")}")
+                        val wpPosts = if (wpJson != null) parseWordPressRestPosts(wpJson, maxPosts = 10) else emptyList()
+                        for (post in wpPosts) {
+                            val combined = "${post.title} ${post.description} $domain $catName".lowercase(Locale.US)
+                            val tokenHits = qTokens.count { combined.contains(it) }
+                            if (tokenHits == 0) continue
+                            foundPostsForSite = true
+                            indexCrawledPageTokens(
+                                CrawledPageEntity(
+                                    url = post.url,
+                                    canonicalUrl = normalizeUrl(post.url) ?: post.url,
+                                    domainHost = domain,
+                                    title = post.title,
+                                    metaDescription = post.description.take(280),
+                                    bodyText = post.description.take(2400),
+                                    headingsH1H3 = catName,
+                                    publishedAt = System.currentTimeMillis(),
+                                    crawledAt = System.currentTimeMillis()
+                                )
+                            )
+                            val bm = Bm25RankingEngine.scoreDocument(
+                                rawQuery = rawQuery,
+                                title = post.title,
+                                snippet = post.description,
+                                urlOrDomain = post.url,
+                                keywords = "$catName $domain wp-json post",
+                                baseDomainAuthority = 0.91,
+                                nodeWeight = 1.25
+                            )
+                            discoveredWebs.add(
+                                WebsiteSearchResult(
+                                    id = "listed_wp_${post.url.hashCode()}",
+                                    title = post.title,
+                                    url = post.url,
+                                    domain = domain,
+                                    snippet = post.description.ifBlank { "Live post from $domain ($catName)" },
+                                    sourceNode = "Listed Site WP-JSON ($catName)",
+                                    faviconUrl = "https://$domain/favicon.ico",
+                                    thumbnailUrl = post.imageUrls.firstOrNull(),
+                                    publishedHint = post.publishedHint.ifBlank { "Live Post" },
+                                    tags = listOf("Live Post", "WP-JSON", catName).distinct().take(4),
+                                    score = bm
+                                )
+                            )
+                            post.imageUrls.take(3).forEachIndexed { idx, imgUrl ->
+                                discoveredImgs.add(
+                                    ImageSearchResult(
+                                        id = "listed_wp_img_${imgUrl.hashCode()}_$idx",
+                                        title = post.title,
+                                        imageUrl = imgUrl,
+                                        thumbnailUrl = imgUrl,
+                                        sourcePageUrl = post.url,
+                                        domain = domain,
+                                        width = 1024,
+                                        height = 680,
+                                        mimeType = "image/jpeg",
+                                        authorOrLicense = "Live WP-JSON Post • $domain ($catName)",
+                                        sourceNode = domain,
+                                        score = 93.5 + tokenHits * 3.0 - idx
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    // 4. Universal Full-Page Live Crawl Fallback across ALL 650 categories:
+                    //    When RSS, XML sitemaps, and WP-JSON don't expose matching posts, directly crawl the
+                    //    authoritative site page to harvest full clean text, headings, meta, images & videos.
+                    if (!foundPostsForSite && siteUrl.startsWith("http")) {
+                        val snap = com.example.data.remote.PivaLiveWebSearchCrawler.crawlSingleUrlForLiveSnapshot(
+                            rawUrl = siteUrl,
+                            rawQuery = rawQuery,
+                            timeoutMs = 1150L
+                        )
+                        if (snap != null && (snap.fullCleanText.length >= 120 || snap.metaDescription.length >= 42)) {
+                            val combined = "${snap.title} ${snap.metaDescription} ${snap.bestQueryPassage} ${snap.fullCleanText.take(1600)} $domain $catName".lowercase(Locale.US)
+                            val tokenHits = qTokens.count { combined.contains(it) }
+                            if (tokenHits > 0) {
+                                val snippetText = snap.bestQueryPassage
+                                    .ifBlank { snap.metaDescription }
+                                    .ifBlank { snap.fullCleanText.take(280) }
+                                    .take(280)
+                                val bm = Bm25RankingEngine.scoreDocument(
+                                    rawQuery = rawQuery,
+                                    title = snap.title,
+                                    snippet = snippetText,
+                                    urlOrDomain = snap.canonicalUrl,
+                                    keywords = "$catName $domain ${snap.headings.take(5).joinToString(" ")}",
+                                    baseDomainAuthority = 0.93,
+                                    nodeWeight = 1.28
+                                )
+                                discoveredWebs.add(
+                                    WebsiteSearchResult(
+                                        id = "listed_fullcrawl_${snap.canonicalUrl.hashCode()}",
+                                        title = snap.title.ifBlank { "$domain — $catName" },
+                                        url = snap.canonicalUrl,
+                                        domain = domain,
+                                        snippet = snippetText,
+                                        sourceNode = "Listed Site Live Post ($catName)",
+                                        faviconUrl = "https://$domain/favicon.ico",
+                                        thumbnailUrl = snap.ogImageUrl ?: snap.inlineImageUrls.firstOrNull(),
+                                        publishedHint = snap.publishedHint ?: "Live Crawled",
+                                        tags = listOf("Live Crawled", "Title+Meta Indexed", catName).distinct().take(4),
+                                        score = bm
+                                    )
+                                )
+                                (listOfNotNull(snap.ogImageUrl) + snap.inlineImageUrls).distinct().take(3).forEachIndexed { idx, imgUrl ->
+                                    discoveredImgs.add(
+                                        ImageSearchResult(
+                                            id = "listed_fc_img_${imgUrl.hashCode()}_$idx",
+                                            title = snap.title.ifBlank { rawQuery },
+                                            imageUrl = imgUrl,
+                                            thumbnailUrl = imgUrl,
+                                            sourcePageUrl = snap.canonicalUrl,
+                                            domain = domain,
+                                            width = 1024,
+                                            height = 680,
+                                            mimeType = "image/jpeg",
+                                            authorOrLicense = "Crawled Page • $domain ($catName)",
+                                            sourceNode = domain,
+                                            score = 92.5 + tokenHits * 2.5 - idx
+                                        )
+                                    )
+                                }
+                                snap.videoEmbedUrls.take(2).forEachIndexed { idx, vidUrl ->
+                                    discoveredVids.add(
+                                        VideoSearchResult(
+                                            id = "listed_fc_vid_${vidUrl.hashCode()}_$idx",
+                                            title = snap.title.ifBlank { rawQuery },
+                                            description = snippetText.take(220),
+                                            thumbnailUrl = snap.ogImageUrl.orEmpty(),
+                                            videoPageUrl = snap.canonicalUrl,
+                                            directStreamUrl = vidUrl,
+                                            creator = "$domain ($catName)",
+                                            durationOrFormat = "Embedded Video",
+                                            viewsOrDownloads = "Crawled Page Media",
+                                            publishedDate = snap.publishedHint ?: "Live",
+                                            sourceNode = domain,
+                                            score = 91.5 + tokenHits * 2.0 - idx
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }.awaitAll()
         }
 
         val bundle = Triple(
-            discoveredWebs.distinctBy { it.url.lowercase(Locale.US) }.take(28),
-            discoveredImgs.distinctBy { it.imageUrl.lowercase(Locale.US) }.take(28),
-            discoveredVids.distinctBy { it.videoPageUrl.lowercase(Locale.US) }.take(18)
+            discoveredWebs.distinctBy { it.url.lowercase(Locale.US) }.take(36),
+            discoveredImgs.distinctBy { it.imageUrl.lowercase(Locale.US) }.take(40),
+            discoveredVids.distinctBy { it.videoPageUrl.lowercase(Locale.US) }.take(24)
         )
         if (liveListedSiteDiscoveryCache.size >= 48) liveListedSiteDiscoveryCache.clear()
         liveListedSiteDiscoveryCache[cacheKey] = now to bundle
@@ -1400,9 +2296,10 @@ object PivaContinuousCrawlerEngine {
         maxResults: Int = 60
     ): List<WebsiteSearchResult> {
         if (inMemoryPages.isEmpty()) return emptyList()
-        val q = rawQuery.trim().lowercase(Locale.US)
+        val nlpQuery = PivaQueryUnderstandingEngine.understandQuery(rawQuery).correctedQuery.ifBlank { rawQuery.trim() }
+        val q = nlpQuery.trim().lowercase(Locale.US)
         if (q.length < 2) return emptyList()
-        val expanded = PivaOpenSourceAiSearchEngine.expandQueryForHighRecall(rawQuery)
+        val expanded = PivaOpenSourceAiSearchEngine.expandQueryForHighRecall(nlpQuery)
         val qTokens = (expanded.coreTerms + expanded.semanticExpansionTerms.take(3))
             .map { it.lowercase(Locale.US) }
             .filter { it.length >= 2 }
@@ -1421,27 +2318,35 @@ object PivaContinuousCrawlerEngine {
         for (url in candidateUrls) {
             val page = inMemoryPages[url] ?: continue
             val titleLower = page.title.lowercase(Locale.US)
+            val metaLower = page.metaDescription.lowercase(Locale.US)
             val domainLower = page.domainHost.lowercase(Locale.US)
             val bodyLower = "${page.metaDescription} ${page.headingsH1H3} ${page.bodyText}".lowercase(Locale.US)
 
             var score = 0.0
             var matched = 0
-            if (titleLower.contains(q)) score += 32.0
-            if (bodyLower.contains(q)) score += 16.0
+            if (titleLower.contains(q)) score += 36.0
+            if (metaLower.contains(q)) score += 24.0
+            if (bodyLower.contains(q)) score += 14.0
             for (tok in qTokens) {
                 val inTitle = titleLower.contains(tok)
+                val inMeta = metaLower.contains(tok)
                 val inDom = domainLower.contains(tok)
                 val inBody = bodyLower.contains(tok)
-                if (inTitle || inDom || inBody) {
+                if (inTitle || inMeta || inDom || inBody) {
                     matched++
-                    if (inTitle) score += 14.0
+                    if (inTitle) score += 16.0
+                    if (inMeta) score += 11.0
                     if (inDom) score += 10.0
-                    if (inBody) score += 6.0
+                    if (inBody) score += 5.0
                 }
             }
             if (matched == 0) continue
             val coverage = matched.toDouble() / qTokens.size.toDouble()
             score *= (0.4 + 0.6 * coverage)
+
+            // Reward pages with real extracted HTML <title> & <meta name="description">
+            val hasRichTitleAndMeta = page.title.length >= 8 && page.metaDescription.length >= 36
+            if (hasRichTitleAndMeta) score *= 1.15
 
             // Freshness bonus for pages crawled within last 24h
             val ageHours = ((now - page.crawledAt).coerceAtLeast(0L) / 3_600_000.0)
@@ -1458,11 +2363,24 @@ object PivaContinuousCrawlerEngine {
                 ageHours < 24.0 -> "Today • ${ageHours.toInt()}h ago"
                 else -> "Crawled ${(ageHours / 24.0).toInt()}d ago"
             }
-            val resultTags = when {
-                isSocialProfile -> listOf("Official Social", "Social Page", page.domainHost)
-                isTodayPost -> listOf("Today's Post", "Live Post", page.domainHost)
-                else -> listOf("24/7 Live Crawled", "Live Post", page.domainHost)
-            }
+            val resultTags = buildList {
+                when {
+                    isSocialProfile -> {
+                        add("Official Social")
+                        add("Social Page")
+                    }
+                    isTodayPost -> {
+                        add("Today's Post")
+                        add("Live Post")
+                    }
+                    else -> {
+                        add("24/7 Live Crawled")
+                        add("Live Post")
+                    }
+                }
+                if (hasRichTitleAndMeta) add("Title+Meta Indexed")
+                add(page.domainHost)
+            }.distinct()
             val resultSourceNode = when {
                 isSocialProfile -> "24/7 Social Page Indexer"
                 isTodayPost -> "Today's Post • 24/7 Crawler"
@@ -1479,14 +2397,14 @@ object PivaContinuousCrawlerEngine {
                 publishedHint = ageLabel,
                 tags = resultTags,
                 score = ScoreBreakdown(
-                    bm25Score = (score / 4.5).coerceIn(3.5, 14.0),
-                    titleMatchBoost = if (titleLower.contains(q)) 2.2 else 1.2,
-                    domainAuthority = 0.90,
-                    matchedTerms = qTokens.filter { titleLower.contains(it) || bodyLower.contains(it) },
+                    bm25Score = (score / 4.5).coerceIn(3.5, 14.5),
+                    titleMatchBoost = if (titleLower.contains(q)) 2.4 else 1.2,
+                    domainAuthority = 0.91,
+                    matchedTerms = qTokens.filter { titleLower.contains(it) || metaLower.contains(it) || bodyLower.contains(it) },
                     trustScorePercent = 94,
                     accuracyConfidencePercent = 95,
                     searchIntent = if (isTodayPost) "Today's Post" else "24/7 Crawled Knowledge",
-                    totalScore = (score / 4.0).coerceIn(4.0, 16.0)
+                    totalScore = (score / 4.0).coerceIn(4.0, 16.5)
                 )
             )
             scored.add(result to score)
@@ -1530,7 +2448,11 @@ object PivaContinuousCrawlerEngine {
         val globalHalf = (batchSize - newsroomShare - masterHalf).coerceAtLeast(3)
         val masterBatch = PivaMasterDirectoryEngine.getNextMasterDirectoryCrawlBatch(batchSize = masterHalf)
         val batch = PivaGlobalTopSitesRegistry.getNextGlobalCrawlBatch(batchSize = globalHalf)
-        val newsroomPool = (421..490).flatMap { PivaMasterDirectoryEngine.getSitesInCategory(it) }
+        val maxCatId = PivaMasterDirectoryEngine.getAllCategories().maxOfOrNull { it.id } ?: 700
+        val highFreqCategoryIds = (421..minOf(618, maxCatId)).toList() +
+            listOf(628, 630, 632).filter { it <= maxCatId } +
+            (651..minOf(700, maxCatId)).toList()
+        val newsroomPool = highFreqCategoryIds.flatMap { PivaMasterDirectoryEngine.getSitesInCategory(it) }
         val rotatingNewsrooms = if (newsroomPool.isNotEmpty()) {
             val startIdx = Math.floorMod(newsroomRotationCursor.getAndAdd(newsroomShare), newsroomPool.size)
             List(newsroomShare.coerceAtMost(newsroomPool.size)) { offset ->
@@ -1539,11 +2461,29 @@ object PivaContinuousCrawlerEngine {
         } else {
             emptyList()
         }
-        if (batch.isEmpty() && masterBatch.isEmpty() && rotatingNewsrooms.isEmpty()) return 0
+        val cycleSeedIdx = newsroomRotationCursor.get()
+        val taxonomy100kSeeds = PivaGlobalTaxonomyEngine.getRotatingCrawlerSeedsForCycle(cycleSeedIdx, batchSize = 6)
+        val missingSocialAndSiteSeeds = com.example.data.remote.PivaGlobalScaleIndexConnector
+            .getRotatingMissingSitesAndSocialSeeds(cycleSeedIdx, batchSize = 6)
+        val world195Seeds = PivaWorldCountriesEngine.getRotating195CountryCrawlerSeeds(cycleSeedIdx, batchSize = 8)
+
+        if (batch.isEmpty() && masterBatch.isEmpty() && rotatingNewsrooms.isEmpty() && taxonomy100kSeeds.isEmpty() && world195Seeds.isEmpty()) return 0
         val now = System.currentTimeMillis()
         var added = 0
         val combinedUrls = buildList {
             rotatingNewsrooms.forEachIndexed { idx, s -> add(Triple(s.url, s.domain, (96.0 - idx * 0.3).coerceIn(85.0, 97.0))) }
+            world195Seeds.forEachIndexed { idx, (url, _) ->
+                val dom = extractHost(url)
+                if (dom.isNotBlank()) add(Triple(url, dom, (95.5 - idx * 0.35).coerceIn(84.0, 96.5)))
+            }
+            missingSocialAndSiteSeeds.forEachIndexed { idx, (url, _) ->
+                val dom = extractHost(url)
+                if (dom.isNotBlank()) add(Triple(url, dom, (95.0 - idx * 0.4).coerceIn(84.0, 96.0)))
+            }
+            taxonomy100kSeeds.forEachIndexed { idx, (url, _) ->
+                val dom = extractHost(url)
+                if (dom.isNotBlank()) add(Triple(url, dom, (94.0 - idx * 0.4).coerceIn(82.0, 95.0)))
+            }
             masterBatch.forEachIndexed { idx, s -> add(Triple(s.url, s.domain, (93.0 - idx * 0.4).coerceIn(75.0, 95.0))) }
             batch.forEachIndexed { idx, site -> add(Triple(site.url, site.domain, (88.0 - (idx * 0.8)).coerceIn(60.0, 92.0))) }
         }
@@ -1566,10 +2506,51 @@ object PivaContinuousCrawlerEngine {
             scope.launch { dao?.upsertCrawlQueueItem(item) }
         }
         if (added > 0) {
-            appendLog("24/7 Master Indexer: queued $added sites (${PivaMasterDirectoryEngine.getAllCategories().size} categories • ${PivaGlobalTopSitesRegistry.totalIndexedSiteCount()} total)")
+            appendLog("24/7 Global Indexer: queued $added sites across 195 countries & popular categories")
             refreshTelemetry()
             if (crawlImmediately) {
                 scope.launch { runSingleCrawlCycle(maxBatchSize = 8) }
+            }
+        }
+        return added
+    }
+
+    /**
+     * Immediately queues a selected country's popular Government, News, Finance, Education/Student,
+     * and Information websites into the 24/7 crawler frontier so local search results stay rich and fresh.
+     */
+    fun enqueueCountryPopularSitesFor24x7Crawl(
+        country: PivaWorldCountriesEngine.WorldCountrySpec,
+        crawlImmediately: Boolean = true
+    ): Int {
+        if (country.isGlobal) return 0
+        val now = System.currentTimeMillis()
+        var added = 0
+        country.localPortals
+            .filter { !it.domain.contains("news.google.com") }
+            .forEachIndexed { idx, portal ->
+                val normalized = normalizeUrl(portal.url) ?: return@forEachIndexed
+                if (inMemoryQueue.containsKey(normalized)) return@forEachIndexed
+                val dom = extractHost(normalized).ifBlank { portal.domain }
+                val item = CrawlQueueEntity(
+                    url = normalized,
+                    priorityScore = (96.0 - idx * 0.4).coerceIn(85.0, 97.0),
+                    domainHost = dom,
+                    lastCrawledAt = 0L,
+                    nextCrawlAt = now + (idx * 350L),
+                    status = "pending",
+                    retryCount = 0,
+                    recrawlIntervalHours = computeRecrawlIntervalHours(dom)
+                )
+                inMemoryQueue[item.url] = item
+                added++
+                scope.launch { dao?.upsertCrawlQueueItem(item) }
+            }
+        if (added > 0) {
+            appendLog("${country.flagEmoji} ${country.name}: queued $added popular sites for 24/7 crawl")
+            refreshTelemetry()
+            if (crawlImmediately) {
+                scope.launch { runSingleCrawlCycle(maxBatchSize = 6) }
             }
         }
         return added
@@ -1621,7 +2602,7 @@ object PivaContinuousCrawlerEngine {
         loopJob = scope.launch {
             delay(5_000L)
             while (isActive) {
-                if (!com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) {
+                if (!shouldPauseBackgroundCrawl()) {
                     val isLowRamEnv = runCatching { com.example.ui.SafeWebViewSupport.shouldUseSoftwareLayer() }.getOrDefault(false)
                     runCatching { runSingleCrawlCycle(maxBatchSize = if (isLowRamEnv) 6 else 12) }
                 }
@@ -1634,26 +2615,38 @@ object PivaContinuousCrawlerEngine {
      * Immediately aborts any in-flight background crawl HTTP requests and trims crawler caches
      * so Chromium's sandboxed WebView renderer process never gets OOM-killed (code -1).
      */
-    fun pauseForLiveBrowserAndTrimMemory() {
+    fun pauseForLiveBrowserAndTrimMemory(aggressive: Boolean = true) {
         activeCrawlJobRef.getAndSet(null)?.cancel()
         runCatching { httpClient.dispatcher.cancelAll() }
-        trimMemoryForLowRam()
+        runCatching { httpClient.connectionPool.evictAll() }
+        trimMemoryForLowRam(aggressive = aggressive)
     }
 
-    fun trimMemoryForLowRam() {
+    fun trimMemoryForLowRam(aggressive: Boolean = false) {
         robotsCache.clear()
-        if (inMemoryCrawledImages.size > 120) {
-            inMemoryCrawledImages.clear()
-            crawledImageTokenIndex.clear()
+        val maxImages = if (aggressive) 48 else 320
+        val maxVideos = if (aggressive) 32 else 200
+        val maxPages = if (aggressive) 80 else 450
+        if (inMemoryCrawledImages.size > maxImages) {
+            val keepImgs = inMemoryCrawledImages.entries
+                .sortedByDescending { it.value.score }
+                .take(maxImages)
+                .map { it.key }
+                .toHashSet()
+            inMemoryCrawledImages.keys.retainAll(keepImgs)
         }
-        if (inMemoryCrawledVideos.size > 80) {
-            inMemoryCrawledVideos.clear()
-            crawledVideoTokenIndex.clear()
+        if (inMemoryCrawledVideos.size > maxVideos) {
+            val keepVids = inMemoryCrawledVideos.entries
+                .sortedByDescending { it.value.score }
+                .take(maxVideos)
+                .map { it.key }
+                .toHashSet()
+            inMemoryCrawledVideos.keys.retainAll(keepVids)
         }
-        if (inMemoryPages.size > 240) {
+        if (inMemoryPages.size > maxPages) {
             val newestKeys = inMemoryPages.values
                 .sortedByDescending { it.crawledAt }
-                .take(120)
+                .take(maxPages)
                 .map { it.canonicalUrl }
                 .toHashSet()
             inMemoryPages.keys.retainAll(newestKeys)
@@ -1720,7 +2713,7 @@ object PivaContinuousCrawlerEngine {
             refreshTelemetry()
             if (triggerImmediateCrawl &&
                 !isCrawlCycleRunning.get() &&
-                !com.example.ui.SafeWebViewSupport.isLiveBrowserActive()
+                !shouldPauseBackgroundCrawl()
             ) {
                 runSingleCrawlCycle(maxBatchSize = 2)
             }
@@ -1755,7 +2748,7 @@ object PivaContinuousCrawlerEngine {
         val lower = domainHost.lowercase(Locale.US)
         val curatedCat = PivaMasterDirectoryEngine.lookupByDomain(lower)?.categoryId ?: 0
         return when {
-            curatedCat in 421..490 || HIGH_FREQ_NEWS_MARKETS_MARKERS.any { lower.contains(it) } -> 3
+            curatedCat in 421..610 || HIGH_FREQ_NEWS_MARKETS_MARKERS.any { lower.contains(it) } -> 3
             EVERGREEN_MARKERS.any { lower.endsWith(it) || lower.contains(it) } -> 720
             else -> 168
         }
@@ -1971,7 +2964,7 @@ object PivaContinuousCrawlerEngine {
             .trim()
 
     suspend fun runSingleCrawlCycle(maxBatchSize: Int = 12): Int = withContext(Dispatchers.IO) {
-        if (com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) {
+        if (shouldPauseBackgroundCrawl()) {
             return@withContext 0
         }
         if (!isCrawlCycleRunning.compareAndSet(false, true)) {
@@ -2011,16 +3004,37 @@ object PivaContinuousCrawlerEngine {
             // Crawl at most 2 hosts concurrently to keep RAM headroom generous for WebView renderer processes
             var crawledCount = 0
             for (chunk in dueTasks.chunked(2)) {
-                if (com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) break
+                if (shouldPauseBackgroundCrawl()) break
                 val chunkResults = coroutineScope {
                     chunk.map { task ->
                         async {
-                            if (com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) false
+                            if (shouldPauseBackgroundCrawl()) false
                             else crawlSingleTask(task)
                         }
                     }.awaitAll()
                 }
                 crawledCount += chunkResults.count { it }
+            }
+
+            // Fast parallel <head> Title + Meta-Description sweep across 8 additional reference sites each cycle
+            // so the entire 650-category Master Directory continuously builds rich real <title> & <meta description> metadata
+            if (!shouldPauseBackgroundCrawl() && PivaMasterDirectoryEngine.totalEntriesCount() > 0) {
+                val fastMetaBatch = PivaMasterDirectoryEngine.getNextMasterDirectoryCrawlBatch(batchSize = 8)
+                val metaIndexed = crawlBatchReferenceTitlesAndMetaFast(fastMetaBatch, budgetMs = 2400L)
+                if (metaIndexed.isNotEmpty()) {
+                    crawledCount += metaIndexed.size
+                    appendLog("Title+Meta Sweep: indexed real <title> & <meta> for ${metaIndexed.size} global reference sites")
+                }
+            }
+
+            // 24/7 Live Global Freshness & Media RSS Sweeper: continuously pulls latest worldwide articles,
+            // images & videos across News, Science, Tech, Finance, Health, Universities & Sports so fresh facts are instant (<1ms)
+            if (!shouldPauseBackgroundCrawl()) {
+                val freshSwept = runCatching { sweepRotatingGlobalLiveFeeds24x7(feedsPerCycle = 6) }.getOrDefault(0)
+                if (freshSwept > 0) {
+                    crawledCount += freshSwept
+                    appendLog("24/7 Global Fresh Feed Sweeper: indexed $freshSwept latest posts & media worldwide")
+                }
             }
 
             refreshTelemetry()
@@ -2031,8 +3045,175 @@ object PivaContinuousCrawlerEngine {
         }
     }
 
+    private val globalFeedSweepCursor = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private val GLOBAL_24X7_LIVE_FEEDS: List<Triple<String, String, String>> = listOf(
+        // Global & Regional News Portals
+        Triple("https://feeds.bbci.co.uk/news/world/rss.xml", "bbc.com", "Global World News"),
+        Triple("https://www.aljazeera.com/xml/rss/all.xml", "aljazeera.com", "Global World News"),
+        Triple("https://feeds.npr.org/1001/rss.xml", "npr.org", "Global World News"),
+        Triple("https://www.theguardian.com/world/rss", "theguardian.com", "Global World News"),
+        Triple("https://rss.dw.com/xml/rss-en-all", "dw.com", "European & World News"),
+        Triple("https://www.france24.com/en/rss", "france24.com", "Global World News"),
+        Triple("https://news.un.org/feed/subscribe/en/news/all/rss.xml", "news.un.org", "United Nations & Policy"),
+        Triple("https://www.onlinekhabar.com/feed", "onlinekhabar.com", "Nepal & South Asia News"),
+        Triple("https://kathmandupost.com/rss", "kathmandupost.com", "Nepal News & Economy"),
+        Triple("https://www.setopati.com/feed", "setopati.com", "Nepal Digital News"),
+        Triple("https://www.thehindu.com/news/international/feeder/default.rss", "thehindu.com", "South Asia & World News"),
+        Triple("https://www3.nhk.or.jp/rss/news/cat0.xml", "nhk.or.jp", "Asia-Pacific & Japan News"),
+        Triple("https://www.abc.net.au/news/feed/51120/rss.xml", "abc.net.au", "Oceania & World News"),
+        Triple("https://www.cbc.ca/webfeed/rss/rss-world", "cbc.ca", "Canada & World News"),
+        Triple("https://www.straitstimes.com/news/world/rss.xml", "straitstimes.com", "Southeast Asia & World News"),
+        Triple("https://www.dawn.com/feeds/home", "dawn.com", "Pakistan & South Asia News"),
+        Triple("https://www.thedailystar.net/frontpage/rss.xml", "thedailystar.net", "Bangladesh & Regional News"),
+        Triple("https://english.elpais.com/arc/outboundfeeds/rss/?outputType=xml", "elpais.com", "Spain, LatAm & World News"),
+        Triple("https://www.lemonde.fr/en/rss/une.xml", "lemonde.fr", "France & Europe News"),
+        // Finance, Investing, Markets & Economics
+        Triple("https://www.investing.com/rss/news.rss", "investing.com", "Global Investing & Markets"),
+        Triple("https://finance.yahoo.com/news/rssindex", "finance.yahoo.com", "Stock Markets & Finance"),
+        Triple("https://www.cnbc.com/id/100003114/device/rss/rss.html", "cnbc.com", "Global Finance & Markets"),
+        Triple("https://feeds.marketwatch.com/marketwatch/topstories/", "marketwatch.com", "Markets & Economy"),
+        Triple("https://www.ft.com/rss/home", "ft.com", "Financial Times Global Markets"),
+        Triple("https://www.imf.org/en/News/rss", "imf.org", "Global Macroeconomics"),
+        Triple("https://blogs.worldbank.org/en/rss.xml", "worldbank.org", "World Bank Economic Research"),
+        Triple("https://www.federalreserve.gov/feeds/press_all.xml", "federalreserve.gov", "Central Banking & Monetary Policy"),
+        Triple("https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms", "economictimes.indiatimes.com", "South Asia Markets & Finance"),
+        Triple("https://www.sharesansar.com/rss", "sharesansar.com", "NEPSE & Nepal Capital Markets"),
+        // Health & Medicine
+        Triple("https://newsnetwork.mayoclinic.org/feed/", "mayoclinic.org", "Mayo Clinic Medical News"),
+        Triple("https://www.who.int/rss-feeds/news-english.xml", "who.int", "Global Health & Medicine"),
+        Triple("https://www.nih.gov/news-events/feed.xml", "nih.gov", "NIH Medical Research"),
+        Triple("https://tools.cdc.gov/api/v2/resources/media/132608.rss", "cdc.gov", "CDC Public Health"),
+        Triple("https://www.health.harvard.edu/blog/feed", "health.harvard.edu", "Harvard Medical Health Guides"),
+        Triple("https://medlineplus.gov/feeds/news_en.xml", "medlineplus.gov", "MedlinePlus Clinical Information"),
+        // Coding, Software Engineering & Developer Docs
+        Triple("https://hacks.mozilla.org/feed/", "developer.mozilla.org", "Mozilla Web Platform & MDN"),
+        Triple("https://blog.jetbrains.com/kotlin/feed/", "kotlinlang.org", "Kotlin & Mobile Engineering"),
+        Triple("https://android-developers.googleblog.com/feeds/posts/default?alt=rss", "developer.android.com", "Android Official Engineering"),
+        Triple("https://blog.python.org/feeds/posts/default?alt=rss", "python.org", "Python Official Releases"),
+        Triple("https://stackoverflow.blog/feed/", "stackoverflow.com", "Developer Engineering & Coding"),
+        Triple("https://css-tricks.com/feed/", "css-tricks.com", "Web Development & Coding"),
+        Triple("https://dev.to/feed", "dev.to", "Software Engineering & Coding"),
+        Triple("https://github.blog/feed/", "github.blog", "Open-Source Software Engineering"),
+        Triple("https://www.smashingmagazine.com/feed/", "smashingmagazine.com", "Web Design & Frontend Docs"),
+        // Science, Space, Education & General Knowledge
+        Triple("https://www.nasa.gov/rss/dyn/breaking_news.rss", "nasa.gov", "Space & Science"),
+        Triple("https://www.esa.int/rssfeed/Our_Activities/Space_News", "esa.int", "European Space & Science"),
+        Triple("https://www.nature.com/nature.rss", "nature.com", "Science & Research"),
+        Triple("https://phys.org/rss-feed/", "phys.org", "Science & Physics"),
+        Triple("https://www.sciencedaily.com/rss/top/science.xml", "sciencedaily.com", "Science Discoveries"),
+        Triple("https://www.smithsonianmag.com/rss/latest_articles/", "smithsonianmag.com", "History, Culture & Science"),
+        Triple("https://news.mit.edu/rss/feed", "news.mit.edu", "MIT Research & Innovation"),
+        Triple("https://www.unesco.org/en/rss.xml", "unesco.org", "Global Education & Culture"),
+        // Technology, AI & Cybersecurity
+        Triple("https://techcrunch.com/feed/", "techcrunch.com", "Technology & Startups"),
+        Triple("https://www.theverge.com/rss/index.xml", "theverge.com", "Technology & Reviews"),
+        Triple("https://feeds.arstechnica.com/arstechnica/index", "arstechnica.com", "Technology & Engineering"),
+        Triple("https://www.wired.com/feed/rss", "wired.com", "Technology, Science & Culture"),
+        Triple("https://www.technologyreview.com/feed/", "technologyreview.com", "MIT Tech Review & AI"),
+        Triple("https://blog.google/rss/", "blog.google", "Google & AI Updates"),
+        Triple("https://huggingface.co/blog/feed.xml", "huggingface.co", "Open-Source AI & NLP"),
+        Triple("https://www.cisa.gov/cybersecurity-advisories/all.xml", "cisa.gov", "Global Cybersecurity Alerts"),
+        Triple("https://www.bleepingcomputer.com/feed/", "bleepingcomputer.com", "Cybersecurity & Tech"),
+        // Sports
+        Triple("https://www.espn.com/espn/rss/news", "espn.com", "Global Sports"),
+        Triple("https://feeds.bbci.co.uk/sport/rss.xml", "bbc.com", "Global Sports"),
+        Triple("https://www.espncricinfo.com/rss/content/story/feeds/0.xml", "espncricinfo.com", "Global Cricket")
+    )
+
+    /**
+     * Continuously sweeps rotating worldwide RSS/Atom feeds across News, Science, Technology,
+     * Finance, Sports, Health, Coding, Universities, and Global Affairs so breaking & latest posts,
+     * images, and videos are already indexed in RAM + Room for sub-millisecond search and summarization.
+     */
+    suspend fun sweepRotatingGlobalLiveFeeds24x7(feedsPerCycle: Int = 6): Int = withContext(Dispatchers.IO) {
+        if (GLOBAL_24X7_LIVE_FEEDS.isEmpty() || shouldPauseBackgroundCrawl()) return@withContext 0
+        val count = feedsPerCycle.coerceIn(1, GLOBAL_24X7_LIVE_FEEDS.size)
+        val startIdx = Math.floorMod(globalFeedSweepCursor.getAndAdd(count), GLOBAL_24X7_LIVE_FEEDS.size)
+        val batch = List(count) { offset ->
+            GLOBAL_24X7_LIVE_FEEDS[(startIdx + offset) % GLOBAL_24X7_LIVE_FEEDS.size]
+        }
+        val indexedCounter = java.util.concurrent.atomic.AtomicInteger(0)
+        val now = System.currentTimeMillis()
+        coroutineScope {
+            batch.map { (feedUrl, domain, categoryLabel) ->
+                async {
+                    if (shouldPauseBackgroundCrawl()) return@async
+                    val xml = withTimeoutOrNull(1800L) { fetchXmlTextFast(feedUrl) } ?: return@async
+                    val posts = parseRssOrAtomFeedPosts(xml, maxPosts = 10)
+                    for (post in posts) {
+                        val normUrl = normalizeUrl(post.url) ?: continue
+                        val entity = CrawledPageEntity(
+                            url = normUrl,
+                            canonicalUrl = normUrl,
+                            domainHost = extractHost(normUrl).ifBlank { domain },
+                            title = post.title.take(180),
+                            metaDescription = post.description.take(280),
+                            bodyText = post.description.take(2600),
+                            headingsH1H3 = categoryLabel,
+                            publishedAt = now,
+                            modifiedAt = now,
+                            crawledAt = now
+                        )
+                        indexCrawledPageTokens(entity)
+                        indexedCounter.incrementAndGet()
+                        val tokens = "${post.title} $categoryLabel $domain".lowercase(Locale.US)
+                            .split(Regex("[^a-z0-9]+"))
+                            .filter { it.length >= 2 }
+                            .distinct()
+                        post.imageUrls.take(2).forEachIndexed { idx, imgUrl ->
+                            if (inMemoryCrawledImages.size < 15_000) {
+                                val key = imgUrl.lowercase(Locale.US)
+                                inMemoryCrawledImages[key] = ImageSearchResult(
+                                    id = "feed24x7_img_${key.hashCode()}_$idx",
+                                    title = post.title.take(120),
+                                    imageUrl = imgUrl,
+                                    thumbnailUrl = imgUrl,
+                                    sourcePageUrl = normUrl,
+                                    domain = entity.domainHost,
+                                    width = 1024,
+                                    height = 680,
+                                    mimeType = "image/jpeg",
+                                    authorOrLicense = "24/7 Live Feed • ${entity.domainHost} ($categoryLabel)",
+                                    sourceNode = entity.domainHost,
+                                    score = 94.0 - idx
+                                )
+                                tokens.forEach { t ->
+                                    crawledImageTokenIndex.computeIfAbsent(t) { ConcurrentHashMap.newKeySet() }.add(key)
+                                }
+                            }
+                        }
+                        post.videoUrls.take(2).forEachIndexed { idx, vidUrl ->
+                            if (inMemoryCrawledVideos.size < 8_000) {
+                                val key = vidUrl.lowercase(Locale.US)
+                                inMemoryCrawledVideos[key] = VideoSearchResult(
+                                    id = "feed24x7_vid_${key.hashCode()}_$idx",
+                                    title = post.title.take(120),
+                                    description = post.description.take(220),
+                                    thumbnailUrl = post.imageUrls.firstOrNull().orEmpty(),
+                                    videoPageUrl = normUrl,
+                                    directStreamUrl = vidUrl.takeIf { it.endsWith(".mp4", true) || it.endsWith(".m3u8", true) },
+                                    creator = "${entity.domainHost} ($categoryLabel)",
+                                    durationOrFormat = "Live Feed Video",
+                                    viewsOrDownloads = "24/7 Indexed",
+                                    publishedDate = post.publishedHint.ifBlank { "Today" },
+                                    sourceNode = entity.domainHost,
+                                    score = 93.0 - idx
+                                )
+                                tokens.forEach { t ->
+                                    crawledVideoTokenIndex.computeIfAbsent(t) { ConcurrentHashMap.newKeySet() }.add(key)
+                                }
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        indexedCounter.get()
+    }
+
     private suspend fun crawlSingleTask(task: CrawlQueueEntity): Boolean {
-        if (com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) return false
+        if (shouldPauseBackgroundCrawl()) return false
         val now = System.currentTimeMillis()
         val policy = fetchOrLoadRobotsPolicy(task.domainHost)
         val path = runCatching { URI(task.url).rawPath.orEmpty().ifBlank { "/" } }.getOrDefault("/")

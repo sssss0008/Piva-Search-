@@ -14,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.icons.PivaIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -63,6 +64,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
@@ -71,7 +73,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdded
@@ -368,18 +373,25 @@ fun ZeroTraceSearchScreen(
     onSetVerticalQuickFilter: (String?) -> Unit = {},
     onApplyOperatorChip: (String) -> Unit = {},
     onSelectRegionPriority: (com.example.data.SearchRegionFilter) -> Unit = {},
+    onSelectWorldCountry: (com.example.data.PivaWorldCountriesEngine.WorldCountrySpec) -> Unit = {},
     onCrawlGlobalBatchNow: () -> Unit = {},
     onCrawlMasterDirectoryCategory: (Int, String) -> Unit = { _, _ -> },
     onOpenNewPrivateTab: () -> Unit = {},
     onBurnAllPrivateTabs: () -> Unit = {},
     onSaveToResearchCollection: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onRunProgressiveLocalMaps: (String, Double, Double) -> Unit = { _, _, _ -> },
-    onGeocodeAndRunProgressiveMaps: (String, String) -> Unit = { _, _ -> }
+    onGeocodeAndRunProgressiveMaps: (String, String) -> Unit = { _, _ -> },
+    pivaAiStudioCallbacks: PivaAiStudioCallbacks = PivaAiStudioCallbacks()
 ) {
     val focusManager = LocalFocusManager.current
     var showLocalIndexInspector by remember { mutableStateOf(false) }
     var showVisualTabGrid by remember { mutableStateOf(false) }
     var showResearchCollectionsDialog by remember { mutableStateOf(false) }
+    var showFirecrawlStudio by remember { mutableStateOf(false) }
+    var firecrawlInitialUrl by remember { mutableStateOf("") }
+    var showOpenClawAgent by remember { mutableStateOf(false) }
+    var openClawInitialPrompt by remember { mutableStateOf("") }
+    var openClawAttachedUrl by remember { mutableStateOf<String?>(null) }
     val pinnedUrlsSet = remember(pinnedVaultItems) {
         pinnedVaultItems.map { it.url.lowercase() }.toSet()
     }
@@ -427,6 +439,51 @@ fun ZeroTraceSearchScreen(
         }
     }
 
+    // Firecrawl Studio & OpenClaw AI Agent Sheets (overlay cleanly on top of BOTH live browser and search UI)
+    if (showFirecrawlStudio) {
+        FirecrawlStudioSheet(
+            initialUrl = firecrawlInitialUrl,
+            onIndexScrapedPage = { title, url, markdown ->
+                val dom = runCatching { java.net.URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault(url)
+                onAddManualDocument(title, url, markdown.take(420), "firecrawl, $dom")
+            },
+            onSendToOpenClaw = { url, prompt ->
+                showFirecrawlStudio = false
+                openClawAttachedUrl = url
+                openClawInitialPrompt = prompt
+                showOpenClawAgent = true
+            },
+            onOpenUrlInBrowser = { title, url ->
+                showFirecrawlStudio = false
+                val dom = runCatching { java.net.URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault(url)
+                onOpenFullBrowser(title, url, dom)
+            },
+            onDismiss = { showFirecrawlStudio = false }
+        )
+    }
+
+    if (showOpenClawAgent) {
+        OpenClawAgentSheet(
+            initialPrompt = openClawInitialPrompt,
+            initialAttachedUrl = openClawAttachedUrl,
+            onOpenUrlInBrowser = { title, url ->
+                showOpenClawAgent = false
+                val dom = runCatching { java.net.URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault(url)
+                onOpenFullBrowser(title, url, dom)
+            },
+            onOpenInFirecrawl = { url ->
+                showOpenClawAgent = false
+                firecrawlInitialUrl = url
+                showFirecrawlStudio = true
+            },
+            onDismiss = {
+                showOpenClawAgent = false
+                openClawInitialPrompt = ""
+                openClawAttachedUrl = null
+            }
+        )
+    }
+
     // If Privacy Web Reader is open, show it full-screen
     if (controls.activeReaderTarget != null) {
         val target = controls.activeReaderTarget
@@ -444,6 +501,15 @@ fun ZeroTraceSearchScreen(
             onReturnHome = {
                 onCloseReader()
                 onReturnHome()
+            },
+            onOpenInFirecrawl = { url ->
+                firecrawlInitialUrl = url
+                showFirecrawlStudio = true
+            },
+            onOpenInOpenClaw = { url, prompt ->
+                openClawAttachedUrl = url
+                openClawInitialPrompt = prompt
+                showOpenClawAgent = true
             }
         )
         return
@@ -952,7 +1018,7 @@ fun ZeroTraceSearchScreen(
                     NavigationDrawerItem(
                         label = { Text("Search Home") },
                         selected = uiState is SearchUiState.IdleHome && controls.workspaceMode == com.example.data.remote.PivaWorkspaceMode.HYBRID_SEARCH,
-                        icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        icon = { Icon(PivaIcons.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = {
                             coroutineScope.launch { drawerState.close() }
                             onSelectWorkspaceMode(com.example.data.remote.PivaWorkspaceMode.HYBRID_SEARCH)
@@ -963,9 +1029,9 @@ fun ZeroTraceSearchScreen(
                             .testTag("drawer_item_home")
                     )
                     NavigationDrawerItem(
-                        label = { Text("AI Assistant") },
+                        label = { Text("Piva AI Assistant") },
                         selected = controls.workspaceMode == com.example.data.remote.PivaWorkspaceMode.AI_CHATBOT,
-                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                        icon = { Icon(PivaIcons.PivaAi, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = {
                             coroutineScope.launch { drawerState.close() }
                             onSelectWorkspaceMode(com.example.data.remote.PivaWorkspaceMode.AI_CHATBOT)
@@ -977,7 +1043,7 @@ fun ZeroTraceSearchScreen(
                     NavigationDrawerItem(
                         label = { Text("Deep Research") },
                         selected = controls.workspaceMode == com.example.data.remote.PivaWorkspaceMode.DEEP_RESEARCH,
-                        icon = { Icon(Icons.Default.Science, contentDescription = null) },
+                        icon = { Icon(PivaIcons.Compass, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = {
                             coroutineScope.launch { drawerState.close() }
                             onSelectWorkspaceMode(com.example.data.remote.PivaWorkspaceMode.DEEP_RESEARCH)
@@ -989,7 +1055,7 @@ fun ZeroTraceSearchScreen(
                     NavigationDrawerItem(
                         label = { Text("Saved Bookmarks (${pinnedVaultItems.size})") },
                         selected = false,
-                        icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                        icon = { Icon(PivaIcons.BookmarkRibbon, contentDescription = null, modifier = Modifier.size(20.dp)) },
                         onClick = {
                             coroutineScope.launch { drawerState.close() }
                             onOpenVaultAndTools(true, 0)
@@ -1252,15 +1318,60 @@ fun ZeroTraceSearchScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = if (controls.workspaceMode == com.example.data.remote.PivaWorkspaceMode.AI_CHATBOT) "AI Assistant Chat" else "Deep Research Agent",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                TextButton(
-                                    onClick = { onSelectWorkspaceMode(com.example.data.remote.PivaWorkspaceMode.HYBRID_SEARCH) }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Back to Search")
+                                    Icon(
+                                        imageVector = if (controls.workspaceMode == com.example.data.remote.PivaWorkspaceMode.AI_CHATBOT) PivaIcons.PivaAi else PivaIcons.Compass,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (controls.workspaceMode == com.example.data.remote.PivaWorkspaceMode.AI_CHATBOT) "Piva AI" else "Deep Research",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            openClawInitialPrompt = ""
+                                            openClawAttachedUrl = controls.attachedContextUrl.takeIf { it.isNotBlank() }
+                                            showOpenClawAgent = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("ai_workspace_modes_nlp_button")
+                                    ) {
+                                        Icon(PivaIcons.WorkflowPulse, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Modes & NLP", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            firecrawlInitialUrl = controls.attachedContextUrl
+                                            showFirecrawlStudio = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("ai_workspace_site_crawler_button")
+                                    ) {
+                                        Icon(PivaIcons.SiteRadar, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Crawl", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(
+                                        onClick = { onSelectWorkspaceMode(com.example.data.remote.PivaWorkspaceMode.HYBRID_SEARCH) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Search", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
@@ -1287,6 +1398,23 @@ fun ZeroTraceSearchScreen(
                                         onSendMessage = onSendAiChatMessage,
                                         onClearChat = onClearAiChat,
                                         selfTrainingState = selfTrainingState,
+                                        studioState = PivaAiStudioUiState(
+                                            activeTab = controls.activeAiStudioTab,
+                                            chatSessions = controls.aiChatSessions,
+                                            activeSessionId = controls.activeAiChatSessionId,
+                                            chatAttachedImageBitmap = controls.chatAttachedImageBitmap,
+                                            uploadedDocuments = controls.uploadedDocuments,
+                                            isAnalyzingDocuments = controls.isAnalyzingDocuments,
+                                            documentAnalysisMarkdown = controls.documentAnalysisMarkdown,
+                                            documentAnalysisError = controls.documentAnalysisError,
+                                            isGeneratingImage = controls.isGeneratingAiImage,
+                                            imageGenError = controls.aiImageGenError,
+                                            generatedImages = controls.generatedAiImages,
+                                            imageEditSourceBitmap = controls.imageStudioEditSourceBitmap,
+                                            activeVideoJob = controls.activeVideoProductionJob,
+                                            videoReferenceBitmap = controls.videoStudioRefBitmap
+                                        ),
+                                        studioCallbacks = pivaAiStudioCallbacks,
                                         onOpenCitationPreview = { cit ->
                                             val matchDoc = cloudSearchDocuments.firstOrNull {
                                                 it.url.equals(cit.url, ignoreCase = true) ||
@@ -1409,8 +1537,22 @@ fun ZeroTraceSearchScreen(
                                                 onOpenFullBrowser = onOpenFullBrowser,
                                                 activeRegionPriority = controls.searchFilters.region,
                                                 onSelectRegionPriority = onSelectRegionPriority,
+                                                selectedCountryCode = controls.searchFilters.selectedCountryCode,
+                                                onSelectWorldCountry = onSelectWorldCountry,
                                                 onCrawlGlobalBatchNow = onCrawlGlobalBatchNow,
-                                                onCrawlMasterDirectoryCategory = onCrawlMasterDirectoryCategory
+                                                onCrawlMasterDirectoryCategory = onCrawlMasterDirectoryCategory,
+                                                onOpenFirecrawlStudio = {
+                                                    firecrawlInitialUrl = ""
+                                                    showFirecrawlStudio = true
+                                                },
+                                                onOpenOpenClawAgent = {
+                                                    openClawInitialPrompt = ""
+                                                    openClawAttachedUrl = null
+                                                    showOpenClawAgent = true
+                                                },
+                                                onOpenBrowserWorkspace = {
+                                                    onOpenBrowserWorkspace(true, 0)
+                                                }
                                             )
                                         }
 
@@ -3090,6 +3232,31 @@ private fun SearchResultsContainerView(
     var showSerpFiltersPanel by remember { mutableStateOf(false) }
     var showSerpEngineMenu by remember { mutableStateOf(false) }
     var showSocialFeedTab by remember(response.query) { mutableStateOf(false) }
+    // 0 = In-App Tabbed Browser (Default), 1 = Distraction-Free Reader, 2 = External System Browser
+    var linkOpenModeIndex by remember { mutableStateOf(0) }
+    val serpContext = LocalContext.current
+
+    val openLinkExternally: (String) -> Unit = { url ->
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            serpContext.startActivity(viewIntent)
+        }
+    }
+    val effectiveOpenReader: (String, String, String) -> Unit = { title, url, src ->
+        when (linkOpenModeIndex) {
+            2 -> openLinkExternally(url)
+            else -> onOpenReader(title, url, src)
+        }
+    }
+    val effectiveOpenBrowser: (String, String, String) -> Unit = { title, url, src ->
+        when (linkOpenModeIndex) {
+            1 -> onOpenReader(title, url, src)
+            2 -> openLinkExternally(url)
+            else -> onOpenFullBrowser(title, url, src)
+        }
+    }
 
     serpQuickPeekTarget?.let { (qpTitle, qpUrl) ->
         PivaQuickPeekBrowserBottomSheet(
@@ -3097,7 +3264,7 @@ private fun SearchResultsContainerView(
             url = qpUrl,
             onOpenFullBrowser = { title, url, domain ->
                 serpQuickPeekTarget = null
-                onOpenFullBrowser(title, url, domain)
+                effectiveOpenBrowser(title, url, domain)
             },
             onDismiss = { serpQuickPeekTarget = null }
         )
@@ -3183,13 +3350,16 @@ private fun SearchResultsContainerView(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val primaryTabs = listOf(
-                        Triple("all", "All (${response.websites.size})", Icons.Default.Language),
+                        Triple("all", "Web (${response.websites.size})", Icons.Default.Language),
                         Triple("images", "Images (${response.images.size})", Icons.Default.Image),
                         Triple("videos", "Videos (${response.videos.size})", Icons.Default.OndemandVideo),
                         Triple("news", "News (${response.newsItems.size})", Icons.Default.Newspaper),
                         Triple("social", "Social ($socialFeedCount)", Icons.Default.Forum),
+                        Triple("qa", "Q&A (${response.qaDiscussions.size})", Icons.Default.QuestionAnswer),
                         Triple("code", "Code (${response.codeRepos.size})", Icons.Default.Code),
                         Triple("scholar", "Scholar (${response.scholarPapers.size})", Icons.Default.School),
+                        Triple("books", "Books (${response.books.size})", Icons.Default.AutoStories),
+                        Triple("audio", "Audio (${response.audioItems.size})", Icons.Default.Headphones),
                         Triple("maps", "Maps", Icons.Default.Public),
                         Triple("other", "Data (${response.openData.size})", Icons.Default.LibraryBooks)
                     )
@@ -3201,8 +3371,11 @@ private fun SearchResultsContainerView(
                             "images" -> !showSocialFeedTab && controls.activeSection == SearchSection.IMAGES
                             "videos" -> !showSocialFeedTab && controls.activeSection == SearchSection.VIDEOS
                             "news" -> !showSocialFeedTab && controls.activeSection == SearchSection.NEWS
+                            "qa" -> !showSocialFeedTab && controls.activeSection == SearchSection.QA
                             "code" -> !showSocialFeedTab && controls.activeSection == SearchSection.CODE
                             "scholar" -> !showSocialFeedTab && controls.activeSection == SearchSection.SCHOLAR
+                            "books" -> !showSocialFeedTab && controls.activeSection == SearchSection.BOOKS
+                            "audio" -> !showSocialFeedTab && controls.activeSection == SearchSection.AUDIO
                             "maps" -> !showSocialFeedTab && controls.activeSection == SearchSection.MAPS
                             else -> !showSocialFeedTab && controls.activeSection == SearchSection.OTHER
                         }
@@ -3217,8 +3390,11 @@ private fun SearchResultsContainerView(
                                         "images" -> SearchSection.IMAGES
                                         "videos" -> SearchSection.VIDEOS
                                         "news" -> SearchSection.NEWS
+                                        "qa" -> SearchSection.QA
                                         "code" -> SearchSection.CODE
                                         "scholar" -> SearchSection.SCHOLAR
+                                        "books" -> SearchSection.BOOKS
+                                        "audio" -> SearchSection.AUDIO
                                         "maps" -> SearchSection.MAPS
                                         "other" -> SearchSection.OTHER
                                         else -> SearchSection.WEBSITES
@@ -3399,6 +3575,32 @@ private fun SearchResultsContainerView(
                         label = { Text("Encyclopedia Only", style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.testTag("focus_lens_quick_answers")
                     )
+                    if (activeFilterCount > 0) {
+                        AssistChip(
+                            onClick = {
+                                onUpdateSearchFilters {
+                                    it.copy(
+                                        region = com.example.data.SearchRegionFilter.GLOBAL,
+                                        timeRange = com.example.data.SearchTimeRange.ANY_TIME,
+                                        fileTypeFilter = ""
+                                    )
+                                }
+                                onSetSourcePortalChip(SourcePortalFilterChip.ALL_PORTALS)
+                                if (response.query.isNotBlank()) {
+                                    onExecuteSearch(response.query, null)
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = "Reset active filters",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            },
+                            label = { Text("Reset Filters", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.testTag("reset_serp_filters_chip")
+                        )
+                    }
                 }
 
                 // Row 2: Privacy Workspace & Advanced Controls
@@ -3439,8 +3641,21 @@ private fun SearchResultsContainerView(
                     )
                     AssistChip(
                         onClick = { onOpenPrivacyHubTab(PrivacyHubTab.SECURE_BOOKMARKS) },
-                        label = { Text("Bookmarks", style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("Saved & Offline", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold) },
                         modifier = Modifier.testTag("results_chip_local_bookmarks")
+                    )
+                    val linkModeLabels = listOf("Open: In-App Browser", "Open: Reader Mode", "Open: System Browser")
+                    FilterChip(
+                        selected = linkOpenModeIndex != 0,
+                        onClick = { linkOpenModeIndex = (linkOpenModeIndex + 1) % linkModeLabels.size },
+                        label = {
+                            Text(
+                                text = linkModeLabels[linkOpenModeIndex],
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        modifier = Modifier.testTag("results_chip_link_open_mode")
                     )
                 }
 
@@ -3534,8 +3749,8 @@ private fun SearchResultsContainerView(
                 socialPosts = response.socialPosts,
                 socialWebsites = socialWebsiteMatches,
                 socialTrends = response.socialTrends,
-                onOpenReader = onOpenReader,
-                onOpenFullBrowser = onOpenFullBrowser
+                onOpenReader = effectiveOpenReader,
+                onOpenFullBrowser = effectiveOpenBrowser
             )
         } else when (controls.activeSection) {
             SearchSection.WEBSITES -> {
@@ -3557,8 +3772,8 @@ private fun SearchResultsContainerView(
                     onSetDomainScopeFilter = onSetDomainScopeFilter,
                     onToggleVerbatimExactMatch = onToggleVerbatimExactMatch,
                     onSetSourceFilter = onSetSourceFilter,
-                    onOpenReader = onOpenReader,
-                    onOpenFullBrowser = onOpenFullBrowser,
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser,
                     onOpenInNewContainerTab = onOpenInNewContainerTab,
                     onAddCustomSourcePortal = onAddCustomSourcePortal,
                     onQuickJumpSection = { sec ->
@@ -3584,8 +3799,8 @@ private fun SearchResultsContainerView(
                     images = response.images,
                     query = response.query,
                     onImageClick = onOpenImageLightbox,
-                    onOpenReader = onOpenReader,
-                    onOpenFullBrowser = onOpenFullBrowser
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser
                 )
             }
 
@@ -3594,8 +3809,8 @@ private fun SearchResultsContainerView(
                     videos = response.videos,
                     query = response.query,
                     onVideoClick = onOpenVideoPlayer,
-                    onOpenReader = onOpenReader,
-                    onOpenFullBrowser = onOpenFullBrowser
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser
                 )
             }
 
@@ -3608,8 +3823,8 @@ private fun SearchResultsContainerView(
                     isLoadingLocalMaps = controls.isLoadingProgressiveMaps,
                     onRunProgressiveLocalMaps = onRunProgressiveLocalMaps,
                     onGeocodeAndRunProgressiveMaps = onGeocodeAndRunProgressiveMaps,
-                    onOpenReader = onOpenReader,
-                    onOpenFullBrowser = onOpenFullBrowser
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser
                 )
             }
 
@@ -3618,7 +3833,7 @@ private fun SearchResultsContainerView(
                     papers = response.scholarPapers,
                     query = response.query,
                     pinnedUrlsSet = pinnedUrlsSet,
-                    onOpenReader = onOpenReader,
+                    onOpenReader = effectiveOpenReader,
                     onOpenCitationModal = onOpenScholarCitation,
                     onTogglePinItem = onTogglePinItem
                 )
@@ -3629,7 +3844,7 @@ private fun SearchResultsContainerView(
                     repos = response.codeRepos,
                     query = response.query,
                     pinnedUrlsSet = pinnedUrlsSet,
-                    onOpenReader = onOpenReader,
+                    onOpenReader = effectiveOpenReader,
                     onTogglePinItem = onTogglePinItem
                 )
             }
@@ -3639,9 +3854,36 @@ private fun SearchResultsContainerView(
                     newsItems = response.newsItems,
                     query = response.query,
                     pinnedUrlsSet = pinnedUrlsSet,
-                    onOpenReader = onOpenReader,
-                    onOpenFullBrowser = onOpenFullBrowser,
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser,
                     onTogglePinItem = onTogglePinItem
+                )
+            }
+
+            SearchSection.QA -> {
+                QaDiscussionsResultsList(
+                    qaItems = response.qaDiscussions,
+                    query = response.query,
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser
+                )
+            }
+
+            SearchSection.BOOKS -> {
+                BooksResultsList(
+                    books = response.books,
+                    query = response.query,
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser
+                )
+            }
+
+            SearchSection.AUDIO -> {
+                AudioResultsList(
+                    audioItems = response.audioItems,
+                    query = response.query,
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser
                 )
             }
 
@@ -3650,7 +3892,7 @@ private fun SearchResultsContainerView(
                     openData = response.openData,
                     overview = response.knowledgeOverview,
                     pinnedUrlsSet = pinnedUrlsSet,
-                    onOpenReader = onOpenReader,
+                    onOpenReader = effectiveOpenReader,
                     onTogglePinItem = onTogglePinItem
                 )
             }
@@ -3946,13 +4188,16 @@ private fun WebsitesResultsList(
     }
 
     val synthesizedTopSummary = remember(
+        response.query,
         response.correctedOrNormalizedQuery,
         response.knowledgeOverview,
         response.newsItems,
-        rankedPivaDocuments
+        response.websites,
+        rankedPivaDocuments,
+        controls.crawledPagesRevision
     ) {
         com.example.data.remote.PivaSearchBotEngine.synthesizeTopSummaryCard(
-            query = response.correctedOrNormalizedQuery.ifBlank { response.query },
+            query = response.query.ifBlank { response.correctedOrNormalizedQuery },
             rankedResults = rankedPivaDocuments,
             knowledgeOverview = response.knowledgeOverview,
             latestNewsItems = response.newsItems
@@ -4206,8 +4451,8 @@ private fun WebsitesResultsList(
     LazyColumn(
         state = resultsListState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 0. Clean Related Keywords Strip (no noisy vertical category or DIR badges)
         val topRelatedKeywords = (
@@ -4293,10 +4538,10 @@ private fun WebsitesResultsList(
             }
         }
 
-        // 1A. Progressive Live Crawl & NLP Vertical Intelligence Banner
+        // 1A. Clean Live Progress Pill (Only visible while actively crawling top pages — disappears once ready)
         val nlpBadgeText = controls.activeNlpVerticalBadge.orEmpty()
         val crawlStatusText = controls.progressiveCrawlStatusText.orEmpty()
-        if (nlpBadgeText.isNotBlank() || crawlStatusText.isNotBlank()) {
+        if (controls.isProgressiveCrawlingTopPages) {
             item(key = "progressive_crawl_nlp_status") {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -4470,7 +4715,7 @@ private fun WebsitesResultsList(
         // 2A. Top Instant Answer / Synthesized Summary Card (respects Search Customization toggle)
         if (ecoState.settings.instantAnswersEnabled) {
             item(key = "piva_synthesized_top_summary_card") {
-                val activeQueryForSummary = response.correctedOrNormalizedQuery.ifBlank { response.query }
+                val activeQueryForSummary = response.query.ifBlank { response.correctedOrNormalizedQuery }
                 PivaSynthesizedSummaryTopCard(
                     summary = synthesizedTopSummary,
                     totalRankedCount = displayedWebsites.size + extraCloudRankedDocs.size,
@@ -4485,12 +4730,19 @@ private fun WebsitesResultsList(
                     },
                     aiEnhancedSummary = controls.aiEnhancedSearchSummary,
                     aiVerificationReport = controls.aiVerificationReport,
+                    queryVerificationReport = controls.queryVerificationReport,
                     isGeneratingAiSummary = controls.isGeneratingAiSearchSummary,
                     onRequestAiEnhancedSummary = {
                         onGenerateAiEnhancedSummary(activeQueryForSummary)
                     },
                     websitesForFollowUp = displayedWebsites,
-                    summaryImages = response.images.take(6)
+                    summaryImages = response.images.take(8),
+                    summaryVideos = response.videos.take(8),
+                    onOpenVideo = onOpenVideoPlayer,
+                    latestNewsItems = response.newsItems.take(6),
+                    isReadingTopPages = controls.isProgressiveCrawlingTopPages,
+                    queryUnderstanding = response.queryUnderstanding,
+                    coverageAssessment = response.coverageAssessment
                 )
             }
         }
@@ -4512,9 +4764,12 @@ private fun WebsitesResultsList(
             }
         }
 
-        // 2B. Live Social Discussions & Trend Pulse Card (Reddit, Hacker News, Bluesky, Stack Exchange)
-        if (response.socialPosts.isNotEmpty() || response.socialTrends.isNotEmpty()) {
-            item(key = "piva_live_social_discussions_card") {
+        val isSocialPrimaryIntent = response.queryUnderstanding?.primaryIntention == com.example.data.PivaSearchIntention.SOCIAL_MEDIA ||
+            response.queryUnderstanding?.contentFilters?.preferSocialInPrimary == true
+
+        // 2B. Live Social Discussions Card appears ABOVE organic websites ONLY when user explicitly searched for social discussions (e.g. "Reddit discussions about AI")
+        if (isSocialPrimaryIntent && (response.socialPosts.isNotEmpty() || response.socialTrends.isNotEmpty())) {
+            item(key = "piva_live_social_discussions_card_primary") {
                 PivaLiveSocialDiscussionsCard(
                     posts = response.socialPosts,
                     trends = response.socialTrends,
@@ -4700,6 +4955,19 @@ private fun WebsitesResultsList(
                     items = response.peopleAlsoAsk,
                     onOpenSourceInReader = onOpenReader,
                     onSearchQuestion = onRelatedQueryClick
+                )
+            }
+        }
+
+        // 4B. Secondary Social & Community Discussions Card (cleanly separated BELOW primary authoritative websites for non-social queries!)
+        if (!isSocialPrimaryIntent && (response.socialPosts.isNotEmpty() || response.socialTrends.isNotEmpty())) {
+            item(key = "piva_live_social_discussions_card_secondary") {
+                PivaLiveSocialDiscussionsCard(
+                    posts = response.socialPosts,
+                    trends = response.socialTrends,
+                    onOpenInReader = { title, url, domain ->
+                        onOpenFullBrowser(title, url, domain)
+                    }
                 )
             }
         }
@@ -5143,9 +5411,16 @@ private fun WebsitesResultsList(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (article.summary.isNotBlank()) {
+                                        val cleanBottomSummary = remember(article.id, article.summary, article.title) {
+                                            com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                                                rawSummary = article.summary,
+                                                title = article.title,
+                                                outletName = article.authorOrOutlet.ifBlank { article.domain }
+                                            )
+                                        }
+                                        if (cleanBottomSummary.isNotBlank()) {
                                             Text(
-                                                text = article.summary,
+                                                text = cleanBottomSummary,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 2,
@@ -5479,40 +5754,6 @@ private fun WebsiteResultCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            val primaryLensTag = when {
-                                site.tags.any { it.equals("Medical", ignoreCase = true) || it.equals("Health & Medical", ignoreCase = true) } ||
-                                    site.sourceNode.contains("Medical", ignoreCase = true) -> "Medical"
-                                site.tags.any { it.equals("Finance", ignoreCase = true) || it.equals("Finance & Markets", ignoreCase = true) } -> "Finance"
-                                site.tags.any { it.equals("Photography & Arts", ignoreCase = true) } -> "Photography"
-                                site.tags.any { it.equals("Academic", ignoreCase = true) } -> "Academic"
-                                site.tags.any { it.equals("Technical", ignoreCase = true) } -> "Technical"
-                                site.tags.any { it.equals("News", ignoreCase = true) } -> "News"
-                                site.tags.any { it.equals("Category Authority", ignoreCase = true) } -> "Authority"
-                                else -> null
-                            }
-                            if (primaryLensTag != null) {
-                                val badgeColor = when (primaryLensTag) {
-                                    "Medical" -> Color(0xFF10B981)
-                                    "Finance" -> Color(0xFF0EA5E9)
-                                    "Photography" -> Color(0xFFEC4899)
-                                    "Technical" -> Color(0xFF0EA5E9)
-                                    "News" -> Color(0xFFF59E0B)
-                                    "Authority" -> Color(0xFF6366F1)
-                                    else -> Color(0xFFA855F7)
-                                }
-                                Surface(
-                                    color = badgeColor.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(999.dp)
-                                ) {
-                                    Text(
-                                        text = primaryLensTag,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = badgeColor,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
                             if (isBoostedDomain) {
                                 Surface(
                                     color = Color(0xFF10B981).copy(alpha = 0.16f),
@@ -6102,12 +6343,14 @@ private fun ImagesResultsGrid(
                             Text(
                                 text = img.title,
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "${img.sourceNode} • ${img.authorOrLicense}",
+                                text = img.authorOrLicense.takeIf {
+                                    it.isNotBlank() && !it.equals(img.domain, ignoreCase = true)
+                                }?.let { "${img.domain} • $it" } ?: img.domain,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -6548,7 +6791,7 @@ private fun InteractiveOpenStreetMapAtlasCard(
             val mapRendererCrashTick by SafeWebViewSupport.rendererCrashCountFlow.collectAsState()
             val mapRendererStateVersion by SafeWebViewSupport.rendererStateVersionFlow.collectAsState()
             val webViewSafeForMap = remember(mapRendererCrashTick, mapRendererStateVersion) {
-                !SafeWebViewSupport.isWebViewRendererUnsafe()
+                SafeWebViewSupport.isSecondaryWebViewAllowed()
             }
             var useInteractiveLeafletMap by remember { mutableStateOf(false) }
 
@@ -7227,8 +7470,15 @@ private fun NewsFeedResultsList(
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
+                        val cleanNewsSummary = remember(item.id, item.summary, item.title) {
+                            com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                                rawSummary = item.summary,
+                                title = item.title,
+                                outletName = item.authorOrOutlet.ifBlank { item.domain }
+                            )
+                        }
                         Text(
-                            text = item.summary,
+                            text = cleanNewsSummary,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -8033,7 +8283,28 @@ fun SearchScreen(
         onLaunchStarterPack = viewModel::launchCrawlerStarterPack,
         onImportIndexJson = viewModel::importLocalIndexJson,
         onRunProgressiveLocalMaps = viewModel::runProgressiveLocalMapsSearch,
-        onGeocodeAndRunProgressiveMaps = viewModel::geocodeAndRunProgressiveMaps
+        onGeocodeAndRunProgressiveMaps = viewModel::geocodeAndRunProgressiveMaps,
+        pivaAiStudioCallbacks = run {
+            val ctx = LocalContext.current.applicationContext
+            PivaAiStudioCallbacks(
+                onSelectTab = viewModel::selectAiStudioTab,
+                onCreateNewChatSession = viewModel::createNewAiChatSession,
+                onSwitchChatSession = viewModel::switchAiChatSession,
+                onAttachChatImageUri = { uri -> viewModel.attachChatImageFromUri(ctx, uri) },
+                onClearChatAttachedImage = viewModel::clearChatAttachedImage,
+                onUploadDocumentUris = { uris -> viewModel.uploadDocumentsForAiAnalyzer(ctx, uris) },
+                onRemoveDocument = viewModel::removeUploadedDocument,
+                onClearAllDocuments = viewModel::clearUploadedDocuments,
+                onRunDocumentAnalysis = viewModel::runDocumentAnalysis,
+                onPickImageEditSourceUri = { uri -> viewModel.pickImageStudioEditSource(ctx, uri) },
+                onSetImageEditSourceBitmap = viewModel::setImageStudioEditSourceBitmap,
+                onGenerateOrEditImage = viewModel::generateOrEditAiImage,
+                onPickVideoReferenceImageUri = { uri -> viewModel.pickVideoStudioReferenceImage(ctx, uri) },
+                onClearVideoReferenceImage = viewModel::clearVideoStudioReferenceImage,
+                onStartVideoJob = viewModel::startVideoProductionJob,
+                onCancelVideoJob = viewModel::cancelVideoProductionJob
+            )
+        }
     )
 }
 

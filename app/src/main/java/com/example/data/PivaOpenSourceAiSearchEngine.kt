@@ -475,32 +475,47 @@ object PivaOpenSourceAiSearchEngine {
             val sim = cosineSimilarity256(queryVec, imgVec).coerceIn(0.0, 1.0)
             val lowerTitle = img.title.lowercase(Locale.US)
             val lowerDomain = img.domain.lowercase(Locale.US)
+            val lowerImgUrl = img.imageUrl.lowercase(Locale.US)
 
             val exactCoreHits = coreTokens.count { lowerTitle.contains(it) || img.sourcePageUrl.lowercase(Locale.US).contains(it) }
-            val allCoreCoveredBonus = if (coreTokens.isNotEmpty() && exactCoreHits == coreTokens.size) 9.5 else 0.0
+            val allCoreCoveredBonus = if (coreTokens.isNotEmpty() && exactCoreHits == coreTokens.size) 10.5 else 0.0
+            val offTopicPenalty = if (coreTokens.isNotEmpty() && exactCoreHits == 0 && sim < 0.14) -12.0 else 0.0
+            val iconOrSpacerPenalty = if (
+                lowerImgUrl.contains("favicon") || lowerImgUrl.contains("sprite") ||
+                lowerImgUrl.contains("spacer") || lowerImgUrl.contains("placeholder") ||
+                lowerImgUrl.contains("1x1") || lowerImgUrl.contains("pixel.gif") ||
+                (img.width in 1..220) || (img.height in 1..160)
+            ) -18.0 else 0.0
             val resolutionQuality = when {
-                img.width >= 1200 && img.height >= 700 -> 10.0
-                img.width >= 900 && img.height >= 550 -> 7.5
-                img.width >= 600 && img.height >= 400 -> 4.5
-                img.width in 1..250 || img.height in 1..180 -> -8.0
+                img.width >= 1200 && img.height >= 700 -> 10.5
+                img.width >= 900 && img.height >= 550 -> 8.0
+                img.width >= 600 && img.height >= 400 -> 5.0
+                img.width in 1..220 || img.height in 1..160 -> -10.0
                 else -> 1.5
             }
             val curatedImgBoost = if (PivaMasterDirectoryEngine.lookupByDomain(lowerDomain) != null) 5.5 else 0.0
             val sourceVisualBoost = when {
-                isDesignOrLogoQuery && (lowerDomain.contains("canva.com") || lowerDomain.contains("dribbble.com") || lowerDomain.contains("behance.net") || lowerDomain.contains("freepik.com")) -> 16.0
+                isDesignOrLogoQuery && (lowerDomain.contains("canva.com") || lowerDomain.contains("dribbble.com") || lowerDomain.contains("behance.net") || lowerDomain.contains("freepik.com") || lowerDomain.contains("artstation.com")) -> 16.5
                 lowerDomain.contains("unsplash.com") || lowerDomain.contains("pexels.com") ||
                     lowerDomain.contains("canva.com") || lowerDomain.contains("pixabay.com") ||
-                    lowerDomain.contains("flickr.com") || lowerDomain.contains("wikimedia.org") -> 8.5
+                    lowerDomain.contains("flickr.com") || lowerDomain.contains("500px.com") ||
+                    lowerDomain.contains("artstation.com") || lowerDomain.contains("deviantart.com") -> 9.0
+                lowerDomain.contains("artic.edu") || lowerDomain.contains("loc.gov") ||
+                    lowerDomain.contains("nasa.gov") || lowerDomain.contains("wikimedia.org") -> 8.5
+                lowerDomain.contains("bsky.app") || lowerDomain.contains("mastodon.social") ||
+                    lowerDomain.contains("imgur.com") || lowerDomain.contains("instagram.com") ||
+                    lowerDomain.contains("x.com") || lowerDomain.contains("pinterest.com") -> 7.5
                 img.authorOrLicense.contains("24/7", true) || img.authorOrLicense.contains("Site Photo", true) ||
                     img.authorOrLicense.contains("Live Post", true) || img.authorOrLicense.contains("Sitemap", true) -> 7.0
                 else -> 2.5
             }
 
-            val aiScore = img.score + (sim * 30.0) + (exactCoreHits * 8.0) + allCoreCoveredBonus + resolutionQuality + sourceVisualBoost + curatedImgBoost
+            val aiScore = img.score + (sim * 32.0) + (exactCoreHits * 8.5) + allCoreCoveredBonus +
+                offTopicPenalty + iconOrSpacerPenalty + resolutionQuality + sourceVisualBoost + curatedImgBoost
             img.copy(score = ((aiScore * 100.0).toInt()) / 100.0)
         }.sortedByDescending { it.score }
 
-        // Smooth MMR-style source interleaving so no single platform dominates the top grid
+        // Smooth MMR-style source interleaving (max 4 per domain) so no single platform dominates the top grid
         val interleaved = ArrayList<ImageSearchResult>(scored.size)
         val spillover = ArrayList<ImageSearchResult>()
         val perDomainCount = HashMap<String, Int>()
@@ -517,7 +532,7 @@ object PivaOpenSourceAiSearchEngine {
                 }
             } else {
                 val cur = perDomainCount[dom] ?: 0
-                if (cur < 5) {
+                if (cur < 4) {
                     interleaved.add(img)
                     perDomainCount[dom] = cur + 1
                 } else {
@@ -530,9 +545,8 @@ object PivaOpenSourceAiSearchEngine {
 
     /**
      * Open-Source AI Video Semantic & Relevance Ranker:
-     * Scores videos across YouTube, Pexels, Canva, Facebook, Dailymotion, Vimeo, PeerTube,
-     * Archive, and 24/7 Crawled Embedded Site Videos using 256-dim semantic similarity + title match +
-     * platform diversity interleaving.
+     * Scores videos across YouTube, TED, BBC, PBS, NASA, Social Reels (TikTok/Instagram/X/Bluesky/Mastodon),
+     * Twitch, Rumble, Odysee, Pexels, Vimeo, Dailymotion, PeerTube, Archive, and 24/7 Crawled Embedded Site Videos.
      */
     fun rerankVideosWithOpenSourceAi(
         rawQuery: String,
@@ -551,17 +565,28 @@ object PivaOpenSourceAiSearchEngine {
             val vidVec = encodeSemanticVector256(vidContext)
             val sim = cosineSimilarity256(queryVec, vidVec).coerceIn(0.0, 1.0)
             val titleLower = vid.title.lowercase(Locale.US)
+            val descLower = vid.description.lowercase(Locale.US)
+            val urlLower = vid.videoPageUrl.lowercase(Locale.US)
             val exactCoreHits = coreTokens.count { titleLower.contains(it) }
-            val fullCoverageBonus = if (coreTokens.isNotEmpty() && exactCoreHits == coreTokens.size) 9.0 else 0.0
+            val descCoreHits = coreTokens.count { descLower.contains(it) }
+            val fullCoverageBonus = if (coreTokens.isNotEmpty() && exactCoreHits == coreTokens.size) 10.5 else 0.0
+            val offTopicPenalty = if (coreTokens.isNotEmpty() && exactCoreHits == 0 && descCoreHits == 0 && sim < 0.16) -14.0 else 0.0
             val thumbBonus = if (vid.thumbnailUrl.startsWith("http")) 6.5 else 0.0
             val streamBonus = if (!vid.directStreamUrl.isNullOrBlank()) 4.5 else 0.0
             val freshnessBonus = if (vid.publishedDate.contains("2026") || vid.publishedDate.contains("Today", true) || vid.publishedDate.contains("Live", true)) 5.0 else 0.0
             val platformBonus = when {
-                vid.videoPageUrl.contains("youtube.com", true) || vid.videoPageUrl.contains("youtu.be", true) -> 6.0
-                vid.videoPageUrl.contains("vimeo.com", true) || vid.videoPageUrl.contains("pexels.com", true) || vid.videoPageUrl.contains("dailymotion.com", true) -> 4.5
+                urlLower.contains("youtube.com") || urlLower.contains("youtu.be") -> 6.5
+                urlLower.contains("ted.com") || urlLower.contains("bbc.com") || urlLower.contains("pbs.org") ||
+                    urlLower.contains("nasa.gov") || urlLower.contains("ocw.mit.edu") || urlLower.contains("khanacademy.org") -> 6.5
+                urlLower.contains("vimeo.com") || urlLower.contains("pexels.com") || urlLower.contains("dailymotion.com") -> 5.0
+                urlLower.contains("bsky.app") || urlLower.contains("mastodon.social") ||
+                    urlLower.contains("tiktok.com") || urlLower.contains("instagram.com") ||
+                    urlLower.contains("x.com") || urlLower.contains("twitch.tv") ||
+                    urlLower.contains("rumble.com") || urlLower.contains("odysee.com") -> 4.8
                 else -> 2.0
             }
-            val aiScore = vid.score + (sim * 28.0) + (exactCoreHits * 8.0) + fullCoverageBonus + thumbBonus + streamBonus + freshnessBonus + platformBonus
+            val aiScore = vid.score + (sim * 30.0) + (exactCoreHits * 8.5) + (descCoreHits * 2.5) +
+                fullCoverageBonus + offTopicPenalty + thumbBonus + streamBonus + freshnessBonus + platformBonus
             vid.copy(score = ((aiScore * 100.0).toInt()) / 100.0)
         }.sortedByDescending { it.score }
 
@@ -581,7 +606,7 @@ object PivaOpenSourceAiSearchEngine {
                 }
             } else {
                 val cur = sourceCounts[key] ?: 0
-                if (cur < 8) {
+                if (cur < 6) {
                     interleaved.add(v)
                     sourceCounts[key] = cur + 1
                 } else {

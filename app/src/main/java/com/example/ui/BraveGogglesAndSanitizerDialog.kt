@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.icons.PivaIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -302,7 +303,7 @@ fun BraveGogglesAndSanitizerDialog(
                                             onClick = { onSelectGogglePreset(preset) },
                                             leadingIcon = {
                                                 Icon(
-                                                    imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.AutoAwesome,
+                                                    imageVector = if (selected) Icons.Default.CheckCircle else PivaIcons.PivaAi,
                                                     contentDescription = null,
                                                     tint = Color(preset.accentHex),
                                                     modifier = Modifier.size(15.dp)

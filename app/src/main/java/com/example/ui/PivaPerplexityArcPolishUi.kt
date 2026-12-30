@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.icons.PivaIcons
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -145,7 +146,7 @@ fun PivaRichAutocompleteDropdown(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.AutoAwesome,
+                                            imageVector = PivaIcons.PivaAi,
                                             contentDescription = "Instant answer preview",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(17.dp)
@@ -283,7 +284,7 @@ private fun quickPinCategoryIcon(category: QuickPinCategory): ImageVector = when
     QuickPinCategory.NEWS_WORLD -> Icons.Default.Newspaper
     QuickPinCategory.FINANCE -> Icons.Default.ShowChart
     QuickPinCategory.HEALTH -> Icons.Default.MedicalServices
-    QuickPinCategory.AI_TOOLS -> Icons.Default.AutoAwesome
+    QuickPinCategory.AI_TOOLS -> PivaIcons.PivaAi
     QuickPinCategory.CODING_AI -> Icons.Default.Code
     QuickPinCategory.EDUCATION -> Icons.Default.School
     QuickPinCategory.SHOPPING -> Icons.Default.ShoppingBag

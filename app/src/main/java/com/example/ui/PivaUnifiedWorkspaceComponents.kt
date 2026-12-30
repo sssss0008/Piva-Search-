@@ -1,13 +1,21 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.speech.tts.TextToSpeech
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import com.example.ui.icons.PivaIcons
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Calculate
@@ -53,6 +62,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
@@ -66,10 +76,12 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,7 +94,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,7 +110,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -117,19 +134,73 @@ import com.example.data.remote.DeepResearchReport
 import com.example.data.remote.FrontierCrawlerTelemetry
 import com.example.data.remote.GlobalKnowledgeSector
 import com.example.data.remote.LiveWeatherForecast
+import com.example.data.remote.PivaAiChatSession
+import com.example.data.remote.PivaAiStudioTab
+import com.example.data.remote.PivaDocAnalysisAction
+import com.example.data.remote.PivaGeneratedImageItem
+import com.example.data.remote.PivaImageAspectRatio
+import com.example.data.remote.PivaImageModelTier
+import com.example.data.remote.PivaImageStudioMode
+import com.example.data.remote.PivaImageStylePreset
 import com.example.data.remote.PivaMultiThreadedFrontierCrawler
 import com.example.data.remote.PivaSearchBotEngine
+import com.example.data.remote.PivaUploadedDocument
+import com.example.data.remote.PivaVideoProductionJob
+import com.example.data.remote.PivaVideoStyle
 import com.example.data.remote.PivaWorkspaceMode
 import com.example.data.remote.RankedPivaDocument
 import com.example.data.remote.SelfTrainingLtrWeights
 import com.example.data.remote.SummaryCitation
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class PivaAiStudioUiState(
+    val activeTab: PivaAiStudioTab = PivaAiStudioTab.CHAT_RAG,
+    val chatSessions: List<PivaAiChatSession> = emptyList(),
+    val activeSessionId: String = "session_default",
+    val chatAttachedImageBitmap: Bitmap? = null,
+    val uploadedDocuments: List<PivaUploadedDocument> = emptyList(),
+    val isAnalyzingDocuments: Boolean = false,
+    val documentAnalysisMarkdown: String? = null,
+    val documentAnalysisError: String? = null,
+    val isGeneratingImage: Boolean = false,
+    val imageGenError: String? = null,
+    val generatedImages: List<PivaGeneratedImageItem> = emptyList(),
+    val imageEditSourceBitmap: Bitmap? = null,
+    val activeVideoJob: PivaVideoProductionJob? = null,
+    val videoReferenceBitmap: Bitmap? = null
+)
+
+data class PivaAiStudioCallbacks(
+    val onSelectTab: (PivaAiStudioTab) -> Unit = {},
+    val onCreateNewChatSession: () -> Unit = {},
+    val onSwitchChatSession: (String) -> Unit = {},
+    val onAttachChatImageUri: (Uri) -> Unit = {},
+    val onClearChatAttachedImage: () -> Unit = {},
+    val onUploadDocumentUris: (List<Uri>) -> Unit = {},
+    val onRemoveDocument: (String) -> Unit = {},
+    val onClearAllDocuments: () -> Unit = {},
+    val onRunDocumentAnalysis: (String, PivaDocAnalysisAction?) -> Unit = { _, _ -> },
+    val onPickImageEditSourceUri: (Uri) -> Unit = {},
+    val onSetImageEditSourceBitmap: (Bitmap?) -> Unit = {},
+    val onGenerateOrEditImage: (
+        prompt: String,
+        studioMode: PivaImageStudioMode,
+        aspectRatio: PivaImageAspectRatio,
+        modelTier: PivaImageModelTier,
+        stylePreset: PivaImageStylePreset?
+    ) -> Unit = { _, _, _, _, _ -> },
+    val onPickVideoReferenceImageUri: (Uri) -> Unit = {},
+    val onClearVideoReferenceImage: () -> Unit = {},
+    val onStartVideoJob: (prompt: String, style: PivaVideoStyle, generateKeyframes: Boolean) -> Unit = { _, _, _ -> },
+    val onCancelVideoJob: () -> Unit = {}
+)
 
 /**
  * SmartFavicon Composable with automatic vector icon fallback (zero emojis).
@@ -213,12 +284,12 @@ fun PivaTopModeBarAndGlowAura(
                 val isSelected = activeMode == mode
                 val modeIcon = when (mode) {
                     PivaWorkspaceMode.HYBRID_SEARCH -> Icons.Default.Search
-                    PivaWorkspaceMode.AI_CHATBOT -> Icons.Default.AutoAwesome
+                    PivaWorkspaceMode.AI_CHATBOT -> PivaIcons.PivaAi
                     PivaWorkspaceMode.DEEP_RESEARCH -> Icons.Default.Science
                 }
                 val shortLabel = when (mode) {
                     PivaWorkspaceMode.HYBRID_SEARCH -> "Search"
-                    PivaWorkspaceMode.AI_CHATBOT -> "AI"
+                    PivaWorkspaceMode.AI_CHATBOT -> "Piva AI"
                     PivaWorkspaceMode.DEEP_RESEARCH -> "Research"
                 }
                 Box(
@@ -300,8 +371,8 @@ fun PivaTopModeBarAndGlowAura(
 }
 
 /**
- * Multi-Turn AI Chatbot Mode Panel powered by Firebase AI Logic (`Firebase.ai` with Gemini 4 Hydrogen)
- * + Web Search Grounding toggle + Prompt Templates + Syntax-Highlighted Code Blocks with 1-Click Copy.
+ * Piva AI Unified Multimodal Workspace (`Chat & RAG` | `Document AI` | `Image Studio` | `Video Studio`)
+ * powered by Firebase AI Logic (`Firebase.ai` with Gemini 4 Hydrogen, Nano Banana 2.1, Multimodal Vision & RAG).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -319,15 +390,50 @@ fun PivaAiChatbotWorkspacePanel(
     onClearChat: () -> Unit,
     onOpenCitationPreview: (SummaryCitation) -> Unit,
     selfTrainingState: SelfTrainingLtrWeights = SelfTrainingLtrWeights(),
+    studioState: PivaAiStudioUiState = PivaAiStudioUiState(),
+    studioCallbacks: PivaAiStudioCallbacks = PivaAiStudioCallbacks(),
     modifier: Modifier = Modifier
 ) {
     var chatInput by remember { mutableStateOf("") }
     var showAttachUrlBar by remember { mutableStateOf(attachedContextUrl.isNotBlank()) }
+    var exportedChatFeedback by remember { mutableStateOf(false) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val cardBg = if (isDarkTheme) Color(0xFF11151D) else Color(0xFFFFFFFF)
+    val surfaceMuted = if (isDarkTheme) Color(0xFF181F2C) else Color(0xFFF8FAFC)
     val textPrimary = if (isDarkTheme) Color(0xFFF3F6FA) else Color(0xFF0F172A)
     val textSecondary = if (isDarkTheme) Color(0xFF94A3B8) else Color(0xFF475569)
     val violetAccent = Color(0xFFA855F7)
+
+    // Zero-permission Photo Picker for Multimodal Visual Q&A in Piva AI Chat
+    val chatVisionPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            studioCallbacks.onAttachChatImageUri(uri)
+        }
+    }
+
+    // Read-Aloud TextToSpeech engine for hands-free Piva AI replies
+    val chatTts = remember {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.language = Locale.US
+            }
+        }
+        engine
+    }
+    DisposableEffect(chatTts) {
+        onDispose {
+            runCatching {
+                chatTts.stop()
+                chatTts.shutdown()
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -335,423 +441,706 @@ fun PivaAiChatbotWorkspacePanel(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // AI Header & Grounding Controls Card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = cardBg,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, violetAccent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "AI Chatbot",
-                            tint = violetAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Piva Live-Crawling AI Assistant",
-                                color = textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Piva AI • Live Web Crawl & Citations",
-                                color = textSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+        // Piva AI Studio Sub-Tab Switcher (Chat & RAG | Document AI | Image Studio | Video Studio)
+        PivaAiStudioTabBar(
+            activeTab = studioState.activeTab,
+            uploadedDocCount = studioState.uploadedDocuments.size,
+            generatedImageCount = studioState.generatedImages.size,
+            isDarkTheme = isDarkTheme,
+            onSelectTab = studioCallbacks.onSelectTab
+        )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Live Crawl",
-                            color = if (webGroundingEnabled) Color(0xFF10B981) else textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Switch(
-                            checked = webGroundingEnabled,
-                            onCheckedChange = onToggleWebGrounding,
-                            modifier = Modifier.testTag("ai_web_grounding_switch")
-                        )
-                    }
-                }
+        when (studioState.activeTab) {
+            PivaAiStudioTab.DOCUMENT_ANALYZER -> {
+                PivaDocumentAnalyzerStudioPanel(
+                    uploadedDocuments = studioState.uploadedDocuments,
+                    isAnalyzing = studioState.isAnalyzingDocuments,
+                    analysisMarkdown = studioState.documentAnalysisMarkdown,
+                    analysisError = studioState.documentAnalysisError,
+                    isDarkTheme = isDarkTheme,
+                    onUploadDocumentUris = studioCallbacks.onUploadDocumentUris,
+                    onRemoveDocument = studioCallbacks.onRemoveDocument,
+                    onClearAllDocuments = studioCallbacks.onClearAllDocuments,
+                    onRunDocumentAnalysis = studioCallbacks.onRunDocumentAnalysis
+                )
+            }
 
-                // Live Self-Training Model & Knowledge Memory Status Pill
+            PivaAiStudioTab.IMAGE_STUDIO -> {
+                PivaImageStudioPanel(
+                    isGenerating = studioState.isGeneratingImage,
+                    errorMessage = studioState.imageGenError,
+                    generatedImages = studioState.generatedImages,
+                    selectedEditBitmap = studioState.imageEditSourceBitmap,
+                    isDarkTheme = isDarkTheme,
+                    onPickEditSourceUri = studioCallbacks.onPickImageEditSourceUri,
+                    onSetEditSourceBitmap = studioCallbacks.onSetImageEditSourceBitmap,
+                    onGenerateOrEditImage = studioCallbacks.onGenerateOrEditImage
+                )
+            }
+
+            PivaAiStudioTab.VIDEO_STUDIO -> {
+                PivaVideoStudioPanel(
+                    activeJob = studioState.activeVideoJob,
+                    referenceBitmap = studioState.videoReferenceBitmap,
+                    isDarkTheme = isDarkTheme,
+                    onPickReferenceImageUri = studioCallbacks.onPickVideoReferenceImageUri,
+                    onClearReferenceImage = studioCallbacks.onClearVideoReferenceImage,
+                    onStartVideoJob = studioCallbacks.onStartVideoJob,
+                    onCancelVideoJob = studioCallbacks.onCancelVideoJob
+                )
+            }
+
+            PivaAiStudioTab.CHAT_RAG -> {
+                // Piva AI Header & Grounding Controls Card
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF10B981).copy(alpha = 0.12f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Self-Training Active • Adam LTR Epoch #${selfTrainingState.trainingEpochsCompleted} • NDCG@10 = ${"%.3f".format(selfTrainingState.estimatedNdcgAt10)} • Memorized Live Facts: ${selfTrainingState.memorizedFactsCount}",
-                        color = Color(0xFF10B981),
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-
-                // Prompt Template Chips
-                Row(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .border(1.dp, violetAccent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                 ) {
-                    AiPromptTemplate.entries.forEach { tmpl ->
-                        val selected = tmpl == selectedTemplate
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (selected) violetAccent.copy(alpha = 0.22f) else Color.Transparent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .border(
-                                    1.dp,
-                                    if (selected) violetAccent else textSecondary.copy(alpha = 0.25f),
-                                    RoundedCornerShape(999.dp)
-                                )
-                                .clickable {
-                                    onSelectTemplate(tmpl)
-                                    chatInput = tmpl.sampleQuery
-                                }
-                                .testTag("ai_template_chip_${tmpl.id}")
-                        ) {
-                            Text(
-                                text = tmpl.label,
-                                color = if (selected) textPrimary else textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFF38BDF8).copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { showAttachUrlBar = !showAttachUrlBar }
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = if (showAttachUrlBar) "Hide URL Context" else "+ Attach URL Context",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-
-                AnimatedVisibility(visible = showAttachUrlBar) {
-                    OutlinedTextField(
-                        value = attachedContextUrl,
-                        onValueChange = onUpdateAttachedUrl,
-                        label = { Text("Attach URL or Document Excerpt for Grounding") },
-                        placeholder = { Text("https://www.usa.gov or paste document notes…") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        // Conversation Messages List
-        messages.forEach { msg ->
-            val isUser = msg.role == "user"
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (isUser) violetAccent.copy(alpha = 0.16f) else cardBg,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        1.dp,
-                        if (isUser) violetAccent.copy(alpha = 0.45f) else textSecondary.copy(alpha = 0.2f),
-                        RoundedCornerShape(14.dp)
-                    )
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (isUser) "You" else msg.modelBadge,
-                            color = if (isUser) violetAccent else Color(0xFF38BDF8),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = msg.timestampLabel,
-                                color = textSecondary,
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = "Copy response",
-                                tint = textSecondary,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(msg.contentMarkdown))
-                                    }
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = msg.contentMarkdown,
-                        color = textPrimary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp
-                    )
-
-                    // Syntax-Highlighted Code Blocks with 1-Click Copy
-                    if (msg.codeBlocks.isNotEmpty()) {
-                        msg.codeBlocks.forEach { block ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF090B0F),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = block.language.uppercase(),
-                                            color = Color(0xFF38BDF8),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    clipboard.setText(AnnotatedString(block.code))
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.ContentCopy,
-                                                contentDescription = "Copy code",
-                                                tint = Color(0xFF10B981),
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Text(
-                                                text = "Copy Code",
-                                                color = Color(0xFF10B981),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = block.code,
-                                        color = Color(0xFFE2E8F0),
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        lineHeight = 17.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Clean "Read more / Expand" toggle (no raw [1], [2], [3] domain link pills)
-                    var expandedMsg by remember(msg.id) { mutableStateOf(false) }
-                    if (msg.citations.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = buildString {
-                                    append("Live-crawled ${msg.liveCrawledCount.coerceAtLeast(msg.citations.size)} sources")
-                                    if (msg.selfTrainingEpochAfterTurn > 0) {
-                                        append(" • Self-Trained Epoch #${msg.selfTrainingEpochAfterTurn}")
-                                    }
-                                },
-                                color = textSecondary,
-                                fontSize = 11.sp,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
-                            )
+                            ) {
+                                Icon(
+                                    imageVector = PivaIcons.PivaAi,
+                                    contentDescription = "Piva AI",
+                                    tint = violetAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Piva AI",
+                                        color = textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("Search-Connected RAG • Vision • Multi-Session")
+                                            if (studioState.uploadedDocuments.isNotEmpty()) {
+                                                append(" • ${studioState.uploadedDocuments.size} Docs")
+                                            }
+                                        },
+                                        color = textSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Live Web",
+                                    color = if (webGroundingEnabled) Color(0xFF10B981) else textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Switch(
+                                    checked = webGroundingEnabled,
+                                    onCheckedChange = onToggleWebGrounding,
+                                    modifier = Modifier.testTag("ai_web_grounding_switch")
+                                )
+                            }
+                        }
+
+                        // Multi-Session Bar (+ New Chat, Session Switcher, Export Chat MD)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = studioCallbacks.onCreateNewChatSession,
+                                shape = RoundedCornerShape(999.dp),
+                                color = violetAccent.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .border(1.dp, violetAccent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                    .testTag("piva_ai_new_chat_session_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "New Piva AI Chat Session",
+                                        tint = violetAccent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "New Chat",
+                                        color = textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            studioState.chatSessions.forEach { session ->
+                                val isActive = session.id == studioState.activeSessionId
+                                Surface(
+                                    onClick = { studioCallbacks.onSwitchChatSession(session.id) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isActive) Color(0xFF38BDF8).copy(alpha = 0.18f) else surfaceMuted,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .border(
+                                            1.dp,
+                                            if (isActive) Color(0xFF38BDF8) else textSecondary.copy(alpha = 0.22f),
+                                            RoundedCornerShape(999.dp)
+                                        )
+                                        .testTag("piva_ai_session_chip_${session.id}")
+                                ) {
+                                    Text(
+                                        text = session.title.take(22),
+                                        color = if (isActive) textPrimary else textSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    val exported = buildString {
+                                        appendLine("# Piva AI Chat Transcript")
+                                        appendLine()
+                                        messages.forEach { m ->
+                                            val speaker = if (m.role == "user") "User" else m.modelBadge
+                                            appendLine("### $speaker")
+                                            appendLine(m.contentMarkdown)
+                                            appendLine()
+                                        }
+                                    }
+                                    clipboard.setText(AnnotatedString(exported))
+                                    exportedChatFeedback = true
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFF10B981).copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("piva_ai_export_chat_btn")
+                            ) {
+                                Text(
+                                    text = if (exportedChatFeedback) "Copied MD!" else "Export Chat",
+                                    color = Color(0xFF10B981),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        // Live Self-Training Model & Knowledge Memory Status Pill
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
-                                text = if (expandedMsg) "Collapse Details" else "Read more / Expand",
-                                color = Color(0xFF38BDF8),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable { expandedMsg = !expandedMsg }
+                                text = "Self-Training Active • Adam LTR Epoch #${selfTrainingState.trainingEpochsCompleted} • NDCG@10 = ${"%.3f".format(selfTrainingState.estimatedNdcgAt10)} • Memorized Live Facts: ${selfTrainingState.memorizedFactsCount}",
+                                color = Color(0xFF10B981),
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
-                        AnimatedVisibility(visible = expandedMsg) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                msg.citations.forEach { cit ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onOpenCitationPreview(cit) }
-                                            .padding(vertical = 2.dp)
-                                    ) {
-                                        PivaBrandLogoBadge(
-                                            domain = cit.domain,
-                                            brandName = cit.title,
-                                            size = 20.dp
+
+                        // Prompt Template Chips (Dify/Haystack/Genkit structured workflows)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AiPromptTemplate.entries.forEach { tmpl ->
+                                val selected = tmpl == selectedTemplate
+                                Surface(
+                                    onClick = {
+                                        onSelectTemplate(tmpl)
+                                        chatInput = tmpl.sampleQuery
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) violetAccent.copy(alpha = 0.22f) else Color.Transparent,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .border(
+                                            1.dp,
+                                            if (selected) violetAccent else textSecondary.copy(alpha = 0.25f),
+                                            RoundedCornerShape(999.dp)
                                         )
-                                        Text(
-                                            text = "${cit.title} (${cit.domain} • Trust ${cit.trustScore}%)",
-                                            color = textPrimary,
-                                            fontSize = 11.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                        .testTag("ai_template_chip_${tmpl.id}")
+                                ) {
+                                    Text(
+                                        text = tmpl.label,
+                                        color = if (selected) textPrimary else textSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { showAttachUrlBar = !showAttachUrlBar },
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFF38BDF8).copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("piva_ai_toggle_url_context_btn")
+                            ) {
+                                Text(
+                                    text = if (showAttachUrlBar) "Hide URL Context" else "+ Attach URL",
+                                    color = Color(0xFF38BDF8),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showAttachUrlBar) {
+                            OutlinedTextField(
+                                value = attachedContextUrl,
+                                onValueChange = onUpdateAttachedUrl,
+                                label = { Text("Attach URL or Document Excerpt for Grounding") },
+                                placeholder = { Text("https://www.usa.gov or paste document notes…") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                // Conversation Messages List
+                messages.forEach { msg ->
+                    val isUser = msg.role == "user"
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isUser) violetAccent.copy(alpha = 0.16f) else cardBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (isUser) violetAccent.copy(alpha = 0.45f) else textSecondary.copy(alpha = 0.2f),
+                                RoundedCornerShape(14.dp)
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isUser) "You" else msg.modelBadge,
+                                    color = if (isUser) violetAccent else Color(0xFF38BDF8),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = msg.timestampLabel,
+                                        color = textSecondary,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    if (!isUser) {
+                                        val isThisSpeaking = speakingMessageId == msg.id
+                                        IconButton(
+                                            onClick = {
+                                                if (isThisSpeaking) {
+                                                    runCatching { chatTts.stop() }
+                                                    speakingMessageId = null
+                                                } else {
+                                                    val cleanSpeech = msg.contentMarkdown
+                                                        .replace(Regex("```[\\s\\S]*?```"), "Code block omitted.")
+                                                        .replace(Regex("[#*_`>]"), "")
+                                                        .take(3600)
+                                                    runCatching {
+                                                        chatTts.speak(
+                                                            cleanSpeech,
+                                                            TextToSpeech.QUEUE_FLUSH,
+                                                            null,
+                                                            msg.id
+                                                        )
+                                                    }
+                                                    speakingMessageId = msg.id
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("piva_ai_tts_msg_${msg.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isThisSpeaking) Icons.Default.Stop else Icons.Default.VolumeUp,
+                                                contentDescription = if (isThisSpeaking) "Stop reading reply" else "Read reply aloud",
+                                                tint = if (isThisSpeaking) Color(0xFFF59E0B) else textSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(msg.contentMarkdown))
+                                        },
+                                        modifier = Modifier.testTag("piva_ai_copy_msg_${msg.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Copy response",
+                                            tint = textSecondary,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    // Perplexity-style clickable Follow-Up Questions
-                    if (!isUser && msg.followUpQuestions.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            msg.followUpQuestions.forEach { followQ ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = violetAccent.copy(alpha = 0.12f),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(1.dp, violetAccent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                        .clickable { onSendMessage(followQ, selectedTemplate) }
+                            Text(
+                                text = msg.contentMarkdown,
+                                color = textPrimary,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+
+                            // Syntax-Highlighted Code Blocks with 1-Click Copy
+                            if (msg.codeBlocks.isNotEmpty()) {
+                                msg.codeBlocks.forEach { block ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFF090B0F),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = block.language.uppercase(),
+                                                    color = Color(0xFF38BDF8),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable {
+                                                            clipboard.setText(AnnotatedString(block.code))
+                                                        }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ContentCopy,
+                                                        contentDescription = "Copy code",
+                                                        tint = Color(0xFF10B981),
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Copy Code",
+                                                        color = Color(0xFF10B981),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = block.code,
+                                                color = Color(0xFFE2E8F0),
+                                                fontSize = 12.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                lineHeight = 17.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Clean "Read more / Expand" toggle
+                            var expandedMsg by remember(msg.id) { mutableStateOf(false) }
+                            if (msg.citations.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "↳ $followQ",
-                                        color = textPrimary,
+                                        text = buildString {
+                                            append("Live-crawled ${msg.liveCrawledCount.coerceAtLeast(msg.citations.size)} sources")
+                                            if (msg.selfTrainingEpochAfterTurn > 0) {
+                                                append(" • Self-Trained Epoch #${msg.selfTrainingEpochAfterTurn}")
+                                            }
+                                        },
+                                        color = textSecondary,
                                         fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    Text(
+                                        text = if (expandedMsg) "Collapse Details" else "Read more / Expand",
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clickable { expandedMsg = !expandedMsg }
+                                            .padding(vertical = 4.dp)
+                                    )
+                                }
+                                AnimatedVisibility(visible = expandedMsg) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        msg.citations.forEach { cit ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { onOpenCitationPreview(cit) }
+                                                    .padding(vertical = 4.dp)
+                                            ) {
+                                                PivaBrandLogoBadge(
+                                                    domain = cit.domain,
+                                                    brandName = cit.title,
+                                                    size = 20.dp
+                                                )
+                                                Text(
+                                                    text = "${cit.title} (${cit.domain} • Trust ${cit.trustScore}%)",
+                                                    color = textPrimary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Perplexity-style clickable Follow-Up Questions
+                            if (!isUser && msg.followUpQuestions.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    msg.followUpQuestions.forEach { followQ ->
+                                        Surface(
+                                            onClick = { onSendMessage(followQ, selectedTemplate) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = violetAccent.copy(alpha = 0.12f),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .border(1.dp, violetAccent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                        ) {
+                                            Text(
+                                                text = "↳ $followQ",
+                                                color = textPrimary,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        if (isGenerating) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(8.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = violetAccent
-                )
-                Text(
-                    text = "Piva AI synthesizing grounded answer with citations…",
-                    color = textSecondary,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-        }
-
-        // Chat Input Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = chatInput,
-                onValueChange = { chatInput = it },
-                placeholder = { Text("Ask Piva AI Assistant (Web Grounding, Code, Math, Summarize)…") },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("ai_chat_input_field"),
-                maxLines = 3
-            )
-            Button(
-                onClick = {
-                    if (chatInput.isNotBlank()) {
-                        onSendMessage(chatInput, selectedTemplate)
-                        chatInput = ""
+                if (isGenerating) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = violetAccent
+                        )
+                        Text(
+                            text = "Piva AI synthesizing grounded answer with citations…",
+                            color = textSecondary,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
                     }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = violetAccent),
-                modifier = Modifier.testTag("ai_chat_send_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Send AI Chat",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(onClick = onClearChat) {
-                Icon(
-                    imageVector = Icons.Default.DeleteSweep,
-                    contentDescription = "Clear AI Chat",
-                    tint = textSecondary
-                )
+                }
+
+                // Attached Image Preview Chip (for Multimodal Vision Q&A / OCR)
+                studioState.chatAttachedImageBitmap?.let { attachedBmp ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = violetAccent.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, violetAccent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                bitmap = attachedBmp.asImageBitmap(),
+                                contentDescription = "Attached image for Piva AI Vision",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Image Attached for Piva AI Vision",
+                                    color = textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Ask to explain, read text (OCR), inspect charts, or solve",
+                                    color = textSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = studioCallbacks.onClearChatAttachedImage,
+                                modifier = Modifier.testTag("piva_ai_clear_attached_image_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove attached image",
+                                    tint = textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Chat Input Bar (with Zero-Permission PickVisualMedia Image Vision Attachment)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            chatVisionPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.testTag("piva_ai_attach_vision_image_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = "Attach image for Piva AI Vision",
+                            tint = if (studioState.chatAttachedImageBitmap != null) violetAccent else Color(0xFF38BDF8)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = chatInput,
+                        onValueChange = { chatInput = it },
+                        placeholder = {
+                            Text(
+                                if (studioState.chatAttachedImageBitmap != null) {
+                                    "Ask Piva AI Vision about this image…"
+                                } else {
+                                    "Ask Piva AI (Web RAG, Docs, Code, Math, Vision)…"
+                                }
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ai_chat_input_field"),
+                        maxLines = 3
+                    )
+                    Button(
+                        onClick = {
+                            val promptToSend = chatInput.trim().ifBlank {
+                                if (studioState.chatAttachedImageBitmap != null) {
+                                    "Analyze this image, extract any visible text (OCR), and summarize key insights."
+                                } else {
+                                    ""
+                                }
+                            }
+                            if (promptToSend.isNotBlank()) {
+                                onSendMessage(promptToSend, selectedTemplate)
+                                chatInput = ""
+                                exportedChatFeedback = false
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = violetAccent),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_chat_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send to Piva AI",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onClearChat,
+                        modifier = Modifier.testTag("piva_ai_clear_chat_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = "Clear Piva AI Chat",
+                            tint = textSecondary
+                        )
+                    }
+                }
             }
         }
     }
@@ -1159,7 +1548,7 @@ fun PivaDualModeWebPreviewSandboxDialog(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
+                                        imageVector = PivaIcons.PivaAi,
                                         contentDescription = "Summarize Page with AI",
                                         tint = Color(0xFFA855F7),
                                         modifier = Modifier.size(14.dp)

@@ -261,7 +261,9 @@ fun PivaVisualTabGridDialog(
                             val dismissState = rememberSwipeToDismissBoxState(
                                 confirmValueChange = { value ->
                                     if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                                        val isLastTab = displayedTabs.size <= 1
                                         onCloseTab(tab.tabId)
+                                        if (isLastTab) onDismiss()
                                         true
                                     } else {
                                         false
@@ -271,7 +273,7 @@ fun PivaVisualTabGridDialog(
                             val domain = remember(tab.readerTargetUrl, tab.queryOrUrl) {
                                 val raw = tab.readerTargetUrl ?: tab.queryOrUrl
                                 raw.substringAfter("://", "").substringBefore("/").removePrefix("www.")
-                                    .ifBlank { "piva.search" }
+                                    .ifBlank { "New Tab" }
                             }
                             val cardAccent = if (tab.isIncognito) incognitoAccent else Color(tab.container.accentHex)
 
@@ -354,7 +356,11 @@ fun PivaVisualTabGridDialog(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             IconButton(
-                                                onClick = { onCloseTab(tab.tabId) },
+                                                onClick = {
+                                                    val isLastTab = displayedTabs.size <= 1
+                                                    onCloseTab(tab.tabId)
+                                                    if (isLastTab) onDismiss()
+                                                },
                                                 modifier = Modifier.testTag("close_tab_btn_${tab.tabId}")
                                             ) {
                                                 Icon(

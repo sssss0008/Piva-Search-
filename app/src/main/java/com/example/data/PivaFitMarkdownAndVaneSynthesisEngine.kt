@@ -345,7 +345,18 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
             rankedResults.filterNot { isPortalNoticeOrBoilerplate(it.document.snippet) }
         }.ifEmpty { rankedResults }
 
-        // 2. Prioritize high-authority reference & live primary sources for synthesis grounding
+        // 2. Prioritize high-authority reference & intent-matched primary sources for synthesis grounding
+        val queryUnderstanding = PivaQueryUnderstandingEngine.understandQuery(cleanQuery)
+        val wantsFreshNews = queryUnderstanding.temporalRequirements.freshnessRequired ||
+            queryUnderstanding.primaryIntention == PivaSearchIntention.LATEST_NEWS ||
+            queryUnderstanding.primaryIntention == PivaSearchIntention.REAL_TIME_LIVE
+
+        val isCodingQuery = queryUnderstanding.primaryIntention == PivaSearchIntention.TECHNICAL ||
+            queryUnderstanding.topicDomain.contains("Tech", ignoreCase = true) ||
+            queryUnderstanding.topicDomain.contains("Programming", ignoreCase = true) ||
+            queryUnderstanding.topicDomain.contains("Software", ignoreCase = true) ||
+            queryUnderstanding.topicDomain.contains("Coding", ignoreCase = true)
+
         val authoritativeOrdered = effectivePool.sortedByDescending { item ->
             val d = item.document
             val dom = d.domain.lowercase().removePrefix("www.")
@@ -354,228 +365,110 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
                 .substringBefore(" - ")
                 .substringBefore(" | ")
                 .trim()
+            val isCodingAuthorityDoc = dom == "w3schools.com" || dom.endsWith(".w3schools.com") ||
+                dom == "developer.mozilla.org" ||
+                dom == "geeksforgeeks.org" || dom.endsWith(".geeksforgeeks.org") ||
+                dom == "docs.python.org" || dom == "kotlinlang.org" || dom == "react.dev" ||
+                dom == "typescriptlang.org" || dom == "cppreference.com" || dom == "git-scm.com" ||
+                dom == "docs.oracle.com" || dom == "learn.microsoft.com" || dom == "getbootstrap.com"
+            val hasFullCrawledText = com.example.data.remote.PivaLiveWebSearchCrawler.getCachedSnapshot(d.url)?.fullCleanText?.length?.let { it >= 260 } == true ||
+                PivaContinuousCrawlerEngine.getCachedCrawledPage(d.url)?.bodyText?.length?.let { it >= 260 } == true
             var s = item.scores.finalRankScore.toDouble()
             when {
-                dom.contains("wikipedia.org") -> s += 95.0
-                dom.contains("britannica.com") -> s += 88.0
+                isCodingAuthorityDoc -> s += if (isCodingQuery) 124.0 else 72.0
+                dom.contains("wikipedia.org") -> s += if (wantsFreshNews) 36.0 else 104.0
+                dom.contains("britannica.com") -> s += if (wantsFreshNews) 30.0 else 94.0
+                dom.contains("worldbank.org") || dom.contains("imf.org") || dom.contains("ourworldindata.org") ||
+                    dom.contains("data.un.org") || dom.contains("oecd.org") -> s += 76.0
                 dom == "github.com" && (titleLead.contains(qLower) || d.url.lowercase().contains(qLower.replace(" ", ""))) -> s += 78.0
-                d.sourceType == "encyclopedia" -> s += 72.0
-                dom.endsWith(".edu") || dom.endsWith(".org") || dom.contains("who.int") || dom.contains("un.org") -> s += 42.0
-                // Gov portals are valuable for links, but lower weight in prose synthesis so banners never hijack summary
-                dom.endsWith(".gov") || dom.contains(".gov.") -> s += 14.0
+                d.sourceType == "encyclopedia" -> s += if (wantsFreshNews) 24.0 else 78.0
+                dom.endsWith(".edu") || dom.endsWith(".org") || dom.contains("who.int") || dom.contains("un.org") -> s += 46.0
+                // Gov portals are valuable for links, moderate weight in prose synthesis so banners never hijack summary
+                dom.endsWith(".gov") || dom.contains(".gov.") -> s += 20.0
             }
-            if (d.sourceType == "news" || d.platform.contains("Live", ignoreCase = true)) s += 20.0
-            if (titleLead == qLower) s += 60.0
-            else if (qTokens.isNotEmpty() && qTokens.all { titleLead.contains(it) }) s += 26.0
+            if (d.sourceType == "news" || d.platform.contains("Live", ignoreCase = true)) {
+                s += if (wantsFreshNews) 48.0 else -18.0
+            }
+            if (titleLead == qLower) s += 62.0
+            else if (qTokens.isNotEmpty() && qTokens.all { titleLead.contains(it) }) s += 28.0
+            if (hasFullCrawledText) s += 30.0
             if (d.snippet.length >= 110 && d.snippet.contains(". ")) s += 18.0
             s
         }
 
-        val topCitedDocs = authoritativeOrdered.take(6)
-        val primaryDoc = topCitedDocs.firstOrNull()?.document
+        // Always preserve ALL Top 10 ranked posts first (ranks 1..10) + top authoritative global references
+        // so the summarizer synthesizes full crawled content across the top 5, 6, 7, 8, 9, and 10 posts!
+        val top10RankedMerged = (effectivePool.take(10) + authoritativeOrdered)
+            .distinctBy { it.document.canonicalUrl.ifBlank { it.document.url }.lowercase().trimEnd('/') }
+        val topCitedDocs = top10RankedMerged.take(20)
+        val primaryDoc = authoritativeOrdered.firstOrNull()?.document ?: topCitedDocs.firstOrNull()?.document
 
         val headline = knowledgeOverview?.term
             ?.takeIf { it.isNotBlank() && !isPortalNoticeOrBoilerplate("$it — factual topic overview header filler") }
+            ?: queryUnderstanding.mainEntity.name.takeIf { it.length in 2..60 && queryUnderstanding.semanticConceptAliases.isNotEmpty() }
             ?: primaryDoc?.title?.substringBefore(" — ")?.substringBefore(" - ")?.substringBefore(" | ")?.trim()
                 ?.takeIf { it.length in 2..80 && !it.lowercase().contains("portal update") }
             ?: coreSubject.replaceFirstChar { it.uppercase() }
 
-        // 3. Build citation-grounded Fit-Markdown summary paragraph + Latest Live Updates
-        val rawLiveOverview = knowledgeOverview?.encyclopedicSummary?.trim().orEmpty()
-            .takeUnless {
-                isPortalNoticeOrBoilerplate(it) || PivaLiveWebSearchCrawler.isBoilerplateOrStubSnippet(it)
-            }.orEmpty()
-        val rawPrimaryDef = knowledgeOverview?.primaryDefinition?.trim().orEmpty()
-            .takeUnless { isPortalNoticeOrBoilerplate(it) }
-            .orEmpty()
+        // 3. Deep Multi-Document Extractive + Centroid-Clustered Synthesis (reads up to 20 top sources including
+        //    all top 10 ranked posts' full live-crawled page text, 24/7 crawler body cache, head metadata & Wikipedia)
+        val (deepSources, citations) = PivaMultiDocSummarizerEngine.collectDeepReadableSources(
+            query = cleanQuery,
+            authoritativeOrdered = top10RankedMerged,
+            knowledgeOverview = knowledgeOverview,
+            latestNewsItems = if (wantsFreshNews) latestNewsItems else emptyList(),
+            maxSources = 20
+        )
+        val multiDocSummary = PivaMultiDocSummarizerEngine.summarizeMultiDocumentSources(
+            query = cleanQuery,
+            sources = deepSources,
+            latestNewsItems = if (wantsFreshNews) latestNewsItems else emptyList(),
+            maxOverviewSentences = 14,
+            maxTakeawayBullets = 12
+        )
 
-        val groundedSentences = mutableListOf<String>()
-
-        if (rawLiveOverview.length >= 36) {
-            val overviewSentences = splitCleanSentences(rawLiveOverview)
-                .filter { !isPortalNoticeOrBoilerplate(it) && it.length >= 28 }
-                .take(3)
-            overviewSentences.forEachIndexed { i, sent ->
-                val cleanSent = ensureSentenceEndsCleanly(sent)
-                if (i == 0 && topCitedDocs.isNotEmpty()) {
-                    groundedSentences.add("$cleanSent [1]")
+        val overviewParagraph = PivaMultiDocSummarizerEngine.stripBracketCitations(
+            multiDocSummary.overviewParagraph.ifBlank {
+                val bestFallback = topCitedDocs.firstNotNullOfOrNull { item ->
+                    val snip = item.document.snippet.trim()
+                    if (snip.length >= 24 && !isPortalNoticeOrBoilerplate(snip)) snip else null
+                } ?: rankedResults.firstNotNullOfOrNull { item ->
+                    val snip = item.document.snippet.trim()
+                    if (snip.length >= 24 && !isPortalNoticeOrBoilerplate(snip)) snip else null
+                }
+                if (!bestFallback.isNullOrBlank()) {
+                    ensureSentenceEndsCleanly(bestFallback)
                 } else {
-                    groundedSentences.add(cleanSent)
+                    "$headline — overview compiled from ${effectivePool.size} verified sources."
                 }
             }
-        } else if (rawPrimaryDef.length >= 28) {
-            groundedSentences.add(
-                if (topCitedDocs.isNotEmpty()) "${ensureSentenceEndsCleanly(rawPrimaryDef)} [1]"
-                else ensureSentenceEndsCleanly(rawPrimaryDef)
-            )
-        }
+        )
 
-        // Enrich with corroborating non-duplicate Fit-Markdown sentences from top authoritative live sources
-        // AND any cached live-crawled passages / <meta name="description"> extracted for those URLs!
-        for ((idx, rankedItem) in topCitedDocs.take(6).withIndex()) {
-            if (groundedSentences.size >= 5) break
-            val doc = rankedItem.document
-            val docDom = doc.domain.lowercase()
-            val docUrl = doc.canonicalUrl.ifBlank { doc.url }
-            val cachedSnap = PivaLiveWebSearchCrawler.getCachedSnapshot(docUrl)
-            val cachedMeta = PivaLiveWebSearchCrawler.getCachedHeadMetadata(docUrl)
-
-            val candidateTextBlocks = buildList {
-                if (doc.snippet.isNotBlank()) add(doc.snippet)
-                cachedSnap?.bestQueryPassage?.takeIf { it.length >= 42 }?.let { add(it) }
-                cachedSnap?.metaDescription?.takeIf { it.length >= 42 }?.let { add(it) }
-                cachedSnap?.chunks?.take(3)?.forEach { ch -> if (ch.length >= 42) add(ch) }
-                cachedMeta?.metaDescription?.takeIf { it.length >= 42 }?.let { add(it) }
-            }
-            if (candidateTextBlocks.isEmpty()) continue
-
-            if ((docDom.endsWith(".gov") || docDom.contains(".gov.")) &&
-                candidateTextBlocks.none { b ->
-                    val l = b.lowercase()
-                    l.contains(" is ") || l.contains("capital") || l.contains("ministry") ||
-                        l.contains("official") || l.contains("government") || l.contains(qLower)
-                }
-            ) {
-                continue
-            }
-
-            val fitFromDoc = pruneToFitSentences(
-                query = coreSubject,
-                blocks = candidateTextBlocks,
-                maxSentences = 1
-            ).firstOrNull()
-                ?: candidateTextBlocks
-                    .flatMap { splitCleanSentences(it) }
-                    .map { it.trim() }
-                    .firstOrNull { s ->
-                        s.length in 32..320 && !isPortalNoticeOrBoilerplate(s)
-                    }
-                ?: continue
-
-            val alreadyCovered = groundedSentences.any { existing ->
-                PivaRanker.jaccardSimilarity(existing, fitFromDoc) > 0.48 ||
-                    existing.contains(fitFromDoc.take(28), ignoreCase = true)
-            }
-            if (!alreadyCovered) {
-                val citationNum = idx + 1
-                groundedSentences.add("${ensureSentenceEndsCleanly(fitFromDoc)} [$citationNum]")
-            }
-        }
-
-        // Weave latest live news/updates for the query across ALL categories when relevant & clean
-        val relevantLatestNews = latestNewsItems
-            .filter { n ->
-                val combined = "${n.title} ${n.summary}".lowercase()
-                n.title.length >= 16 &&
-                    !isPortalNoticeOrBoilerplate(n.title) &&
-                    !isPortalNoticeOrBoilerplate(n.summary) &&
-                    (qTokens.isEmpty() || qTokens.any { combined.contains(it) })
-            }
-            .distinctBy { it.title.lowercase().take(48) }
-            .take(4)
-
-        val leadLatestNews = relevantLatestNews.firstOrNull()
-        if (leadLatestNews != null && groundedSentences.size < 6) {
-            val outlet = leadLatestNews.authorOrOutlet.ifBlank { leadLatestNews.sourceNode }.take(34)
-            val dateLabel = leadLatestNews.publishedDate.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-            val cleanTitle = leadLatestNews.title.trim().removeSuffix(".")
-            val newsExcerpt = leadLatestNews.summary
-                .takeIf {
-                    it.length in 40..170 &&
-                        !isPortalNoticeOrBoilerplate(it) &&
-                        !it.equals(cleanTitle, ignoreCase = true)
-                }
-                ?.let { " — ${ensureSentenceEndsCleanly(it.substringBefore(". "))}" }
-                ?: "."
-            val liveUpdateSentence = "Latest live update from $outlet$dateLabel: $cleanTitle$newsExcerpt"
-            if (groundedSentences.none { it.contains(cleanTitle.take(28), ignoreCase = true) }) {
-                groundedSentences.add(liveUpdateSentence)
-            }
-        }
-
-        val overviewParagraph = if (groundedSentences.isNotEmpty()) {
-            groundedSentences.joinToString(" ")
-        } else {
-            val bestFallback = topCitedDocs.firstNotNullOfOrNull { item ->
-                val snip = item.document.snippet.trim()
-                if (snip.length >= 24 && !isPortalNoticeOrBoilerplate(snip)) snip else null
-            } ?: rankedResults.firstNotNullOfOrNull { item ->
-                val snip = item.document.snippet.trim()
-                if (snip.length >= 24 && !isPortalNoticeOrBoilerplate(snip)) snip else null
-            }
-            if (!bestFallback.isNullOrBlank()) {
-                "${ensureSentenceEndsCleanly(bestFallback)} [1]"
-            } else if (topCitedDocs.isNotEmpty()) {
-                val topSourcesList = topCitedDocs.take(3).joinToString(", ") { it.document.domain }
-                "$headline — verified live sources include $topSourcesList covering ${topCitedDocs.first().document.title.substringBefore(" — ").take(90)}."
-            } else {
-                "$headline — live overview compiled from authoritative web and reference sources."
-            }
-        }
-
-        // 4. Clean, deduplicated Key Facts + Latest Live Highlights
-        val bulletPoints = buildList {
-            relevantLatestNews.take(2).forEach { news ->
-                val outlet = news.authorOrOutlet.ifBlank { news.sourceNode }.take(28)
-                val datePart = news.publishedDate.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
-                add("Live ($outlet$datePart): ${news.title.trim().take(125)}")
-            }
-            knowledgeOverview?.keyFacts?.forEach { fact ->
-                val clean = fact.trim()
-                if (clean.length in 14..180 &&
-                    !isPortalNoticeOrBoilerplate("$clean — factual verification padding text") &&
-                    !clean.contains("Top #", true) &&
-                    !clean.contains("Master Web Directory", true) &&
-                    !clean.contains("portal update", true)
-                ) {
-                    add(clean)
+        val bulletPoints = multiDocSummary.keyBulletPoints
+            .map { PivaMultiDocSummarizerEngine.stripBracketCitations(it) }
+            .ifEmpty {
+                topCitedDocs.take(6).map { item ->
+                    "${item.document.title.substringBefore(" — ").substringBefore(" - ").take(96)}: ${item.document.snippet.substringBefore(". ").take(120)}"
+                }.ifEmpty {
+                    listOf("Grounded across ${effectivePool.size} verified web and reference sources.")
                 }
             }
-            topCitedDocs.flatMap { it.document.summaryPoints }.forEach { pt ->
-                val clean = pt.trim()
-                if (clean.length in 14..180 &&
-                    !isPortalNoticeOrBoilerplate("$clean — factual verification padding text") &&
-                    !clean.contains("Top #", true) &&
-                    !clean.contains("Master Web Directory", true) &&
-                    !clean.contains("portal update", true)
-                ) {
-                    add(clean)
-                }
-            }
-        }.distinctBy { it.lowercase().take(48) }.take(6).ifEmpty {
-            topCitedDocs.take(4).map { item ->
-                "${item.document.domain}: ${item.document.title.substringBefore(" — ").substringBefore(" - ").take(76)}"
-            }.ifEmpty {
-                listOf("Grounded across ${effectivePool.size} verified live web and reference sources")
-            }
-        }
-
-        val citations = topCitedDocs.mapIndexed { idx, item ->
-            SummaryCitation(
-                index = idx + 1,
-                title = item.document.title,
-                domain = item.document.domain,
-                platform = item.document.platform,
-                url = item.document.canonicalUrl.ifBlank { item.document.url },
-                trustScore = item.scores.trustScore
-            )
-        }
 
         val placeMeta = rankedResults.firstNotNullOfOrNull { it.document.placeMeta }
-        val avgTrust = if (topCitedDocs.isNotEmpty()) {
-            topCitedDocs.map { it.scores.trustScore }.average().roundToInt().coerceIn(82, 99)
-        } else 94
+        val avgTrust = multiDocSummary.consensusPercent.coerceIn(82, 99)
 
         val sourceBreakdown = effectivePool
             .groupBy { it.document.sourceType.uppercase() }
             .mapValues { it.value.size }
 
-        val followUps = (knowledgeOverview?.relatedQueries.orEmpty() + listOf(
-            "$coreSubject official website",
-            "$coreSubject encyclopedia & history",
-            "$coreSubject latest news & updates",
-            "$coreSubject videos & social profiles"
-        )).distinctBy { it.lowercase() }.take(4)
+        val subtopicFollowUps = queryUnderstanding.subtopics.take(4).map { sub ->
+            "${queryUnderstanding.mainEntity.name.ifBlank { coreSubject }} $sub"
+        }
+        val followUps = (subtopicFollowUps + knowledgeOverview?.relatedQueries.orEmpty() + listOf(
+            "$coreSubject overview & history",
+            "$coreSubject latest statistics",
+            "$coreSubject latest news"
+        )).distinctBy { it.lowercase() }.take(5)
 
         return SynthesizedTopSummary(
             query = cleanQuery,
@@ -586,7 +479,12 @@ object PivaFitMarkdownAndVaneSynthesisEngine {
             primaryPlaceMeta = placeMeta,
             consensusScorePercent = avgTrust,
             verifiedSourceBreakdown = sourceBreakdown,
-            relatedFollowUpQueries = followUps
+            factCheckVerdict = multiDocSummary.factCheckVerdict,
+            relatedFollowUpQueries = followUps,
+            inlineCitedClaims = multiDocSummary.inlineCitedClaims,
+            pagesReadCount = multiDocSummary.pagesReadCount,
+            fullPagesReadCount = multiDocSummary.fullPagesReadCount,
+            sentencesAnalyzedCount = multiDocSummary.sentencesAnalyzedCount
         )
     }
 

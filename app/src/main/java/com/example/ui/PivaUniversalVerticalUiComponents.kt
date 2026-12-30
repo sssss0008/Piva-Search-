@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.icons.PivaIcons
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -569,7 +570,7 @@ fun PivaVerticalRoutingAndOperatorBar(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
+                                imageVector = PivaIcons.PivaAi,
                                 contentDescription = null,
                                 tint = accent,
                                 modifier = Modifier.size(13.dp)

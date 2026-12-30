@@ -31,6 +31,7 @@ import com.example.data.DomainRankingRule
 import com.example.data.DomainRuleAction
 import com.example.data.OfflineArticleSnapshot
 import com.example.data.PivaCompetitorFeaturesEngine
+import com.example.data.PivaContinuousCrawlerEngine
 import com.example.data.PivaPrivacyTelemetryStore
 import com.example.data.PivaSecureLocalBookmarksEngine
 import com.example.data.PivaTorSocks5ProxyManager
@@ -50,9 +51,12 @@ import com.example.data.local.PinnedVaultEntity
 import com.example.data.local.SearchHistoryEntity
 import com.example.data.local.SearchNodeEntity
 import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
 import com.example.data.remote.AiChatMessage
 import com.example.data.remote.AiPromptTemplate
 import com.example.data.remote.CloudCrawlQueueItem
+import com.example.data.remote.PivaLiveWebSearchCrawler
 import com.example.data.remote.CloudDomainGraphNode
 import com.example.data.remote.CloudSearchDocument
 import com.example.data.remote.CloudUserHistoryItem
@@ -61,19 +65,33 @@ import com.example.data.remote.FrontierCrawlerTelemetry
 import com.example.data.remote.GlobalKnowledgeSector
 import com.example.data.remote.LiveWeatherForecast
 import com.example.data.remote.PivaAiAssistantAndResearchEngine
+import com.example.data.remote.PivaAiChatSession
+import com.example.data.remote.PivaAiStudioEngine
+import com.example.data.remote.PivaAiStudioTab
 import com.example.data.remote.PivaAutonomous24x7Worker
 import com.example.data.remote.PivaCategoryPill
 import com.example.data.remote.PivaCloudFirestoreRepository
+import com.example.data.remote.PivaDocAnalysisAction
+import com.example.data.remote.PivaGeneratedImageItem
+import com.example.data.remote.PivaImageAspectRatio
+import com.example.data.remote.PivaImageModelTier
+import com.example.data.remote.PivaImageStudioMode
+import com.example.data.remote.PivaImageStylePreset
 import com.example.data.remote.PivaMultiThreadedFrontierCrawler
 import com.example.data.remote.PivaSearchBotEngine
 import com.example.data.remote.PivaSelfTrainingRanker
+import com.example.data.remote.PivaUploadedDocument
+import com.example.data.remote.PivaVideoProductionJob
+import com.example.data.remote.PivaVideoStyle
 import com.example.data.remote.PivaWebsiteDeepScanner
 import com.example.data.remote.PivaWorkspaceMode
 import com.example.data.remote.SearchEngineProvider
 import com.example.data.remote.SelfTrainingLtrWeights
 import com.example.data.remote.WebsiteDeepScanReport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -188,6 +206,7 @@ data class EphemeralSearchControlsState(
     val activeScholarCitationPaper: ScholarPaperSearchResult? = null,
     val isRefreshingLiveNodes: Boolean = false,
     val isProgressiveCrawlingTopPages: Boolean = false,
+    val crawledPagesRevision: Int = 0,
     val progressiveCrawlStatusText: String? = null,
     val activeNlpVerticalBadge: String? = null,
     val selectedVerticalId: com.example.data.PivaVerticalId? = null,
@@ -198,15 +217,43 @@ data class EphemeralSearchControlsState(
     val activePivaCategoryPill: PivaCategoryPill = PivaCategoryPill.ALL,
     val sessionPurgeCounter: Int = 0,
     val workspaceMode: PivaWorkspaceMode = PivaWorkspaceMode.HYBRID_SEARCH,
+    val activeAiStudioTab: PivaAiStudioTab = PivaAiStudioTab.CHAT_RAG,
     val aiChatMessages: List<AiChatMessage> = listOf(
         AiChatMessage(
             id = "welcome_ai_1",
             role = "assistant",
-            contentMarkdown = "Welcome to **Piva AI Assistant** (Live Web Grounding & Verified Citations).\n\nAsk any question, attach a URL for live page analysis, or pick a prompt template (`Web Research`, `Coding & Tech`, `Math & Formulas`, `Summarize Page`, `Translate & Define`).",
-            modelBadge = "Piva AI • Web Grounded",
+            contentMarkdown = "Welcome to **Piva AI** — your unified multimodal assistant for Live Web RAG, Document AI (PDF/DOCX/CSV/OCR), Image Studio, Video Storyboards, and Visual Q&A.\n\nAsk anything, attach an image for Vision/OCR, upload documents in **Document AI**, or switch to **Image Studio** / **Video Studio** above.",
+            modelBadge = "Piva AI • Web & Doc RAG",
             timestampLabel = "Ready"
         )
     ),
+    val aiChatSessions: List<PivaAiChatSession> = listOf(
+        PivaAiChatSession(
+            id = "session_default",
+            title = "General Chat",
+            messages = listOf(
+                AiChatMessage(
+                    id = "welcome_ai_1",
+                    role = "assistant",
+                    contentMarkdown = "Welcome to **Piva AI** — your unified multimodal assistant for Live Web RAG, Document AI (PDF/DOCX/CSV/OCR), Image Studio, Video Storyboards, and Visual Q&A.\n\nAsk anything, attach an image for Vision/OCR, upload documents in **Document AI**, or switch to **Image Studio** / **Video Studio** above.",
+                    modelBadge = "Piva AI • Web & Doc RAG",
+                    timestampLabel = "Ready"
+                )
+            )
+        )
+    ),
+    val activeAiChatSessionId: String = "session_default",
+    val chatAttachedImageBitmap: Bitmap? = null,
+    val uploadedDocuments: List<PivaUploadedDocument> = emptyList(),
+    val isAnalyzingDocuments: Boolean = false,
+    val documentAnalysisMarkdown: String? = null,
+    val documentAnalysisError: String? = null,
+    val isGeneratingAiImage: Boolean = false,
+    val aiImageGenError: String? = null,
+    val generatedAiImages: List<PivaGeneratedImageItem> = emptyList(),
+    val imageStudioEditSourceBitmap: Bitmap? = null,
+    val activeVideoProductionJob: PivaVideoProductionJob? = null,
+    val videoStudioRefBitmap: Bitmap? = null,
     val isGeneratingAiChat: Boolean = false,
     val webGroundingEnabled: Boolean = true,
     val attachedContextUrl: String = "",
@@ -228,6 +275,7 @@ data class EphemeralSearchControlsState(
     val siteScanFeedback: String? = null,
     val aiEnhancedSearchSummary: String? = null,
     val aiVerificationReport: com.example.data.remote.GroundedVerificationReport? = null,
+    val queryVerificationReport: com.example.data.QueryVerificationReport? = null,
     val isGeneratingAiSearchSummary: Boolean = false,
     val progressiveLocalMapsResult: com.example.data.remote.ProgressiveLocalSearchResult? = null,
     val isLoadingProgressiveMaps: Boolean = false,
@@ -275,6 +323,7 @@ class SearchViewModel(
     }
 
     private var autonomous24x7DaemonJob: Job? = null
+    private var activeVideoJobHandle: Job? = null
     private var appContextRef: Context? = null
 
     fun initialize24x7AutonomousSystem(context: Context) {
@@ -316,6 +365,7 @@ class SearchViewModel(
                 )
             }
             runCatching { PivaAutonomous24x7Worker.schedule24x7AutonomousCrawling(appCtx, enabled = true) }
+            runCatching { com.example.data.PivaContinuousCrawlerEngine.schedulePeriodic24x7Work(appCtx) }
             withContext(Dispatchers.Main) {
                 startInApp24x7AutonomousLoop()
             }
@@ -608,47 +658,241 @@ class SearchViewModel(
         }
     }
 
-    fun generateAiEnhancedSummaryForQuery(query: String) {
-        val clean = query.trim().ifBlank { return }
+    fun generateAiEnhancedSummaryForQuery(
+        query: String,
+        isAutoBackground: Boolean = false,
+        forceDeepResynthesis: Boolean = false
+    ) {
+        val rawInput = query.trim().ifBlank { return }
+        autoAiSummaryJob?.cancel()
+
+        // 1. VERIFY QUERY FIRST (<2ms): spell-check, normalize intent/entity, & verify source alignment before displaying any answer!
+        val currentResponseSnapshot = (_uiState.value as? SearchUiState.Results)?.response
+        val (verifiedQueryText, _, _) = com.example.data.PivaQueryVerificationEngine.verifyUserQuery(rawInput)
+        val clean = verifiedQueryText.ifBlank { rawInput }
+        val queryVerification = currentResponseSnapshot?.let { resp ->
+            com.example.data.PivaQueryVerificationEngine.verifyQueryAndBuildGroundedAnswer(rawInput, resp)
+        }
+
+        // 2. 0ms Instant Verified Answer: display disk-cached verified AI answer OR query-verified extractive answer immediately
+        val diskCachedAi = if (forceDeepResynthesis) {
+            null
+        } else {
+            com.example.data.PivaPersistentSearchCache.loadAiSummaryForQuery(clean)
+        }
+        val immediatePreSummary = diskCachedAi ?: queryVerification?.instantVerifiedAnswer
+
         _controls.update {
+            val keepExistingDeepText = forceDeepResynthesis &&
+                (it.aiEnhancedSearchSummary?.length ?: 0) >= 80
             it.copy(
-                isGeneratingAiSearchSummary = true,
-                aiVerificationReport = null,
-                aiEnhancedSearchSummary = "Synthesizing 3-pass grounded AI overview for \"$clean\"…"
+                isGeneratingAiSearchSummary = diskCachedAi.isNullOrBlank(),
+                queryVerificationReport = queryVerification ?: it.queryVerificationReport,
+                aiVerificationReport = if (isAutoBackground || forceDeepResynthesis) it.aiVerificationReport else null,
+                aiEnhancedSearchSummary = if (keepExistingDeepText) {
+                    it.aiEnhancedSearchSummary
+                } else {
+                    immediatePreSummary
+                        ?: if (isAutoBackground) it.aiEnhancedSearchSummary else "Reading full pages & synthesizing verified answer for \"$clean\"…"
+                }
             )
         }
-        viewModelScope.launch(safeCoroutineHandler) {
+
+        // If we already have a verified cached AI summary on disk and this is NOT a deep post-crawl upgrade,
+        // we rendered it in <3ms — no redundant slow LLM call needed!
+        if (isAutoBackground && !forceDeepResynthesis && !diskCachedAi.isNullOrBlank()) {
+            return
+        }
+
+        autoAiSummaryJob = viewModelScope.launch(safeCoroutineHandler) {
             val currentResponse = (_uiState.value as? SearchUiState.Results)?.response
+            val latestVerification = currentResponse?.let { resp ->
+                com.example.data.PivaQueryVerificationEngine.verifyQueryAndBuildGroundedAnswer(rawInput, resp)
+            }
+            if (latestVerification != null) {
+                _controls.update { it.copy(queryVerificationReport = latestVerification) }
+            }
+            val verifiedSitesForLlm = latestVerification?.verifiedWebsites?.take(18)
+                ?: currentResponse?.websites?.take(18).orEmpty()
+
+            // Collect FULL crawled page content, headings, tables, key-value facts, news articles,
+            // Q&A answers, scholar abstracts, code repos, books, open data, social posts & videos!
             val crawledChunks = buildList<com.example.data.remote.GroundedSourceChunk> {
-                currentResponse?.knowledgeOverview?.let { overview ->
-                    val summaryText = overview.encyclopedicSummary.ifBlank { overview.primaryDefinition }
-                    if (summaryText.isNotBlank() && overview.primarySourceUrl.startsWith("http")) {
+                val seenUrls = HashSet<String>()
+                fun appendFullChunk(title: String, url: String, rawBody: String, maxChars: Int = 3100) {
+                    if (!url.startsWith("http", ignoreCase = true)) return
+                    val normUrl = PivaLiveWebSearchCrawler.normalizeUrl(url).lowercase()
+                    val cleaned = rawBody.replace(Regex("\\s+"), " ").trim()
+                    if (cleaned.length >= 28 && seenUrls.add(normUrl)) {
                         add(
                             com.example.data.remote.GroundedSourceChunk(
                                 index = size + 1,
-                                title = overview.term.ifBlank { clean },
-                                url = overview.primarySourceUrl,
-                                snippet = summaryText.take(550)
+                                title = title.ifBlank { clean },
+                                url = url,
+                                snippet = cleaned.take(maxChars)
                             )
                         )
                     }
                 }
-                currentResponse?.websites?.take(9)?.forEach { site ->
-                    if (site.url.startsWith("http")) {
-                        add(
-                            com.example.data.remote.GroundedSourceChunk(
-                                index = size + 1,
-                                title = site.title,
-                                url = site.url,
-                                snippet = site.snippet.take(550)
-                            )
-                        )
+
+                // A. Knowledge Overview (Wikipedia / Wikidata / RestCountries)
+                currentResponse?.knowledgeOverview?.let { overview ->
+                    val summaryText = buildString {
+                        val base = overview.encyclopedicSummary.ifBlank { overview.primaryDefinition }
+                        if (base.isNotBlank()) append(base)
+                        if (overview.keyFacts.isNotEmpty()) {
+                            append("\nKey Verified Facts: ")
+                            append(overview.keyFacts.take(12).joinToString("; "))
+                        }
+                    }
+                    appendFullChunk(
+                        title = overview.term.ifBlank { clean },
+                        url = overview.primarySourceUrl,
+                        rawBody = summaryText,
+                        maxChars = 2400
+                    )
+                }
+
+                // B. Full Crawled Pages of Top Verified Websites (Firecrawl Clean Markdown + Live Crawl + Headings + Tables + Key-Value Facts)
+                verifiedSitesForLlm.forEach { site ->
+                    val fcScrape = com.example.data.remote.PivaFirecrawlEngine.getCachedScrape(site.url)
+                    val liveSnap = PivaLiveWebSearchCrawler.getCachedSnapshot(site.url)
+                    val cachedCrawl = PivaContinuousCrawlerEngine.getCachedCrawledPage(site.url)
+                    val richBody = buildString {
+                        if (fcScrape != null && fcScrape.success && fcScrape.markdown.length >= 120) {
+                            if (fcScrape.metadata.description.length >= 28) {
+                                append(fcScrape.metadata.description).append(" ")
+                            }
+                            append(fcScrape.markdown.take(2900))
+                        } else if (liveSnap != null) {
+                            if (liveSnap.headings.isNotEmpty()) {
+                                append("Page Sections: ").append(liveSnap.headings.take(8).joinToString(" • ")).append(". ")
+                            }
+                            if (liveSnap.keyValueFacts.isNotEmpty()) {
+                                append("Structured Facts: ")
+                                append(liveSnap.keyValueFacts.take(10).joinToString("; ") { "${it.first}: ${it.second}" })
+                                append(". ")
+                            }
+                            if (liveSnap.extractedTableRows.isNotEmpty()) {
+                                val headerLine = liveSnap.extractedTableHeaders.take(5).joinToString(" | ")
+                                if (headerLine.isNotBlank()) append("Table ($headerLine): ")
+                                append(
+                                    liveSnap.extractedTableRows.take(5)
+                                        .joinToString("; ") { row -> row.take(5).joinToString(" | ") }
+                                )
+                                append(". ")
+                            }
+                            if (liveSnap.metaDescription.length >= 32) append(liveSnap.metaDescription).append(" ")
+                            if (liveSnap.bestQueryPassage.length >= 40) append(liveSnap.bestQueryPassage).append(" ")
+                            if (liveSnap.fullCleanText.length >= 100) {
+                                append(liveSnap.fullCleanText.take(2800))
+                            } else if (liveSnap.chunks.isNotEmpty()) {
+                                append(liveSnap.chunks.take(5).joinToString(" ").take(2800))
+                            }
+                        } else if (cachedCrawl != null && cachedCrawl.bodyText.length >= 80) {
+                            if (cachedCrawl.headingsH1H3.isNotBlank()) {
+                                append("Sections: ").append(cachedCrawl.headingsH1H3).append(". ")
+                            }
+                            if (cachedCrawl.metaDescription.length >= 32) append(cachedCrawl.metaDescription).append(" ")
+                            append(cachedCrawl.bodyText.take(2800))
+                        }
+                        if (length < 140 && site.snippet.isNotBlank()) {
+                            append(site.snippet)
+                        }
+                    }
+                    val authenticTitle = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                        rawTitle = fcScrape?.metadata?.title?.ifBlank { site.title }
+                            ?: liveSnap?.title?.ifBlank { site.title }
+                            ?: site.title,
+                        sourcePostTitle = site.title,
+                        sourcePageUrl = site.url,
+                        domain = site.domain
+                    )
+                    appendFullChunk(
+                        title = authenticTitle,
+                        url = site.url,
+                        rawBody = richBody,
+                        maxChars = 3100
+                    )
+                }
+
+                // C. Live News Articles (preferring full crawled article body when available)
+                currentResponse?.newsItems?.take(8)?.forEach { news ->
+                    val newsSnap = PivaLiveWebSearchCrawler.getCachedSnapshot(news.url)
+                    val newsBody = buildString {
+                        append("[News ${news.publishedDate} • ${news.authorOrOutlet.ifBlank { news.domain }}] ")
+                        if (newsSnap != null && newsSnap.fullCleanText.length >= 120) {
+                            if (newsSnap.bestQueryPassage.length >= 40) append(newsSnap.bestQueryPassage).append(" ")
+                            append(newsSnap.fullCleanText.take(1800))
+                        } else {
+                            append(news.summary)
+                        }
+                    }
+                    appendFullChunk(news.title, news.url, newsBody, maxChars = 1900)
+                }
+
+                // D. Community Q&A & Developer Discussions (Stack Overflow, Reddit, Quora, HN)
+                currentResponse?.qaDiscussions?.take(6)?.forEach { qa ->
+                    val qaSnap = PivaLiveWebSearchCrawler.getCachedSnapshot(qa.url)
+                    val qaBody = buildString {
+                        append("[Q&A ${qa.platform} • ${qa.votesOrAnswersLabel}] ")
+                        append(qa.questionTitle).append(" — ")
+                        if (qaSnap != null && qaSnap.fullCleanText.length >= 120) {
+                            append(qaSnap.fullCleanText.take(1500))
+                        } else {
+                            append(qa.answerExcerpt)
+                        }
+                    }
+                    appendFullChunk(qa.questionTitle, qa.url, qaBody, maxChars = 1600)
+                }
+
+                // E. Scholar Papers & Peer-Reviewed Research
+                currentResponse?.scholarPapers?.take(4)?.forEach { paper ->
+                    val paperBody = buildString {
+                        append("[Research ${paper.publishedYear} • ${paper.journalOrPublisher}] ")
+                        if (paper.authors.isNotBlank()) append("Authors: ${paper.authors}. ")
+                        append(paper.abstractSnippet)
+                    }
+                    appendFullChunk(paper.title, paper.doiUrl, paperBody, maxChars = 1100)
+                }
+
+                // F. Code Repositories & Open-Source Libraries
+                currentResponse?.codeRepos?.take(4)?.forEach { repo ->
+                    val repoBody = "[Code • ${repo.language} • ${repo.starsCount} stars] ${repo.description}"
+                    appendFullChunk(repo.fullName, repo.repoUrl, repoBody, maxChars = 900)
+                }
+
+                // G. Open Data & Statistics Portals
+                currentResponse?.openData?.take(3)?.forEach { dataset ->
+                    val dataBody = "[Open Data • ${dataset.sourceNode} • ${dataset.categoryBadge}] ${dataset.summary}"
+                    appendFullChunk(dataset.title, dataset.url, dataBody, maxChars = 900)
+                }
+
+                // H. Books, Social Posts & Video Highlights
+                currentResponse?.books?.take(3)?.forEach { book ->
+                    val bookBody = "[Book by ${book.authors} (${book.publishYear})] ${book.description}"
+                    appendFullChunk(book.title, book.infoUrl, bookBody, maxChars = 800)
+                }
+                currentResponse?.socialPosts?.take(4)?.forEach { post ->
+                    val handle = post.authorName.ifBlank { post.authorId }.ifBlank { post.platform }
+                    val socialTitle = post.title.ifBlank { "${post.platform} • $handle" }
+                    val socialBody = "[${post.platform} • $handle] ${post.text}"
+                    appendFullChunk(socialTitle, post.url, socialBody, maxChars = 700)
+                }
+                currentResponse?.videos?.take(3)?.forEach { vid ->
+                    if (vid.description.length >= 40) {
+                        val vidBody = "[Video • ${vid.creator} • ${vid.durationOrFormat}] ${vid.description}"
+                        appendFullChunk(vid.title, vid.videoPageUrl, vidBody, maxChars = 700)
                     }
                 }
             }
+            if (isAutoBackground && !forceDeepResynthesis && crawledChunks.isEmpty()) {
+                _controls.update { it.copy(isGeneratingAiSearchSummary = false) }
+                return@launch
+            }
             val pinnedEntityUrls = currentResponse?.pinnedEntity?.allPinnedUrls()?.toList().orEmpty()
             val topDocs = PivaSearchBotEngine.rankSearchResults(_cloudSearchDocuments.value, clean)
-                .take(6)
+                .take(8)
                 .map { it.document }
             val report = PivaAiAssistantAndResearchEngine.generateVerifiedAiSearchOverview(
                 query = clean,
@@ -656,18 +900,44 @@ class SearchViewModel(
                 crawledChunksOverride = crawledChunks,
                 pinnedEntityUrls = pinnedEntityUrls,
                 onStreamUpdate = { partial ->
-                    _controls.update { it.copy(aiEnhancedSearchSummary = partial) }
+                    if (partial.trim().length >= 32 && !partial.contains("quota", ignoreCase = true)) {
+                        _controls.update { it.copy(aiEnhancedSearchSummary = partial) }
+                    }
                 }
             )
+            val answerTrimmed = report.answer.trim()
+            val looksLikeFallbackError = answerTrimmed.length < 40 ||
+                answerTrimmed.contains("quota", ignoreCase = true) ||
+                answerTrimmed.contains("unable to reach", ignoreCase = true) ||
+                answerTrimmed.contains("temporarily unavailable", ignoreCase = true) ||
+                answerTrimmed.contains("do not contain enough information to confirm", ignoreCase = true)
+            if (!looksLikeFallbackError && answerTrimmed.length >= 80) {
+                launch(Dispatchers.IO) {
+                    com.example.data.PivaPersistentSearchCache.saveAiSummaryForQuery(clean, answerTrimmed)
+                }
+            }
             _controls.update {
-                it.copy(
-                    aiEnhancedSearchSummary = report.answer,
-                    aiVerificationReport = report,
-                    isGeneratingAiSearchSummary = false
-                )
+                if (isAutoBackground && looksLikeFallbackError) {
+                    it.copy(
+                        isGeneratingAiSearchSummary = false
+                    )
+                } else {
+                    it.copy(
+                        aiEnhancedSearchSummary = report.answer,
+                        aiVerificationReport = report,
+                        isGeneratingAiSearchSummary = false
+                    )
+                }
             }
         }
     }
+
+    private fun buildInstantFastGroundedSummary(
+        query: String,
+        response: FederatedSearchResponse
+    ): String? = com.example.data.PivaQueryVerificationEngine
+        .verifyQueryAndBuildGroundedAnswer(query, response)
+        .instantVerifiedAnswer
 
     fun runProgressiveLocalMapsSearch(query: String, lat: Double, lon: Double) {
         val cleanQuery = query.trim().ifBlank { "places" }
@@ -731,8 +1001,9 @@ class SearchViewModel(
         PivaAutonomous24x7Worker.schedule24x7AutonomousCrawling(appCtx, enabled)
         if (enabled) {
             com.example.data.PivaContinuousCrawlerEngine.startContinuousDaemon()
+            com.example.data.PivaContinuousCrawlerEngine.schedulePeriodic24x7Work(appCtx)
             startInApp24x7AutonomousLoop()
-            val catCount = com.example.data.PivaMasterDirectoryEngine.status.value.totalCategories.coerceAtLeast(230)
+            val catCount = com.example.data.PivaGlobalTaxonomyEngine.totalGlobalCategoryCount()
             _controls.update {
                 it.copy(crawlerFeedback = "24/7 Autonomous Multi-Threaded Crawler & $catCount-Category Indexer ENABLED (WorkManager 15m + Active Daemon).")
             }
@@ -771,7 +1042,11 @@ class SearchViewModel(
                     )
                     persistCrawledBatchToLocalAndCloud(batch.indexedDocuments)
                     if (!com.example.ui.SafeWebViewSupport.isLiveBrowserActive()) {
-                        com.example.data.PivaContinuousCrawlerEngine.runSingleCrawlCycle(maxBatchSize = 4)
+                        com.example.data.PivaContinuousCrawlerEngine.enqueueNextGlobalTopSitesBatch(
+                            batchSize = 14,
+                            crawlImmediately = false
+                        )
+                        com.example.data.PivaContinuousCrawlerEngine.runSingleCrawlCycle(maxBatchSize = 6)
                         PivaSelfTrainingRanker.runAutonomousSelfTrainingEpoch(
                             context = appContextRef,
                             crawledDocuments = _cloudSearchDocuments.value,
@@ -781,7 +1056,7 @@ class SearchViewModel(
                 } catch (_: Exception) {
                 }
                 cycleIndex++
-                delay(120_000L)
+                delay(90_000L)
             }
         }
     }
@@ -966,6 +1241,7 @@ class SearchViewModel(
 
     private var activeSearchJob: Job? = null
     private var autocompleteJob: Job? = null
+    private var autoAiSummaryJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -984,13 +1260,22 @@ class SearchViewModel(
             _controls.update { it.copy(queryInput = newQuery, autocompleteSuggestions = emptyList()) }
             return
         }
-        // 1. Instant 0ms local dictionary + 490-Category Directory + Trie + Room history suggestions
+        // 1. Instant 0ms local history + 10,000+ Global Taxonomy + 700-Category Master Directory + Room index suggestions
+        val historyMatches = searchHistory.value
+            .map { it.queryText }
+            .filter { it.startsWith(trimmed, ignoreCase = true) || it.contains(trimmed, ignoreCase = true) }
+            .take(3)
+        val taxonomySuggestions = com.example.data.PivaGlobalTaxonomyEngine
+            .suggestAutocompleteTopics(trimmed, limit = 4)
         val localDocPairs = indexedDocuments.value.map { it.title to it.keywords }
         val dirSuggestions = com.example.data.PivaMasterDirectoryEngine
-            .searchDirectory(trimmed, maxResults = 4)
+            .searchDirectory(trimmed, maxResults = 3)
             .map { it.brandName }
         val instantLocalSuggestions = (
-            repository.getInstantLocalAutocomplete(trimmed, localDocPairs) + dirSuggestions
+            historyMatches +
+                taxonomySuggestions +
+                repository.getInstantLocalAutocomplete(trimmed, localDocPairs) +
+                dirSuggestions
             ).distinctBy { it.lowercase() }.take(8)
         _controls.update {
             it.copy(
@@ -999,10 +1284,14 @@ class SearchViewModel(
             )
         }
 
-        // 2. Asynchronously enrich with live internet autocomplete API suggestions (ultra-fast 60ms debounce)
+        // 2. Asynchronously enrich with live internet autocomplete API suggestions (ultra-fast 45ms debounce)
         autocompleteJob = viewModelScope.launch {
-            delay(60)
-            val mergedSuggestions = repository.fetchAutocompleteSuggestions(trimmed)
+            delay(45)
+            val mergedSuggestions = (
+                historyMatches.take(2) +
+                    repository.fetchAutocompleteSuggestions(trimmed) +
+                    taxonomySuggestions.take(2)
+                ).distinctBy { it.lowercase() }.take(8)
             _controls.update { state ->
                 if (state.queryInput.trim() == trimmed && mergedSuggestions.isNotEmpty()) {
                     state.copy(autocompleteSuggestions = mergedSuggestions)
@@ -1100,6 +1389,8 @@ class SearchViewModel(
             val isLocallyBlocked = pref?.action == "BLOCK"
             val isLiveGeneralWeb = site.sourceNode.contains("Official Entity", ignoreCase = true) ||
                 site.sourceNode.contains("Live Web Search", ignoreCase = true) ||
+                site.sourceNode.contains("Live Coding Authority", ignoreCase = true) ||
+                site.sourceNode.contains("Global Live Wire", ignoreCase = true) ||
                 site.sourceNode.contains("Live Authority", ignoreCase = true) ||
                 site.sourceNode.contains("Live Medical", ignoreCase = true) ||
                 site.sourceNode.contains("Category Authority", ignoreCase = true) ||
@@ -1110,8 +1401,16 @@ class SearchViewModel(
                 site.sourceNode.contains("Publisher RSS", ignoreCase = true) ||
                 site.sourceNode.contains("Live RSS Post", ignoreCase = true) ||
                 site.sourceNode.contains("Live Sitemap Post", ignoreCase = true) ||
+                site.sourceNode.contains("Listed Site", ignoreCase = true) ||
+                site.sourceNode.contains("WP-JSON", ignoreCase = true) ||
+                site.sourceNode.contains("Bluesky Live", ignoreCase = true) ||
+                site.sourceNode.contains("Reddit Live", ignoreCase = true) ||
+                site.sourceNode.contains("Mastodon Fediverse", ignoreCase = true) ||
+                site.sourceNode.contains("Lemmy Fediverse", ignoreCase = true) ||
                 site.sourceNode.contains("24/7", ignoreCase = true)
-            !isLocallyBlocked &&
+            val isInternalPiva = com.example.ui.SearchViewModel.isInternalPivaDomain(site.url, site.domain)
+            !isInternalPiva &&
+                !isLocallyBlocked &&
                 !SearchRepository.isSyntheticSearchPortalUrl(site.url) &&
                 !PivaPrivacyTelemetryStore.isSponsoredOrAdSearchResult(site.url, site.title, site.snippet) &&
                 (isLiveGeneralWeb || SearchRepository.isStrictlyRelevantToQuery(
@@ -1135,8 +1434,25 @@ class SearchViewModel(
             rawQuery = effectiveQuery,
             maxProfiles = 3
         )
+        val activeWorldCountry = com.example.data.PivaWorldCountriesEngine.findByCode(filter.selectedCountryCode)
+            ?: com.example.data.PivaWorldCountriesEngine.findByLegacyRegion(filter.region)
+        val localizedCountryResults = if (!activeWorldCountry.isGlobal) {
+            runCatching {
+                com.example.data.PivaWorldCountriesEngine.findLocalizedCategoryResults(
+                    country = activeWorldCountry,
+                    rawQuery = effectiveQuery,
+                    maxResults = 6
+                )
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
         val augmentedCandidates = buildList {
             addAll(cleanedCandidates)
+            localizedCountryResults.forEach { localSite ->
+                if (cleanedCandidates.none { it.domain.equals(localSite.domain, ignoreCase = true) }) {
+                    add(localSite)
+                }
+            }
             if (officialGovResult != null && cleanedCandidates.none {
                     it.domain.equals(officialGovResult.domain, ignoreCase = true)
                 }
@@ -1209,39 +1525,123 @@ class SearchViewModel(
         )
 
         // Enforce structured result hierarchy:
+        val countryBoostedOrdered = if (!activeWorldCountry.isGlobal) {
+            personalizedAdjusted.map { site ->
+                val localBoost = com.example.data.PivaWorldCountriesEngine.computeLocalCountryBoost(
+                    country = activeWorldCountry,
+                    domain = site.domain,
+                    title = site.title
+                )
+                if (localBoost > 0.0) {
+                    site.copy(score = site.score.copy(totalScore = site.score.totalScore + localBoost))
+                } else site
+            }.sortedByDescending { it.score.totalScore }
+        } else {
+            personalizedAdjusted
+        }
+
         // Positions 1-3 High-DA Websites -> Official Gov Site (if related) -> Latest Posts -> Latest News -> Company/Person Social Pages
         val structuredOrdered = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering(
             rawQuery = effectiveQuery,
-            rankedWebsites = personalizedAdjusted
+            rankedWebsites = countryBoostedOrdered
         )
 
+        // Clean & prioritize Today's news items (NEVER display raw URLs as description; exclude piva.search)
+        val todayIso = rememberTodayIsoDate()
+        val sanitizedOrderedNews = response.newsItems
+            .filterNot { isInternalPivaDomain(it.url, it.domain) }
+            .map { item ->
+                val cleanSum = PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                    rawSummary = item.summary,
+                    title = item.title,
+                    outletName = item.authorOrOutlet.ifBlank { item.domain },
+                    regionLabel = activeWorldCountry.name
+                )
+                val pubLower = item.publishedDate.lowercase()
+                val recencyBoost = when {
+                    pubLower.contains("today") || pubLower.contains("just now") ||
+                        pubLower.contains("min") || pubLower.contains("hour") ||
+                        pubLower.contains(todayIso) -> 18.0
+                    pubLower.contains("live") || pubLower.contains("2026") || pubLower.contains("2025") -> 8.0
+                    else -> 0.0
+                }
+                val localNewsBoost = com.example.data.PivaWorldCountriesEngine.computeLocalCountryBoost(
+                    country = activeWorldCountry,
+                    domain = item.domain,
+                    title = item.title
+                )
+                item.copy(
+                    summary = cleanSum,
+                    score = item.score + recencyBoost + localNewsBoost
+                )
+            }
+            .distinctBy { it.url.lowercase().trimEnd('/') }
+            .sortedByDescending { it.score }
+
+        val cleanedSocial = response.socialPosts.filterNot { isInternalPivaDomain(it.url, "") }
+
+        val sanitizedImages = response.images
+            .filterNot { PivaLiveWebSearchCrawler.isSyntheticPlaceholderMedia(it.id, it.title, it.imageUrl) }
+            .map { img ->
+                img.copy(
+                    title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                        rawTitle = img.title,
+                        sourcePageUrl = img.sourcePageUrl,
+                        domain = img.domain
+                    ),
+                    authorOrLicense = PivaLiveWebSearchCrawler.cleanMediaAttribution(img.authorOrLicense, img.domain)
+                )
+            }
+        val sanitizedVideos = response.videos
+            .filterNot { PivaLiveWebSearchCrawler.isSyntheticPlaceholderMedia(it.id, it.title, it.directStreamUrl ?: it.videoPageUrl) }
+            .map { vid ->
+                vid.copy(
+                    title = PivaLiveWebSearchCrawler.resolveAuthenticMediaTitle(
+                        rawTitle = vid.title,
+                        sourcePageUrl = vid.videoPageUrl,
+                        domain = vid.sourceNode
+                    )
+                )
+            }
+
         // Open-Source 256-dim AI semantic reranking for Images & Videos (boosted with Gemini terms when available)
-        val aiRankedImages = if (response.images.size > 1) {
-            com.example.data.PivaOpenSourceAiSearchEngine.rerankImagesWithOpenSourceAi(
-                rawQuery = effectiveQuery,
-                images = response.images,
-                extraSemanticBoostTerms = extraSemanticBoostTerms
-            )
+        val aiRankedImages = if (sanitizedImages.size > 1) {
+            runCatching {
+                com.example.data.PivaOpenSourceAiSearchEngine.rerankImagesWithOpenSourceAi(
+                    rawQuery = effectiveQuery,
+                    images = sanitizedImages,
+                    extraSemanticBoostTerms = extraSemanticBoostTerms
+                )
+            }.getOrDefault(sanitizedImages)
         } else {
-            response.images
+            sanitizedImages
         }
-        val aiRankedVideos = if (response.videos.size > 1) {
-            com.example.data.PivaOpenSourceAiSearchEngine.rerankVideosWithOpenSourceAi(
-                rawQuery = effectiveQuery,
-                videos = response.videos,
-                extraSemanticBoostTerms = extraSemanticBoostTerms
-            )
+        val aiRankedVideos = if (sanitizedVideos.size > 1) {
+            runCatching {
+                com.example.data.PivaOpenSourceAiSearchEngine.rerankVideosWithOpenSourceAi(
+                    rawQuery = effectiveQuery,
+                    videos = sanitizedVideos,
+                    extraSemanticBoostTerms = extraSemanticBoostTerms
+                )
+            }.getOrDefault(sanitizedVideos)
         } else {
-            response.videos
+            sanitizedVideos
         }
 
         val withMultiWeights = response.copy(
             websites = structuredOrdered,
+            newsItems = sanitizedOrderedNews,
+            socialPosts = cleanedSocial,
             images = aiRankedImages,
             videos = aiRankedVideos
         )
-        return repository.applyClickAffinityReRanking(withMultiWeights)
+        return runCatching { repository.applyClickAffinityReRanking(withMultiWeights) }
+            .getOrDefault(withMultiWeights)
     }
+
+    private fun rememberTodayIsoDate(): String = runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    }.getOrDefault("2026")
 
     fun addCustomSourcePortal(name: String, rawUrl: String) {
         val cleanName = name.trim().substringBefore(" — ").substringBefore(" | ").take(22).ifBlank { "Portal" }
@@ -1600,12 +2000,47 @@ class SearchViewModel(
         _controls.value.openTabs.firstOrNull { it.tabId == _controls.value.activeTabId }?.isIncognito == true
 
     fun setRegionPriority(region: SearchRegionFilter) {
+        val mappedCountry = com.example.data.PivaWorldCountriesEngine.findByLegacyRegion(region)
+        com.example.data.PivaWorldCountriesEngine.setActiveCountry(mappedCountry)
         com.example.data.PivaGlobalTopSitesRegistry.setDefaultRegionPriority(region)
         _controls.update { state ->
             state.copy(
-                searchFilters = state.searchFilters.copy(region = region),
-                crawlerFeedback = "Regional priority set to ${region.label}"
+                searchFilters = state.searchFilters.copy(
+                    region = region,
+                    selectedCountryCode = mappedCountry.isoCode
+                ),
+                crawlerFeedback = "Search region set to ${mappedCountry.displayPillLabel}"
             )
+        }
+        val activeQuery = _controls.value.queryInput.trim()
+        if (activeQuery.isNotBlank() && _uiState.value is SearchUiState.Results) {
+            executeSearch(activeQuery)
+        }
+    }
+
+    fun selectWorldCountry(country: com.example.data.PivaWorldCountriesEngine.WorldCountrySpec) {
+        com.example.data.PivaWorldCountriesEngine.setActiveCountry(country)
+        com.example.data.PivaGlobalTopSitesRegistry.setDefaultRegionPriority(country.mappedRegion)
+        _controls.update { state ->
+            state.copy(
+                searchFilters = state.searchFilters.copy(
+                    region = country.mappedRegion,
+                    selectedCountryCode = country.isoCode
+                ),
+                crawlerFeedback = if (country.isGlobal) {
+                    "🌐 Global"
+                } else {
+                    "${country.flagEmoji} ${country.name}"
+                }
+            )
+        }
+        if (!country.isGlobal) {
+            viewModelScope.launch(Dispatchers.IO + safeCoroutineHandler) {
+                com.example.data.PivaContinuousCrawlerEngine.enqueueCountryPopularSitesFor24x7Crawl(
+                    country = country,
+                    crawlImmediately = true
+                )
+            }
         }
         val activeQuery = _controls.value.queryInput.trim()
         if (activeQuery.isNotBlank() && _uiState.value is SearchUiState.Results) {
@@ -1697,23 +2132,51 @@ class SearchViewModel(
 
     fun closeBrowserTab(tabId: String) {
         val currentTabs = _controls.value.openTabs
+        val wasActiveTab = _controls.value.activeTabId == tabId
         if (currentTabs.size <= 1) {
+            // Closing the last/only tab cleanly exits the browser and resets to a fresh Home tab
             purgeEphemeralSession()
             return
         }
         val remaining = currentTabs.filterNot { it.tabId == tabId }
-        val nextActive = if (_controls.value.activeTabId == tabId) {
+        val nextActive = if (wasActiveTab) {
             remaining.last()
         } else {
             remaining.firstOrNull { it.tabId == _controls.value.activeTabId } ?: remaining.last()
         }
         _controls.update { state ->
+            val nextReaderTarget = if (!wasActiveTab) {
+                state.activeReaderTarget
+            } else if (!nextActive.readerTargetUrl.isNullOrBlank()) {
+                val sanitized = BraveGogglesAndShieldsEngine.sanitizeAndDeAmpUrl(
+                    rawUrl = nextActive.readerTargetUrl,
+                    container = nextActive.container,
+                    forceHttpsUpgrade = state.etpShield.httpsOnlyMode
+                )
+                ReaderTarget(
+                    title = nextActive.readerTargetTitle ?: nextActive.title,
+                    url = sanitized.sanitizedUrl,
+                    sourceNode = nextActive.container.label,
+                    sanitizationReport = sanitized
+                )
+            } else {
+                null
+            }
             state.copy(
                 openTabs = remaining,
                 activeTabId = nextActive.tabId,
                 activeContainer = nextActive.container,
-                queryInput = nextActive.queryOrUrl
+                queryInput = nextActive.queryOrUrl,
+                activeReaderTarget = nextReaderTarget,
+                showBrowserWorkspaceSheet = if (wasActiveTab && nextReaderTarget == null) false else state.showBrowserWorkspaceSheet
             )
+        }
+        if (wasActiveTab) {
+            if (nextActive.readerTargetUrl.isNullOrBlank() && nextActive.queryOrUrl.isBlank()) {
+                _uiState.value = SearchUiState.IdleHome
+            } else if (nextActive.readerTargetUrl.isNullOrBlank() && nextActive.queryOrUrl.isNotBlank()) {
+                executeSearch(nextActive.queryOrUrl, nextActive.activeSection)
+            }
         }
     }
 
@@ -1961,7 +2424,11 @@ class SearchViewModel(
         val raw = (explicitQuery ?: _controls.value.queryInput).trim()
         if (raw.isBlank()) return
 
+        // Immediately yield 24/7 background crawler so active user search gets 100% CPU, network, and DB priority
+        com.example.data.PivaContinuousCrawlerEngine.yieldForActiveSearch(4_500L)
+
         autocompleteJob?.cancel()
+        autoAiSummaryJob?.cancel()
 
         // 1. Evaluate Firefox AwesomeBar protocol / restriction tokens / direct URL navigation
         val awesomeParsed = FirefoxBrowserFeaturesEngine.parseAwesomeBarInput(raw)
@@ -2074,6 +2541,7 @@ class SearchViewModel(
                 isRefreshingLiveNodes = true,
                 aiEnhancedSearchSummary = null,
                 aiVerificationReport = null,
+                queryVerificationReport = null,
                 isGeneratingAiSearchSummary = false,
                 progressiveLocalMapsResult = null,
                 isLoadingProgressiveMaps = false,
@@ -2137,20 +2605,36 @@ class SearchViewModel(
                     val rankedCached = withContext(Dispatchers.Default) {
                         applyMultiWeightedViewModelRanking(cachedFresh)
                     }
+                    val verifiedCached = com.example.data.PivaQueryVerificationEngine
+                        .verifyQueryAndBuildGroundedAnswer(raw, rankedCached)
+                    val instantCachedAnswer = com.example.data.PivaPersistentSearchCache.loadAiSummaryForQuery(verifiedCached.verifiedQuery)
+                        ?: verifiedCached.instantVerifiedAnswer
                     _uiState.value = SearchUiState.Results(rankedCached)
                     _controls.update {
                         it.copy(
                             isRefreshingLiveNodes = false,
                             isProgressiveCrawlingTopPages = false,
+                            queryVerificationReport = verifiedCached,
+                            aiEnhancedSearchSummary = instantCachedAnswer ?: it.aiEnhancedSearchSummary,
                             progressiveCrawlStatusText = "Instant cached results (${rankedCached.websites.size} sources • 2ms)"
                         )
+                    }
+                    if (com.example.data.PivaBrowserEcosystemStore.state.value.settings.instantAnswersEnabled &&
+                        com.example.data.PivaPersistentSearchCache.loadAiSummaryForQuery(verifiedCached.verifiedQuery).isNullOrBlank() &&
+                        rankedCached.websites.isNotEmpty()
+                    ) {
+                        generateAiEnhancedSummaryForQuery(verifiedCached.verifiedQuery, isAutoBackground = true)
                     }
                     return@launch
                 }
 
+                // Pre-Search Query Verification (<2ms): spell-check & normalize typos before hitting live nodes
+                val (verifiedSearchQuery, _, _) = com.example.data.PivaQueryVerificationEngine.verifyUserQuery(raw)
+                val effectiveSearchQuery = verifiedSearchQuery.ifBlank { raw }
+
                 // STAGE 1 (< 30ms): Instant Local Room BM25 + Instant Tools + Vertical Top-Traffic Fallback
                 val instantPreliminary = repository.searchInternetAndIndex(
-                    rawQuery = raw,
+                    rawQuery = effectiveSearchQuery,
                     autoIndexDiscoveredWebsites = false,
                     includeLiveNetworkNodes = false,
                     regionFilter = activeFilters.region,
@@ -2175,13 +2659,13 @@ class SearchViewModel(
                 _controls.update {
                     it.copy(
                         isRefreshingLiveNodes = true,
-                        progressiveCrawlStatusText = "Instant results ready (${rankedPreliminary.websites.size} sources) • Updating live web…"
+                        progressiveCrawlStatusText = "Query verified • Updating live web…"
                     )
                 }
 
-                // STAGE 2 (Fast Adaptive-Quorum Live Pass): Open-Web + 24/7 Crawled + 220+-Cat Ready Directory + LinkedIn + Geo News + Social
+                // STAGE 2 (Fast Adaptive-Quorum Live Pass): Open-Web + 24/7 Crawled + 200K+-Cat Ready Directory + Global Sites & Socials
                 val fastLiveResponse = repository.searchInternetAndIndex(
-                    rawQuery = raw,
+                    rawQuery = effectiveSearchQuery,
                     autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb,
                     includeLiveNetworkNodes = true,
                     regionFilter = activeFilters.region,
@@ -2202,11 +2686,14 @@ class SearchViewModel(
                 val rankedFastLive = withContext(Dispatchers.Default) {
                     applyMultiWeightedViewModelRanking(enrichedFastLive)
                 }
+                val stage2QueryVerification = com.example.data.PivaQueryVerificationEngine
+                    .verifyQueryAndBuildGroundedAnswer(raw, rankedFastLive)
                 _uiState.value = SearchUiState.Results(rankedFastLive)
                 _controls.update {
                     it.copy(
                         isRefreshingLiveNodes = false,
                         isProgressiveCrawlingTopPages = true,
+                        queryVerificationReport = stage2QueryVerification,
                         progressiveCrawlStatusText = "Live results ready (${rankedFastLive.websites.size} sources) • Crawling sitemaps & fresh posts…"
                     )
                 }
@@ -2222,6 +2709,14 @@ class SearchViewModel(
                             )
                         }
                     }
+                }
+
+                // Auto-upgrade the top summary with a grounded, structured ChatGPT/Claude-style Piva AI synthesis
+                // in the background without blocking instant results.
+                if (com.example.data.PivaBrowserEcosystemStore.state.value.settings.instantAnswersEnabled &&
+                    rankedFastLive.websites.isNotEmpty()
+                ) {
+                    generateAiEnhancedSummaryForQuery(raw, isAutoBackground = true)
                 }
 
                 // Non-blocking background cloud telemetry recording (strictly skipped in Private Incognito tabs)
@@ -2244,29 +2739,82 @@ class SearchViewModel(
                     }
                 }
 
-                // STAGE 3 (Non-blocking Live Deep Crawl + Gemini AI Multimodal Rerank + Offline Fast Reader Auto-Cache)
-                launch(Dispatchers.IO) {
-                    val aiMultimodalDeferred = async {
-                        runCatching {
-                            PivaAiAssistantAndResearchEngine.analyzeAndRerankMultimodalSearchWithGemini(
-                                rawQuery = raw,
-                                verticalBadge = nlpAnalysis.vertical.badgeLabel,
-                                candidates = rankedFastLive.websites
+                // STAGE 3 (Non-blocking Firecrawl Live Scrape Ranking + Deep Crawl + Gemini AI Multimodal Rerank + Offline Fast Reader Auto-Cache)
+                launch(Dispatchers.IO + safeCoroutineHandler) {
+                    kotlinx.coroutines.supervisorScope {
+                        val firecrawlRankingDeferred = async {
+                            runCatching {
+                                com.example.data.remote.PivaFirecrawlEngine.searchAndScrapeForRanking(
+                                    query = raw,
+                                    candidateWebsites = rankedFastLive.websites,
+                                    maxScrapePages = 8,
+                                    perPageTimeoutMs = 2200L
+                                )
+                            }.getOrNull()
+                        }
+                        val aiMultimodalDeferred = async {
+                            runCatching {
+                                PivaAiAssistantAndResearchEngine.analyzeAndRerankMultimodalSearchWithGemini(
+                                    rawQuery = raw,
+                                    verticalBadge = nlpAnalysis.vertical.badgeLabel,
+                                    candidates = rankedFastLive.websites
+                                )
+                            }.getOrNull()
+                        }
+                        val (upgradedResponse, crawledSnapshots) = runCatching {
+                            repository.upgradeResponseWithLivePageDeepCrawl(
+                                baseResponse = rankedFastLive,
+                                regionFilter = activeFilters.region,
+                                timeRange = activeFilters.timeRange,
+                                autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb
                             )
-                        }.getOrNull()
-                    }
-                    val (upgradedResponse, crawledSnapshots) = repository.upgradeResponseWithLivePageDeepCrawl(
-                        baseResponse = rankedFastLive,
-                        regionFilter = activeFilters.region,
-                        timeRange = activeFilters.timeRange,
-                        autoIndexDiscoveredWebsites = _controls.value.autoIndexPublicWeb
-                    )
-                    val multimodalAi = aiMultimodalDeferred.await()
-                    val aiPriorityUrls = multimodalAi?.rankedUrls.orEmpty()
-                    val aiMediaBoostTerms = multimodalAi?.mediaBoostTerms.orEmpty()
+                        }.getOrDefault(rankedFastLive to emptyList())
+                        val firecrawlBundle = runCatching { firecrawlRankingDeferred.await() }.getOrNull()
+                        val multimodalAi = runCatching { aiMultimodalDeferred.await() }.getOrNull()
+                        val aiPriorityUrls = multimodalAi?.rankedUrls.orEmpty()
+                        val aiMediaBoostTerms = multimodalAi?.mediaBoostTerms.orEmpty()
 
-                    if (crawledSnapshots.isNotEmpty() || aiPriorityUrls.isNotEmpty() || aiMediaBoostTerms.isNotEmpty()) {
-                        val baseToRank = if (crawledSnapshots.isNotEmpty()) upgradedResponse else rankedFastLive
+                    // Immediately surface Firecrawl's fast extractive summary if AI summary hasn't finished yet
+                    val fastFcSummary = firecrawlBundle?.fastSummary?.summaryText?.takeIf { it.length >= 90 }
+                    if (fastFcSummary != null) {
+                        _controls.update { ctrl ->
+                            val curLen = ctrl.aiEnhancedSearchSummary?.length ?: 0
+                            if (curLen < 120 || ctrl.aiEnhancedSearchSummary?.startsWith("Reading full pages") == true) {
+                                ctrl.copy(aiEnhancedSearchSummary = fastFcSummary)
+                            } else {
+                                ctrl
+                            }
+                        }
+                    }
+
+                    val mediaOrVerticalsUpgraded = upgradedResponse.images.size > rankedFastLive.images.size ||
+                        upgradedResponse.videos.size > rankedFastLive.videos.size ||
+                        upgradedResponse.newsItems.size > rankedFastLive.newsItems.size ||
+                        upgradedResponse.qaDiscussions.size > rankedFastLive.qaDiscussions.size ||
+                        upgradedResponse.books.size > rankedFastLive.books.size ||
+                        upgradedResponse.audioItems.size > rankedFastLive.audioItems.size ||
+                        upgradedResponse.openData.size > rankedFastLive.openData.size ||
+                        upgradedResponse.socialPosts.size > rankedFastLive.socialPosts.size
+
+                    val hasFirecrawlUpgrade = !firecrawlBundle?.rankedWebsites.isNullOrEmpty()
+                    if (hasFirecrawlUpgrade || crawledSnapshots.isNotEmpty() || mediaOrVerticalsUpgraded || aiPriorityUrls.isNotEmpty() || aiMediaBoostTerms.isNotEmpty()) {
+                        val rawBase = if (crawledSnapshots.isNotEmpty() || mediaOrVerticalsUpgraded) upgradedResponse else rankedFastLive
+                        // Merge Firecrawl live-scraped websites (for Positions 1-3) and authentic Firecrawl images
+                        val fcSites = firecrawlBundle?.rankedWebsites.orEmpty()
+                        val fcImgs = firecrawlBundle?.authenticImages.orEmpty()
+                        val baseToRank = if (fcSites.isNotEmpty() || fcImgs.isNotEmpty()) {
+                            val mergedWeb = (fcSites + rawBase.websites)
+                                .distinctBy { it.url.lowercase().trimEnd('/') }
+                            val mergedImg = (fcImgs + rawBase.images)
+                                .distinctBy { it.imageUrl.lowercase() }
+                            rawBase.copy(
+                                websites = mergedWeb,
+                                images = mergedImg,
+                                totalResultsCount = mergedWeb.size
+                            )
+                        } else {
+                            rawBase
+                        }
                         val mergedSemanticTerms = (
                             aiMediaBoostTerms +
                                 multimodalAi?.relatedQueries.orEmpty() +
@@ -2312,6 +2860,8 @@ class SearchViewModel(
                                 extraSemanticBoostTerms = aiMediaBoostTerms
                             )
                         }
+                        val stage3QueryVerification = com.example.data.PivaQueryVerificationEngine
+                            .verifyQueryAndBuildGroundedAnswer(raw, finalRanked)
                         _uiState.value = SearchUiState.Results(finalRanked)
 
                         if (crawledSnapshots.isNotEmpty()) {
@@ -2340,33 +2890,53 @@ class SearchViewModel(
 
                         val statusMsg = buildString {
                             if (crawledSnapshots.isNotEmpty()) {
-                                append("Upgraded with ${crawledSnapshots.size} live-crawled pages")
+                                append("Read ${crawledSnapshots.size} full pages")
+                            }
+                            if (finalRanked.images.isNotEmpty() || finalRanked.videos.isNotEmpty()) {
+                                if (isNotEmpty()) append(" • ")
+                                append("${finalRanked.images.size} images, ${finalRanked.videos.size} videos")
                             }
                             if (aiPriorityUrls.isNotEmpty() || aiMediaBoostTerms.isNotEmpty()) {
                                 if (isNotEmpty()) append(" • ")
-                                append("AI multimodal reranked Web, Images & Videos (${nlpAnalysis.vertical.badgeLabel})")
+                                append("AI reranked (${nlpAnalysis.vertical.badgeLabel})")
                             }
                         }
                         _controls.update {
                             it.copy(
                                 isProgressiveCrawlingTopPages = false,
+                                crawledPagesRevision = it.crawledPagesRevision + 1,
+                                queryVerificationReport = stage3QueryVerification,
                                 progressiveCrawlStatusText = statusMsg.ifBlank { null }
+                            )
+                        }
+                        // ALWAYS upgrade the AI summary once full pages, news articles, Q&A posts & media have been read!
+                        if ((crawledSnapshots.isNotEmpty() || mediaOrVerticalsUpgraded) &&
+                            com.example.data.PivaBrowserEcosystemStore.state.value.settings.instantAnswersEnabled
+                        ) {
+                            generateAiEnhancedSummaryForQuery(
+                                query = raw,
+                                isAutoBackground = true,
+                                forceDeepResynthesis = true
                             )
                         }
                     } else {
                         _controls.update {
                             it.copy(
                                 isProgressiveCrawlingTopPages = false,
+                                crawledPagesRevision = it.crawledPagesRevision + 1,
                                 progressiveCrawlStatusText = null
                             )
                         }
                     }
+                    } // end supervisorScope
                 }
-            } catch (e: Exception) {
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
                 if (_uiState.value !is SearchUiState.Results) {
                     _uiState.value = SearchUiState.Error(
                         query = raw,
-                        message = e.localizedMessage ?: "Unable to reach federated search nodes."
+                        message = t.localizedMessage ?: "Unable to reach federated search nodes."
                     )
                 }
             } finally {
@@ -2629,41 +3199,453 @@ class SearchViewModel(
         _controls.update { it.copy(selectedPromptTemplate = template) }
     }
 
+    fun selectAiStudioTab(tab: PivaAiStudioTab) {
+        _controls.update { it.copy(activeAiStudioTab = tab) }
+    }
+
+    fun createNewAiChatSession() {
+        val newId = "session_${System.currentTimeMillis()}"
+        val welcome = AiChatMessage(
+            id = "welcome_ai_$newId",
+            role = "assistant",
+            contentMarkdown = "Started a fresh **Piva AI** session. Ask any question, attach an image for visual analysis, or switch tabs for Document AI, Image Studio, or Video Studio.",
+            modelBadge = "Piva AI • Ready",
+            timestampLabel = "Ready"
+        )
+        val newSession = PivaAiChatSession(
+            id = newId,
+            title = "New Chat",
+            messages = listOf(welcome)
+        )
+        _controls.update { state ->
+            val savedSessions = state.aiChatSessions.map { s ->
+                if (s.id == state.activeAiChatSessionId) s.copy(messages = state.aiChatMessages) else s
+            }
+            state.copy(
+                activeAiChatSessionId = newId,
+                aiChatSessions = (listOf(newSession) + savedSessions).take(8),
+                aiChatMessages = listOf(welcome),
+                chatAttachedImageBitmap = null
+            )
+        }
+    }
+
+    fun switchAiChatSession(sessionId: String) {
+        _controls.update { state ->
+            if (state.activeAiChatSessionId == sessionId) return@update state
+            val persisted = state.aiChatSessions.map { s ->
+                if (s.id == state.activeAiChatSessionId) s.copy(messages = state.aiChatMessages) else s
+            }
+            val target = persisted.firstOrNull { it.id == sessionId } ?: return@update state
+            state.copy(
+                activeAiChatSessionId = target.id,
+                aiChatSessions = persisted,
+                aiChatMessages = target.messages,
+                chatAttachedImageBitmap = null
+            )
+        }
+    }
+
+    fun attachChatImageFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val bitmap = PivaAiStudioEngine.decodeScaledBitmapFromUri(context, uri, maxDimensionPx = 1024)
+            _controls.update { it.copy(chatAttachedImageBitmap = bitmap) }
+        }
+    }
+
+    fun clearChatAttachedImage() {
+        _controls.update { it.copy(chatAttachedImageBitmap = null) }
+    }
+
+    fun uploadDocumentsForAiAnalyzer(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _controls.update { it.copy(isAnalyzingDocuments = true, documentAnalysisError = null) }
+        viewModelScope.launch {
+            val ingested = mutableListOf<PivaUploadedDocument>()
+            var lastError: String? = null
+            for (uri in uris.take(6)) {
+                try {
+                    val doc = PivaAiStudioEngine.ingestDocumentFromUri(context, uri)
+                    if (doc != null) {
+                        ingested.add(doc)
+                    } else {
+                        lastError = "Unsupported or empty document selected."
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e.localizedMessage ?: "Failed to read selected file."
+                }
+            }
+            _controls.update { state ->
+                val merged = (state.uploadedDocuments + ingested).distinctBy { it.displayName }.take(8)
+                state.copy(
+                    uploadedDocuments = merged,
+                    isAnalyzingDocuments = false,
+                    documentAnalysisError = if (ingested.isEmpty()) lastError else null
+                )
+            }
+        }
+    }
+
+    fun removeUploadedDocument(docId: String) {
+        _controls.update { state ->
+            state.copy(uploadedDocuments = state.uploadedDocuments.filterNot { it.id == docId })
+        }
+    }
+
+    fun clearUploadedDocuments() {
+        _controls.update {
+            it.copy(
+                uploadedDocuments = emptyList(),
+                documentAnalysisMarkdown = null,
+                documentAnalysisError = null
+            )
+        }
+    }
+
+    fun runDocumentAnalysis(question: String, action: PivaDocAnalysisAction? = null) {
+        val docs = _controls.value.uploadedDocuments
+        if (docs.isEmpty()) {
+            _controls.update {
+                it.copy(documentAnalysisError = "Upload at least one PDF, DOCX, CSV, TXT, or image document first.")
+            }
+            return
+        }
+        _controls.update {
+            it.copy(
+                isAnalyzingDocuments = true,
+                documentAnalysisError = null,
+                documentAnalysisMarkdown = "Piva AI reading ${docs.size} uploaded document(s) and streaming analysis…"
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val result = PivaAiStudioEngine.analyzeDocumentsStreaming(
+                    documents = docs,
+                    userQuestion = question,
+                    action = action,
+                    onStreamUpdate = { partial ->
+                        _controls.update { it.copy(documentAnalysisMarkdown = partial) }
+                    }
+                )
+                _controls.update {
+                    it.copy(
+                        isAnalyzingDocuments = false,
+                        documentAnalysisMarkdown = result,
+                        documentAnalysisError = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _controls.update {
+                    it.copy(
+                        isAnalyzingDocuments = false,
+                        documentAnalysisError = e.localizedMessage ?: "Document analysis failed. Verify network & Firebase AI Logic."
+                    )
+                }
+            }
+        }
+    }
+
+    fun pickImageStudioEditSource(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val bmp = PivaAiStudioEngine.decodeScaledBitmapFromUri(context, uri, maxDimensionPx = 1024)
+            _controls.update {
+                it.copy(
+                    imageStudioEditSourceBitmap = bmp,
+                    aiImageGenError = if (bmp == null) "Could not decode the selected image." else null
+                )
+            }
+        }
+    }
+
+    fun setImageStudioEditSourceBitmap(bitmap: Bitmap?) {
+        _controls.update { it.copy(imageStudioEditSourceBitmap = bitmap) }
+    }
+
+    fun generateOrEditAiImage(
+        prompt: String,
+        studioMode: PivaImageStudioMode = PivaImageStudioMode.AI_DESIGN_FREE,
+        aspectRatio: PivaImageAspectRatio,
+        modelTier: PivaImageModelTier,
+        stylePreset: PivaImageStylePreset?
+    ) {
+        val trimmed = prompt.trim()
+        if (trimmed.isBlank()) {
+            _controls.update { it.copy(aiImageGenError = "Enter an image prompt or edit instruction first.") }
+            return
+        }
+        val refBitmap = _controls.value.imageStudioEditSourceBitmap
+        _controls.update { it.copy(isGeneratingAiImage = true, aiImageGenError = null) }
+        viewModelScope.launch {
+            try {
+                val generatedBmp = when (studioMode) {
+                    PivaImageStudioMode.AI_DESIGN_FREE -> PivaAiStudioEngine.generateVectorDesignImage(
+                        prompt = trimmed,
+                        aspectRatio = aspectRatio,
+                        stylePreset = stylePreset,
+                        referenceBitmap = refBitmap
+                    )
+                    PivaImageStudioMode.AI_PHOTO_BLAZE -> PivaAiStudioEngine.generateOrEditImage(
+                        prompt = trimmed,
+                        aspectRatio = aspectRatio,
+                        modelTier = modelTier,
+                        stylePreset = stylePreset,
+                        referenceBitmap = refBitmap
+                    )
+                }
+                val newItem = PivaGeneratedImageItem(
+                    id = "img_${System.currentTimeMillis()}",
+                    prompt = trimmed,
+                    modelLabel = if (studioMode == PivaImageStudioMode.AI_DESIGN_FREE) {
+                        "Piva Design AI (Free)"
+                    } else {
+                        modelTier.label
+                    },
+                    aspectRatioLabel = aspectRatio.label,
+                    isEdit = refBitmap != null,
+                    bitmap = generatedBmp
+                )
+                _controls.update { state ->
+                    state.copy(
+                        isGeneratingAiImage = false,
+                        aiImageGenError = null,
+                        generatedAiImages = (listOf(newItem) + state.generatedAiImages).take(12)
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: TimeoutCancellationException) {
+                _controls.update {
+                    it.copy(
+                        isGeneratingAiImage = false,
+                        aiImageGenError = "Image generation timed out after 60s. Try again or switch to AI Design & Poster (Free)."
+                    )
+                }
+            } catch (e: Exception) {
+                val rawMsg = e.localizedMessage.orEmpty()
+                val friendly = when {
+                    rawMsg.contains("quota", ignoreCase = true) ||
+                        rawMsg.contains("429") ||
+                        rawMsg.contains("billing", ignoreCase = true) ||
+                        rawMsg.contains("limit: 0", ignoreCase = true) ||
+                        rawMsg.contains("free_tier", ignoreCase = true) ->
+                        if (studioMode == PivaImageStudioMode.AI_PHOTO_BLAZE) {
+                            "AI Photo generation requires the Firebase Blaze plan on project rising-area-466511-g1 (${rawMsg.take(140)}). Switch to 'AI Design & Poster (Free)' above to generate artwork immediately without billing."
+                        } else {
+                            "Gemini rate limit reached (${rawMsg.take(140)}). Please wait a moment and retry."
+                        }
+                    rawMsg.contains("safety", ignoreCase = true) || rawMsg.contains("blocked", ignoreCase = true) ->
+                        "Prompt was blocked by safety filters. Please revise the description."
+                    else -> rawMsg.ifBlank { "Image generation failed. Check connection and Firebase AI Logic configuration." }
+                }
+                _controls.update {
+                    it.copy(
+                        isGeneratingAiImage = false,
+                        aiImageGenError = friendly
+                    )
+                }
+            }
+        }
+    }
+
+    fun pickVideoStudioReferenceImage(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val bmp = PivaAiStudioEngine.decodeScaledBitmapFromUri(context, uri, maxDimensionPx = 1024)
+            _controls.update { it.copy(videoStudioRefBitmap = bmp) }
+        }
+    }
+
+    fun clearVideoStudioReferenceImage() {
+        _controls.update { it.copy(videoStudioRefBitmap = null) }
+    }
+
+    fun startVideoProductionJob(prompt: String, style: PivaVideoStyle, generateKeyframes: Boolean) {
+        val trimmed = prompt.trim()
+        if (trimmed.isBlank()) return
+        activeVideoJobHandle?.cancel()
+        val jobId = "PIVA-VID-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}"
+        val refBmp = _controls.value.videoStudioRefBitmap
+        activeVideoJobHandle = viewModelScope.launch {
+            try {
+                val finalJob = PivaAiStudioEngine.runVideoProductionJob(
+                    context = appContextRef,
+                    jobId = jobId,
+                    prompt = trimmed,
+                    style = style,
+                    referenceBitmap = refBmp,
+                    generateKeyframes = generateKeyframes,
+                    onProgress = { progressJob ->
+                        _controls.update { it.copy(activeVideoProductionJob = progressJob) }
+                    }
+                )
+                _controls.update { it.copy(activeVideoProductionJob = finalJob) }
+            } catch (e: CancellationException) {
+                _controls.update { state ->
+                    state.copy(
+                        activeVideoProductionJob = state.activeVideoProductionJob?.copy(
+                            isRunning = false,
+                            statusLabel = "Cancelled by user"
+                        )
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                _controls.update { state ->
+                    state.copy(
+                        activeVideoProductionJob = (state.activeVideoProductionJob ?: PivaVideoProductionJob(
+                            jobId = jobId,
+                            prompt = trimmed,
+                            style = style,
+                            statusLabel = "Failed",
+                            progressFraction = 0f,
+                            isRunning = false
+                        )).copy(
+                            isRunning = false,
+                            statusLabel = "Failed",
+                            errorMessage = e.localizedMessage ?: "Video storyboard production failed."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelVideoProductionJob() {
+        activeVideoJobHandle?.cancel()
+        activeVideoJobHandle = null
+        _controls.update { state ->
+            state.copy(
+                activeVideoProductionJob = state.activeVideoProductionJob?.copy(
+                    isRunning = false,
+                    statusLabel = "Cancelled"
+                )
+            )
+        }
+    }
+
     fun sendAiChatMessage(rawPrompt: String, explicitTemplate: AiPromptTemplate? = null) {
         val trimmed = rawPrompt.trim()
-        if (trimmed.isBlank()) return
+        val attachedBitmap = _controls.value.chatAttachedImageBitmap
+        if (trimmed.isBlank() && attachedBitmap == null) return
+        val effectivePrompt = trimmed.ifBlank {
+            "Analyze this image, extract any visible text (OCR), and summarize key insights."
+        }
         val template = explicitTemplate ?: _controls.value.selectedPromptTemplate
         val attachedUrl = _controls.value.attachedContextUrl.trim().takeIf { it.isNotBlank() }
         val userMsg = AiChatMessage(
             id = "user_${System.currentTimeMillis()}",
             role = "user",
-            contentMarkdown = trimmed,
+            contentMarkdown = if (attachedBitmap != null) "[Image Attached] $effectivePrompt" else effectivePrompt,
             attachedContextUrl = attachedUrl,
-            modelBadge = template.label,
+            modelBadge = if (attachedBitmap != null) "Piva AI Vision" else template.label,
             timestampLabel = "Sent"
         )
         val streamingBubbleId = "ai_stream_${System.currentTimeMillis()}"
-        _controls.update {
-            it.copy(
-                aiChatMessages = it.aiChatMessages + userMsg + AiChatMessage(
-                    id = streamingBubbleId,
-                    role = "assistant",
-                    contentMarkdown = "Searching live multi-sector sources (Coding, Health, Science, Finance, Free LMS) and streaming response…",
-                    modelBadge = "Piva AI • Grounding…",
-                    timestampLabel = "Live"
-                ),
+        _controls.update { state ->
+            val updatedMsgs = state.aiChatMessages + userMsg + AiChatMessage(
+                id = streamingBubbleId,
+                role = "assistant",
+                contentMarkdown = if (attachedBitmap != null) {
+                    "Piva AI Vision analyzing attached image and streaming response…"
+                } else {
+                    "Piva AI searching live multi-sector sources & workspace docs and streaming response…"
+                },
+                modelBadge = if (attachedBitmap != null) "Piva AI • Vision…" else "Piva AI • Grounding…",
+                timestampLabel = "Live"
+            )
+            val updatedSessions = state.aiChatSessions.map { s ->
+                if (s.id == state.activeAiChatSessionId) {
+                    val autoTitle = if (s.title == "General Chat" || s.title == "New Chat") {
+                        effectivePrompt.take(28)
+                    } else s.title
+                    s.copy(title = autoTitle, messages = updatedMsgs)
+                } else s
+            }
+            state.copy(
+                aiChatMessages = updatedMsgs,
+                aiChatSessions = updatedSessions,
+                chatAttachedImageBitmap = null,
                 isGeneratingAiChat = true
             )
         }
         viewModelScope.launch {
+            if (attachedBitmap != null) {
+                try {
+                    val (visionAnswer, usedBadge) = PivaAiStudioEngine.analyzeImageInChatStreaming(
+                        bitmap = attachedBitmap,
+                        userQuestion = effectivePrompt,
+                        onStreamUpdate = { partial, badge ->
+                            _controls.update { state ->
+                                state.copy(
+                                    aiChatMessages = state.aiChatMessages.map { msg ->
+                                        if (msg.id == streamingBubbleId) {
+                                            msg.copy(
+                                                contentMarkdown = partial,
+                                                modelBadge = badge,
+                                                timestampLabel = "Streaming…"
+                                            )
+                                        } else msg
+                                    }
+                                )
+                            }
+                        }
+                    )
+                    val finalReply = AiChatMessage(
+                        id = streamingBubbleId,
+                        role = "assistant",
+                        contentMarkdown = visionAnswer,
+                        modelBadge = usedBadge,
+                        timestampLabel = "Done"
+                    )
+                    _controls.update { state ->
+                        val finalMsgs = state.aiChatMessages.map { msg ->
+                            if (msg.id == streamingBubbleId) finalReply else msg
+                        }
+                        state.copy(
+                            aiChatMessages = finalMsgs,
+                            aiChatSessions = state.aiChatSessions.map { s ->
+                                if (s.id == state.activeAiChatSessionId) s.copy(messages = finalMsgs) else s
+                            },
+                            isGeneratingAiChat = false
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val errReply = AiChatMessage(
+                        id = streamingBubbleId,
+                        role = "assistant",
+                        contentMarkdown = "Piva AI Vision could not analyze this image: ${e.localizedMessage ?: "Network or Firebase AI Logic error."}",
+                        modelBadge = "Piva AI • Vision Error",
+                        timestampLabel = "Error"
+                    )
+                    _controls.update { state ->
+                        val finalMsgs = state.aiChatMessages.map { msg ->
+                            if (msg.id == streamingBubbleId) errReply else msg
+                        }
+                        state.copy(
+                            aiChatMessages = finalMsgs,
+                            aiChatSessions = state.aiChatSessions.map { s ->
+                                if (s.id == state.activeAiChatSessionId) s.copy(messages = finalMsgs) else s
+                            },
+                            isGeneratingAiChat = false
+                        )
+                    }
+                }
+                return@launch
+            }
+
             val rankedContext = PivaSearchBotEngine.rankSearchResults(
                 documents = _cloudSearchDocuments.value,
-                rawQuery = trimmed
+                rawQuery = effectivePrompt
             )
             val fullPromptWithPrefix = if (explicitTemplate != null) {
-                "${template.promptPrefix}$trimmed"
+                "${template.promptPrefix}$effectivePrompt"
             } else {
-                trimmed
+                effectivePrompt
             }
             val aiReply = PivaAiAssistantAndResearchEngine.generateGroundedChatResponse(
                 userPrompt = fullPromptWithPrefix,
@@ -2671,7 +3653,8 @@ class SearchViewModel(
                 rankedWebContext = rankedContext,
                 webGroundingEnabled = _controls.value.webGroundingEnabled,
                 attachedUrlContext = attachedUrl,
-                rawSearchTopic = trimmed,
+                uploadedDocuments = _controls.value.uploadedDocuments,
+                rawSearchTopic = effectivePrompt,
                 context = appContextRef,
                 onLiveDocsDiscovered = { liveDocs ->
                     persistCrawledBatchToLocalAndCloud(liveDocs)
@@ -2693,17 +3676,17 @@ class SearchViewModel(
                 }
             )
             // Persist LLM knowledge synthesis into local Room BM25 database and Cloud Firestore knowledge_entities
-            val knowledgeUrl = "https://piva.search/llm-knowledge/${trimmed.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')}"
+            val knowledgeUrl = "https://piva.search/llm-knowledge/${effectivePrompt.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')}"
             val cleanSnippet = aiReply.contentMarkdown.replace(Regex("[#*`]"), "").replace(Regex("\\s+"), " ").trim().take(750)
             repository.addCustomIndexEntry(
                 url = knowledgeUrl,
-                title = "Piva AI & Open-Source LLM Knowledge: ${trimmed.take(90)}",
+                title = "Piva AI Knowledge: ${effectivePrompt.take(90)}",
                 snippet = cleanSnippet,
-                keywords = PivaSearchBotEngine.extractKeywords(trimmed, cleanSnippet).joinToString(", ")
+                keywords = PivaSearchBotEngine.extractKeywords(effectivePrompt, cleanSnippet).joinToString(", ")
             )
             cloudRepository?.upsertKnowledgeEntity(
-                entityName = trimmed.take(120),
-                category = "AI & Open-Source LLM Knowledge",
+                entityName = effectivePrompt.take(120),
+                category = "Piva AI Knowledge",
                 summary = cleanSnippet,
                 thumbnailUrl = "",
                 officialUrl = aiReply.citations.firstOrNull()?.url ?: knowledgeUrl,
@@ -2711,9 +3694,13 @@ class SearchViewModel(
                 relatedQueries = aiReply.citations.map { it.title }.take(4)
             )
             _controls.update { state ->
+                val finalMsgs = state.aiChatMessages.map { msg ->
+                    if (msg.id == streamingBubbleId) aiReply else msg
+                }
                 state.copy(
-                    aiChatMessages = state.aiChatMessages.map { msg ->
-                        if (msg.id == streamingBubbleId) aiReply else msg
+                    aiChatMessages = finalMsgs,
+                    aiChatSessions = state.aiChatSessions.map { s ->
+                        if (s.id == state.activeAiChatSessionId) s.copy(messages = finalMsgs) else s
                     },
                     isGeneratingAiChat = false
                 )
@@ -2722,17 +3709,22 @@ class SearchViewModel(
     }
 
     fun clearAiChatHistory() {
-        _controls.update {
-            it.copy(
-                aiChatMessages = listOf(
-                    AiChatMessage(
-                        id = "welcome_ai_fresh_${System.currentTimeMillis()}",
-                        role = "assistant",
-                        contentMarkdown = "Chat session cleared. Ask any question or select a prompt template below.",
-                        modelBadge = "Piva AI • Grounded",
-                        timestampLabel = "Ready"
-                    )
-                )
+        val cleared = listOf(
+            AiChatMessage(
+                id = "welcome_ai_fresh_${System.currentTimeMillis()}",
+                role = "assistant",
+                contentMarkdown = "Piva AI chat cleared. Ask any question, attach an image for Vision, or pick a prompt template above.",
+                modelBadge = "Piva AI • Grounded",
+                timestampLabel = "Ready"
+            )
+        )
+        _controls.update { state ->
+            state.copy(
+                aiChatMessages = cleared,
+                aiChatSessions = state.aiChatSessions.map { s ->
+                    if (s.id == state.activeAiChatSessionId) s.copy(messages = cleared) else s
+                },
+                chatAttachedImageBitmap = null
             )
         }
     }
@@ -3048,6 +4040,20 @@ class SearchViewModel(
                     it.copy(isSyncing = false, lastOperationSummary = "Cloud pull failed: ${err.message ?: "Check connection"}")
                 }
             }
+        }
+    }
+
+    companion object {
+        fun isInternalPivaDomain(url: String?, domain: String?): Boolean {
+            val u = url.orEmpty().lowercase()
+            val d = domain.orEmpty().lowercase().removePrefix("www.")
+            return d == "piva.search" ||
+                d.endsWith(".piva.search") ||
+                d == "pivasearch.org" ||
+                d.endsWith(".pivasearch.org") ||
+                u.contains("://piva.search") ||
+                u.contains("://www.piva.search") ||
+                u.contains("://pivasearch.org")
         }
     }
 

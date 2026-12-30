@@ -101,14 +101,24 @@ object SafeWebViewSupport {
     private val activeLiveWebViewCount = AtomicInteger(0)
 
     /**
-     * Marks an in-app live WebView session as active and trims image caches so Android's
-     * Low Memory Killer does not terminate Chromium's sandboxed renderer process (code -1).
+     * Marks an in-app live WebView session as active and trims image/crawler/OkHttp caches so
+     * Android's Low Memory Killer does not terminate Chromium's sandboxed renderer process (code -1).
      */
     fun onLiveBrowserOpened(context: Context?) {
         activeLiveWebViewCount.incrementAndGet()
+        performEmergencyMemoryTrim(context)
+    }
+
+    /**
+     * Reclaims memory across Coil, crawler indexes, and idle OkHttp connection pools so Chromium's
+     * out-of-process sandboxed WebView renderer has maximum RAM headroom.
+     */
+    fun performEmergencyMemoryTrim(context: Context?) {
         PivaSafeImageLoader.clearMemoryCache(context)
-        runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory() }
-        runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.clearPageCacheForTest() }
+        runCatching { com.example.data.PivaContinuousCrawlerEngine.pauseForLiveBrowserAndTrimMemory(aggressive = true) }
+        runCatching { com.example.data.remote.PivaLiveWebSearchCrawler.trimMemoryAndConnections() }
+        runCatching { com.example.data.remote.PivaFirecrawlEngine.trimMemoryAndConnections() }
+        runCatching { NativeZeroTraceReaderClient.httpClient.connectionPool.evictAll() }
     }
 
     fun onLiveBrowserClosed() {
@@ -145,16 +155,91 @@ object SafeWebViewSupport {
     }
 
     /**
-     * Always returns false so Piva Search renders the REAL LIVE original website inside its
-     * embedded browser instead of substituting a text-extracted summary/reader page.
+     * Detects virtualized/headless Android emulators (Cuttlefish/SwiftShader/Goldfish/Ranchu)
+     * where Chromium's sandboxed WebView renderer (`aw_browser_terminator.cc`) crashes with
+     * `code -1`. Always returns `false` on real physical Android devices and JVM unit tests.
      */
-    fun isHeadlessEmulatorWithoutRenderNode(): Boolean = false
+    fun isHeadlessEmulatorWithoutRenderNode(): Boolean = shouldUseSoftwareLayer()
 
     /**
-     * Latches only after an actual renderer crash is explicitly recorded (never prematurely on launch).
+     * Latches to `true` ONLY when an actual Chromium renderer crash occurred (`rendererCrashCount > 0`)
+     * so every website opens directly in the live interactive browser immediately without ever forcing
+     * a summarized preview first. Software-layer stabilization (`shouldUseSoftwareLayer()`) still applies
+     * automatically inside `PivaGeckoWebPane`.
      */
-    fun isWebViewRendererUnsafe(): Boolean =
-        rendererCrashCount > 0 && !userBypassedEmulatorGuard
+    fun isWebViewRendererUnsafe(): Boolean = rendererCrashCount > 0
+
+    /**
+     * Prevents secondary embedded preview widgets (Maps Leaflet embed, Split-View Hub dialog, PDF printer)
+     * from spawning competing Chromium WebView renderers on virtualized/low-RAM emulators while the
+     * primary full-screen browser still opens real live websites directly.
+     */
+    fun isSecondaryWebViewAllowed(): Boolean = !isWebViewRendererUnsafe() && !shouldUseSoftwareLayer()
+
+    private val HEAVY_RENDERER_BLOAT_MARKERS = arrayOf(
+        "googlesyndication.com",
+        "doubleclick.net",
+        "googletagmanager.com",
+        "google-analytics.com",
+        "pagead2.googlesyndication",
+        "adservice.google",
+        "securepubads.g.doubleclick",
+        "imasdk.googleapis.com",
+        "amazon-adsystem.com",
+        "criteo.com",
+        "criteo.net",
+        "taboola.com",
+        "outbrain.com",
+        "pubmatic.com",
+        "adnxs.com",
+        "rubiconproject.com",
+        "openx.net",
+        "hotjar.com",
+        "clarity.ms",
+        "sentry.io",
+        "newrelic.com",
+        "datadoghq.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "chartbeat.com",
+        "segment.io",
+        "mixpanel.com",
+        "amplitude.com",
+        "onesignal.com",
+        "fbevents.js",
+        "bat.bing.com",
+        "ads-twitter.com",
+        "tiktok.com/i18n/pixel",
+        "snapchat.com/scevent"
+    )
+
+    /**
+     * Fast zero-allocation subresource guard invoked from Chromium's IO thread to block
+     * RAM-hogging ad/analytics SDKs, source maps, and non-main-frame video preloads that
+     * otherwise trigger OOM/LMK kills (`aw_browser_terminator.cc` code -1) on low-RAM devices.
+     */
+    fun shouldBlockHeavySubResource(
+        requestUrl: String,
+        isForMainFrame: Boolean,
+        isLowRamEnv: Boolean
+    ): Boolean {
+        if (isForMainFrame) return false
+        val lower = requestUrl.lowercase()
+        if (lower.endsWith(".js.map") || lower.endsWith(".css.map")) return true
+        for (marker in HEAVY_RENDERER_BLOAT_MARKERS) {
+            if (lower.contains(marker)) return true
+        }
+        if (isLowRamEnv) {
+            val pathOnly = lower.substringBefore('?').substringBefore('#')
+            if (pathOnly.endsWith(".m4s") ||
+                pathOnly.endsWith(".ts") ||
+                (pathOnly.endsWith(".mp4") && !lower.contains("video"))
+            ) {
+                return true
+            }
+        }
+        return false
+    }
 
     /**
      * Allows user to manually retry live WebView after a renderer recovery.
@@ -276,11 +361,7 @@ object SafeWebViewSupport {
                 domStorageEnabled = true
                 databaseEnabled = false
                 setGeolocationEnabled(false)
-                cacheMode = if (isEmulatorEnv) {
-                    android.webkit.WebSettings.LOAD_NO_CACHE
-                } else {
-                    android.webkit.WebSettings.LOAD_DEFAULT
-                }
+                cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
                 loadsImagesAutomatically = !ecoSettings.imageDataSaverEnabled
                 blockNetworkImage = ecoSettings.imageDataSaverEnabled
                 useWideViewPort = useWideViewport
@@ -478,8 +559,8 @@ object SafeWebViewSupport {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
-                val lowerReq = reqUrl.lowercase()
-                if (lowerReq.endsWith(".js.map") || lowerReq.endsWith(".css.map")) {
+                val isMainFrame = request.isForMainFrame
+                if (shouldBlockHeavySubResource(reqUrl, isMainFrame, shouldUseSoftwareLayer())) {
                     return com.example.data.PivaPageGraphAndBrowserCoreEngine.createBlockedWebResourceResponse(reqUrl)
                 }
                 val siteKey = currentPageUrl.ifBlank { reqUrl }
@@ -636,12 +717,16 @@ object SafeWebViewSupport {
         if (!destroyedWebViews.add(webView)) return
         runCatching {
             (webView.parent as? ViewGroup)?.removeView(webView)
-            if (!rendererAlreadyGone) {
-                webView.stopLoading()
-                webView.onPause()
-            }
+            webView.setDownloadListener(null)
+            webView.setFindListener(null)
             webView.webChromeClient = null
             webView.webViewClient = WebViewClient()
+            if (!rendererAlreadyGone) {
+                webView.stopLoading()
+                runCatching { webView.loadUrl("about:blank") }
+                runCatching { webView.clearHistory() }
+                webView.onPause()
+            }
             webView.removeAllViews()
             webView.destroy()
         }
@@ -805,11 +890,25 @@ fun CrashFreeNativeWebPane(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (isLoading) "Loading page…" else "Unable to load page",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = mutedTextColor
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    if (isLoading) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 3.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text(
+                        text = if (isLoading) "Loading live page…" else "Unable to load page",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = mutedTextColor
+                    )
+                }
             }
         } else {
             LazyColumn(

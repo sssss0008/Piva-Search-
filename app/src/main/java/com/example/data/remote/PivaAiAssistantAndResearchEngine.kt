@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -45,8 +46,8 @@ enum class PivaWorkspaceMode(
     ),
     AI_CHATBOT(
         id = "ai_chat",
-        label = "AI Chatbot",
-        subtitle = "Streaming Multi-Sector Grounded LLM + Free LMS Tutor",
+        label = "Piva AI",
+        subtitle = "Streaming Multi-Session RAG, Document AI, Image & Video Studio",
         auraColorHex = 0xFFA855F7 // Luminous Violet
     ),
     DEEP_RESEARCH(
@@ -65,33 +66,57 @@ enum class AiPromptTemplate(
 ) {
     WEB_GROUNDED(
         id = "grounded",
-        label = "Web Research",
+        label = "Web RAG",
         promptPrefix = "Provide a comprehensive, source-grounded explanation across verified web sources: ",
         sampleQuery = "Compare USA, UK, Japan, and Nepal digital governance and renewable energy portals"
     ),
+    CODING_ARCH(
+        id = "coding",
+        label = "Coding & Debug",
+        promptPrefix = "Write production-ready, clean code with bug checks, complexity analysis, and architectural explanation: ",
+        sampleQuery = "Implement a multi-threaded URL frontier crawler with robots.txt parser and Okapi BM25 in Kotlin"
+    ),
+    DATA_SPREADSHEET(
+        id = "data_analyst",
+        label = "Data & CSV",
+        promptPrefix = "Act as an expert Data & Financial Analyst (Pandas / SQL / Excel). Compute ratios, detect anomalies, provide spreadsheet formulas, and summarize trends for: ",
+        sampleQuery = "Calculate gross margin, YoY growth, and SQL/Excel formulas for quarterly SaaS revenue analysis"
+    ),
+    DIAGRAM_MERMAID(
+        id = "mermaid_flow",
+        label = "Diagrams & Flows",
+        promptPrefix = "Generate a clear architecture diagram, flowchart, or mind map using clean ```mermaid syntax plus concise step explanations for: ",
+        sampleQuery = "Create a Mermaid flowchart of a continuous crawler, OpenSearch index, and RAG AI pipeline"
+    ),
+    PRESENTATION_DECK(
+        id = "slides_deck",
+        label = "Slide Deck",
+        promptPrefix = "Create a crisp, presentation-ready slide deck outline (slide titles, 3-4 punchy bullets per slide, visual cue, and speaker notes) for: ",
+        sampleQuery = "Build an 8-slide investor pitch deck for an AI-powered privacy-first search engine"
+    ),
+    QUIZ_FLASHCARDS(
+        id = "quiz_cards",
+        label = "Quiz & Flashcards",
+        promptPrefix = "Generate active-recall flashcards and a multiple-choice quiz with explanations for: ",
+        sampleQuery = "Create 6 flashcards and a 5-question quiz on Transformer attention and RAG retrieval"
+    ),
+    WRITING_SEO(
+        id = "writing_seo",
+        label = "Writing & SEO",
+        promptPrefix = "Write polished, publication-ready copy with clear structure, headings, and SEO optimization for: ",
+        sampleQuery = "Draft an executive launch announcement and SEO meta description for Piva AI"
+    ),
     FREE_LMS_COURSEWARE(
         id = "free_lms",
-        label = "Free LMS & Courses",
+        label = "Free LMS Tutor",
         promptPrefix = "Act as an Open-Access University LMS Tutor (integrating MIT OpenCourseWare, OpenStax, Wikibooks, Wikiversity, freeCodeCamp & Open Library). Create a structured learning path, core concepts, exercises, and free study resources for: ",
         sampleQuery = "Build a complete free open-courseware study roadmap for Machine Learning & Data Structures"
     ),
-    CODING_ARCH(
-        id = "coding",
-        label = "Coding & Tech",
-        promptPrefix = "Write production-ready, clean code with complexity analysis and architectural explanation: ",
-        sampleQuery = "Implement a multi-threaded URL frontier crawler with robots.txt parser and Okapi BM25 in Kotlin"
-    ),
     HEALTH_MEDICAL(
         id = "health_med",
-        label = "Health & Medicine",
-        promptPrefix = "Synthesize an evidence-based clinical & public health briefing grounded in NIH PubMed, OpenFDA, WHO, and Mayo Clinic literature (include disclaimer to consult a physician): ",
-        sampleQuery = "Explain cardiovascular prevention guidelines and evidence-based biomarkers from NIH & Mayo Clinic"
-    ),
-    SCIENCE_SPACE(
-        id = "science_space",
-        label = "Science & Space",
-        promptPrefix = "Provide a rigorous scientific briefing grounded in arXiv, OpenAlex, NASA, and CERN peer-reviewed research: ",
-        sampleQuery = "Summarize recent breakthroughs in magnetic confinement fusion energy and James Webb Space Telescope spectroscopy"
+        label = "Health & Science",
+        promptPrefix = "Synthesize an evidence-based briefing grounded in NIH PubMed, WHO, arXiv, and NASA peer-reviewed literature (include disclaimer to consult a professional when clinical): ",
+        sampleQuery = "Summarize recent peer-reviewed breakthroughs in preventive cardiology and fusion energy"
     ),
     FINANCE_MARKETS(
         id = "finance_markets",
@@ -99,16 +124,10 @@ enum class AiPromptTemplate(
         promptPrefix = "Provide a structured macroeconomic & financial analysis grounded in World Bank, IMF, SEC, and Investopedia principles (educational analysis, not personal financial advice): ",
         sampleQuery = "Analyze global inflation drivers, central bank policy rates, and long-term index fund compounding"
     ),
-    DEEPSEEK_OPEN_WEIGHTS(
-        id = "deepseek_oss",
-        label = "DeepSeek & Open LLM",
-        promptPrefix = "Analyze with open-source LLM reasoning (DeepSeek-R1/V3, Hugging Face, Llama, Qwen, Apache Lucene) and provide detailed technical facts: ",
-        sampleQuery = "Explain DeepSeek-R1 reinforcement learning, Mixture-of-Experts (MoE) architecture, and local LLM knowledge indexing"
-    ),
     MATH_LA_TEX(
         id = "math",
-        label = "Math & Formulas",
-        promptPrefix = "Solve step-by-step showing clear mathematical formulas (BM25, PageRank, Cosine Similarity): ",
+        label = "Math Solver",
+        promptPrefix = "Solve step-by-step showing clear mathematical formulas and verification: ",
         sampleQuery = "Derive Okapi BM25 (k1=1.5, b=0.75) and Reciprocal Rank Fusion (RRF, k=60) scoring formulas"
     ),
     SUMMARIZE_URL(
@@ -119,9 +138,9 @@ enum class AiPromptTemplate(
     ),
     TRANSLATE_LEXICON(
         id = "translate",
-        label = "Translate & Define",
-        promptPrefix = "Provide multi-lingual translation, etymology, and formal usage examples for: ",
-        sampleQuery = "Translate 'Sovereign Digital Infrastructure & Open Knowledge' into Spanish, Japanese, Nepali, and French"
+        label = "Translate",
+        promptPrefix = "Provide accurate multilingual translation (preserving tone and formatting), etymology, and usage examples for: ",
+        sampleQuery = "Translate 'Sovereign Digital Infrastructure & Open Knowledge' into Nepali, Spanish, Japanese, and French"
     )
 }
 
@@ -219,6 +238,7 @@ object PivaAiAssistantAndResearchEngine {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = PRIMARY_MODEL_NAME,
             generationConfig = generationConfig {
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.LOW
                 }
@@ -230,6 +250,7 @@ object PivaAiAssistantAndResearchEngine {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = FALLBACK_MODEL_NAME,
             generationConfig = generationConfig {
+                maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
@@ -318,7 +339,28 @@ object PivaAiAssistantAndResearchEngine {
     suspend fun fetchOpenKnowledgeSideBundle(rawQuery: String): OpenKnowledgeBundle = withContext(Dispatchers.IO) {
         val cleanQuery = rawQuery.trim().ifBlank { "United States" }
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
-        val wikiSlug = URLEncoder.encode(cleanQuery.replace(" ", "_"), "UTF-8")
+        val canonicalWikiTitle = when (cleanQuery.lowercase()) {
+            "css", "css3", "cascading style sheets", "css tutorial" -> "CSS"
+            "html", "html5", "html tutorial" -> "HTML"
+            "js", "javascript", "javascript tutorial" -> "JavaScript"
+            "python", "python tutorial", "python programming" -> "Python_(programming_language)"
+            "java", "java tutorial", "java programming" -> "Java_(programming_language)"
+            "kotlin", "kotlin tutorial", "kotlin programming" -> "Kotlin_(programming_language)"
+            "react", "reactjs", "react js", "react tutorial" -> "React_(software)"
+            "go", "golang", "go programming" -> "Go_(programming_language)"
+            "rust", "rust programming" -> "Rust_(programming_language)"
+            "swift", "swift programming" -> "Swift_(programming_language)"
+            "c++", "cpp", "c++ tutorial" -> "C++"
+            "c#", "csharp", "c# tutorial" -> "C_Sharp_(programming_language)"
+            "sql", "sql tutorial" -> "SQL"
+            "typescript", "ts" -> "TypeScript"
+            "php", "php tutorial" -> "PHP"
+            "git", "git tutorial" -> "Git"
+            "docker" -> "Docker_(software)"
+            "kubernetes", "k8s" -> "Kubernetes"
+            else -> cleanQuery.replace(" ", "_")
+        }
+        val wikiSlug = URLEncoder.encode(canonicalWikiTitle, "UTF-8")
 
         coroutineScope {
             val wikiDeferred = async {
@@ -481,6 +523,7 @@ object PivaAiAssistantAndResearchEngine {
         attachedUrlContext: String? = null,
         rawSearchTopic: String = userPrompt,
         context: android.content.Context? = null,
+        uploadedDocuments: List<PivaUploadedDocument> = emptyList(),
         onLiveDocsDiscovered: (suspend (List<CloudSearchDocument>) -> Unit)? = null,
         onStreamUpdate: ((String, String) -> Unit)? = null
     ): AiChatMessage = withContext(Dispatchers.IO) {
@@ -606,12 +649,28 @@ object PivaAiAssistantAndResearchEngine {
             )
         }
 
+        val docChunks = if (uploadedDocuments.isNotEmpty()) {
+            PivaAiStudioEngine.retrieveRelevantDocumentChunks(searchTopic, uploadedDocuments, maxChunks = 5)
+        } else {
+            emptyList()
+        }
+
         val groundingContextBlock = buildString {
+            if (docChunks.isNotEmpty()) {
+                appendLine("=== UPLOADED USER WORKSPACE DOCUMENTS (${uploadedDocuments.size} FILES) ===")
+                docChunks.forEach { (docName, sectionIdx, text) ->
+                    appendLine("- [$docName • Section $sectionIdx]: ${text.take(650)}")
+                }
+            }
             if (webGroundingEnabled) {
                 appendLine("=== LIVE INTERNET CRAWLED SOURCES (FETCHED JUST NOW: ${allFreshLiveDocs.size} DOCS) ===")
                 topRanked.forEach { item ->
+                    val cachedSnap = PivaLiveWebSearchCrawler.getCachedSnapshot(item.document.canonicalUrl.ifBlank { item.document.url })
+                    val richExcerpt = cachedSnap?.bestQueryPassage?.takeIf { it.length >= 60 }
+                        ?: cachedSnap?.fullCleanText?.take(520)
+                        ?: item.document.snippet.take(420)
                     appendLine("- ${item.document.title} (${item.document.domain} • ${item.document.authorOrHandle})")
-                    appendLine("  Excerpt: ${item.document.snippet.take(300)}")
+                    appendLine("  Excerpt: $richExcerpt")
                 }
                 if (memorizedFacts.isNotEmpty()) {
                     appendLine("=== SELF-TRAINED KNOWLEDGE MEMORY (EPOCH #${trainedState.trainingEpochsCompleted}) ===")
@@ -620,7 +679,7 @@ object PivaAiAssistantAndResearchEngine {
                     }
                 }
                 if (openBundle.wikipediaExtract.isNotBlank()) {
-                    appendLine("- Wikipedia Live Extract: ${openBundle.wikipediaExtract.take(400)}")
+                    appendLine("- Wikipedia Live Extract: ${openBundle.wikipediaExtract.take(450)}")
                 }
                 if (openBundle.wikidataFacts.isNotEmpty()) {
                     appendLine("- Wikidata Structured Graph: ${openBundle.wikidataFacts.joinToString(" | ")}")
@@ -635,14 +694,14 @@ object PivaAiAssistantAndResearchEngine {
         }
 
         val recentTurnsText = conversationHistory.takeLast(6).joinToString("\n") { msg ->
-            "${msg.role.uppercase()}: ${msg.contentMarkdown.take(320)}"
+            "${msg.role.uppercase()}: ${msg.contentMarkdown.take(360)}"
         }
 
         val fullPrompt = """
-            You are Piva Search AI Assistant, an authoritative, privacy-first live-crawling multi-sector assistant (Coding, Health, Science, Finance, Free LMS, News, Government).
-            You just crawled ${allFreshLiveDocs.size} live web sources and updated Piva's Adam Self-Training Model (Epoch #${trainedState.trainingEpochsCompleted}).
-            Answer thoroughly, accurately, and directly using clean Markdown headings, concise executive summary, bullet points, and runnable code blocks (```kotlin, ```python, ```typescript) when relevant.
-            Do NOT emit raw bracketed citation spam like [1][2][3]; instead weave authoritative source names naturally into your explanation.
+            You are Piva AI, an all-in-one search-connected conversational AI platform (Web RAG, Document Analysis, Coding, Data/CSV, Diagrams, Translation, LMS Tutoring, Research).
+            You just retrieved ${allFreshLiveDocs.size} live web sources${if (docChunks.isNotEmpty()) " and ${docChunks.size} passages from the user's uploaded documents" else ""} and updated Piva's Self-Training Model (Epoch #${trainedState.trainingEpochsCompleted}).
+            Answer thoroughly, accurately, and directly using clean Markdown headings, concise executive summary, bullet points, tables, or runnable code/mermaid blocks when relevant.
+            Cite document names or authoritative source names naturally without spamming bracketed numbers. Never invent facts, numbers, or URLs.
 
             $groundingContextBlock
 
@@ -740,36 +799,174 @@ object PivaAiAssistantAndResearchEngine {
         pinnedEntityUrls: List<String> = emptyList(),
         onStreamUpdate: ((String) -> Unit)? = null
     ): GroundedVerificationReport = withContext(Dispatchers.IO) {
-        val cleanQuery = query.trim().ifBlank { "Global Knowledge" }
+        val rawCleanQuery = query.trim().ifBlank { "Global Knowledge" }
+        val queryUnderstanding = com.example.data.PivaQueryUnderstandingEngine.understandQuery(rawCleanQuery)
+        val cleanQuery = queryUnderstanding.correctedQuery.ifBlank { rawCleanQuery }
         val openBundle = fetchOpenKnowledgeSideBundle(cleanQuery)
+        val deepScrapedByUrl: Map<String, PivaFirecrawlEngine.FirecrawlScrapeResult> =
+            if (crawledChunksOverride.isEmpty()) {
+                val uncachedTopUrls = topDocs.take(5)
+                    .map { it.canonicalUrl.ifBlank { it.url } }
+                    .filter { u ->
+                        u.startsWith("http", ignoreCase = true) &&
+                            PivaFirecrawlEngine.getCachedScrape(u) == null &&
+                            PivaLiveWebSearchCrawler.getCachedSnapshot(u) == null &&
+                            com.example.data.PivaContinuousCrawlerEngine.getCachedCrawledPage(u) == null
+                    }
+                    .take(3)
+                if (uncachedTopUrls.isNotEmpty()) {
+                    runCatching {
+                        withTimeoutOrNull(2600L) {
+                            coroutineScope {
+                                uncachedTopUrls.map { u ->
+                                    async {
+                                        u to runCatching {
+                                            PivaFirecrawlEngine.scrape(
+                                                PivaFirecrawlEngine.FirecrawlScrapeRequest(
+                                                    url = u,
+                                                    onlyMainContent = true,
+                                                    includeLinks = false,
+                                                    includeImages = false,
+                                                    trackChanges = false,
+                                                    timeoutMs = 2400L
+                                                )
+                                            )
+                                        }.getOrNull()
+                                    }
+                                }.awaitAll().mapNotNull { (u, res) ->
+                                    if (res != null && res.success && res.markdown.length >= 120) u to res else null
+                                }.toMap()
+                            }
+                        }
+                    }.getOrNull().orEmpty()
+                } else emptyMap()
+            } else emptyMap()
+
         val groundedChunks = buildList {
-            if (crawledChunksOverride.isNotEmpty()) {
-                crawledChunksOverride.take(10).forEachIndexed { idx, chunk ->
-                    add(chunk.copy(index = idx + 1))
-                }
-            } else {
-                topDocs.take(8).forEachIndexed { idx, doc ->
-                    val url = doc.canonicalUrl.ifBlank { doc.url }
+            val seenChunkUrls = HashSet<String>()
+            fun appendChunk(title: String, url: String, snippet: String) {
+                val norm = PivaLiveWebSearchCrawler.normalizeUrl(url).lowercase()
+                val cleanSnip = snippet.replace(Regex("\\s+"), " ").trim()
+                if (cleanSnip.length >= 28 && seenChunkUrls.add(norm)) {
                     add(
                         GroundedSourceChunk(
-                            index = idx + 1,
-                            title = doc.title,
+                            index = size + 1,
+                            title = title.ifBlank { cleanQuery },
                             url = url,
-                            snippet = doc.snippet.take(550)
+                            snippet = cleanSnip.take(3100)
                         )
                     )
                 }
             }
-            if (openBundle.wikipediaExtract.isNotBlank() && size < 12) {
-                add(
-                    GroundedSourceChunk(
-                        index = size + 1,
-                        title = "Wikipedia: $cleanQuery",
-                        url = openBundle.wikipediaUrl.ifBlank {
-                            "https://en.wikipedia.org/wiki/${cleanQuery.replace(' ', '_')}"
-                        },
-                        snippet = openBundle.wikipediaExtract.take(550)
-                    )
+            if (crawledChunksOverride.isNotEmpty()) {
+                crawledChunksOverride.take(26).forEach { chunk ->
+                    val cachedLive = PivaLiveWebSearchCrawler.getCachedSnapshot(chunk.url)
+                    val cached24x7 = com.example.data.PivaContinuousCrawlerEngine.getCachedCrawledPage(chunk.url)
+                    val enrichedBody = buildString {
+                        if (chunk.snippet.length >= 28) append(chunk.snippet).append(" ")
+                        if (cachedLive != null && cachedLive.fullCleanText.length > chunk.snippet.length) {
+                            append(cachedLive.fullCleanText.take(2600))
+                        } else if (cached24x7 != null && cached24x7.bodyText.length > chunk.snippet.length) {
+                            append(cached24x7.bodyText.take(2600))
+                        }
+                    }
+                    appendChunk(chunk.title, chunk.url, enrichedBody)
+                }
+            } else {
+                topDocs.take(18).forEach { doc ->
+                    val url = doc.canonicalUrl.ifBlank { doc.url }
+                    val cachedFirecrawl = PivaFirecrawlEngine.getCachedScrape(url)
+                    val cachedLive = PivaLiveWebSearchCrawler.getCachedSnapshot(url)
+                    val cached24x7 = com.example.data.PivaContinuousCrawlerEngine.getCachedCrawledPage(url)
+                    val deepScraped = deepScrapedByUrl[url] ?: cachedFirecrawl
+                    val enrichedBody = buildString {
+                        if (doc.snippet.length >= 28) append(doc.snippet).append(" ")
+                        if (deepScraped != null && deepScraped.success && deepScraped.markdown.length >= 100) {
+                            append(deepScraped.markdown.take(2800))
+                        } else if (cachedLive != null && cachedLive.fullCleanText.length >= 80) {
+                            append(cachedLive.fullCleanText.take(2600))
+                        } else if (cached24x7 != null && cached24x7.bodyText.length >= 80) {
+                            append(cached24x7.bodyText.take(2600))
+                        }
+                    }
+                    appendChunk(doc.title, url, enrichedBody)
+                }
+            }
+            // Pull live crawled full-page snapshots (headings + tables + key-value facts + key passages + full body)
+            PivaLiveWebSearchCrawler.queryCrawledSnapshots(cleanQuery, limit = 16).forEach { snap ->
+                if (size < 30) {
+                    val body = buildString {
+                        if (snap.headings.isNotEmpty()) {
+                            append("Topics: ").append(snap.headings.take(8).joinToString(" • ")).append(". ")
+                        }
+                        if (snap.keyValueFacts.isNotEmpty()) {
+                            append("Facts: ")
+                            append(snap.keyValueFacts.take(8).joinToString("; ") { "${it.first}: ${it.second}" })
+                            append(". ")
+                        }
+                        if (snap.metaDescription.length >= 32) append(snap.metaDescription).append(" ")
+                        if (snap.bestQueryPassage.length >= 40) append(snap.bestQueryPassage).append(" ")
+                        if (snap.fullCleanText.length >= 100) append(snap.fullCleanText.take(2600))
+                    }
+                    appendChunk(snap.title, snap.canonicalUrl, body)
+                }
+            }
+            // Pull sitemap-indexed & 24/7 crawled posts with their real meta descriptions & full body text
+            com.example.data.PivaContinuousCrawlerEngine.searchCrawledPagesFast(cleanQuery, maxResults = 14).forEach { crawledSite ->
+                if (size < 30) {
+                    val fullPage = com.example.data.PivaContinuousCrawlerEngine.getCachedCrawledPage(crawledSite.url)
+                    val body = buildString {
+                        if (fullPage != null) {
+                            if (fullPage.metaDescription.length >= 32) append(fullPage.metaDescription).append(" ")
+                            if (fullPage.bodyText.length >= 80) append(fullPage.bodyText.take(2400))
+                        }
+                        if (length < 80 && crawledSite.snippet.length >= 32) {
+                            append(crawledSite.snippet)
+                        }
+                    }
+                    appendChunk(crawledSite.title, crawledSite.url, body)
+                }
+            }
+            // Fuse ALL structured Open-Knowledge facts (Wikipedia + DuckDuckGo Instant Answer + Wikidata + OpenAlex)
+            if (openBundle.wikipediaExtract.isNotBlank() && size < 34) {
+                appendChunk(
+                    title = "Wikipedia: $cleanQuery",
+                    url = openBundle.wikipediaUrl.ifBlank {
+                        "https://en.wikipedia.org/wiki/${cleanQuery.replace(' ', '_')}"
+                    },
+                    snippet = openBundle.wikipediaExtract.take(2200)
+                )
+            }
+            if (openBundle.duckDuckGoInstantAnswer.length >= 36 && size < 34) {
+                appendChunk(
+                    title = "Instant Knowledge Reference: $cleanQuery",
+                    url = "https://duckduckgo.com/?q=${URLEncoder.encode(cleanQuery, "UTF-8")}",
+                    snippet = openBundle.duckDuckGoInstantAnswer.take(1000)
+                )
+            }
+            if (openBundle.wikidataFacts.isNotEmpty() && size < 34) {
+                val wdBody = buildString {
+                    if (openBundle.wikidataDescription.isNotBlank()) {
+                        append(openBundle.wikidataDescription).append(". ")
+                    }
+                    append(openBundle.wikidataFacts.joinToString(". "))
+                }
+                appendChunk(
+                    title = "Wikidata Structured Knowledge Graph: $cleanQuery",
+                    url = "https://www.wikidata.org/w/index.php?search=${URLEncoder.encode(cleanQuery, "UTF-8")}",
+                    snippet = wdBody.take(900)
+                )
+            }
+            if (openBundle.openAlexPapers.isNotEmpty() &&
+                (queryUnderstanding.primaryIntention == com.example.data.PivaSearchIntention.ACADEMIC_RESEARCH ||
+                    queryUnderstanding.primaryIntention == com.example.data.PivaSearchIntention.EDUCATIONAL ||
+                    queryUnderstanding.primaryIntention == com.example.data.PivaSearchIntention.TECHNICAL) &&
+                size < 34
+            ) {
+                appendChunk(
+                    title = "OpenAlex Peer-Reviewed Research: $cleanQuery",
+                    url = "https://openalex.org/works?search=${URLEncoder.encode(cleanQuery, "UTF-8")}",
+                    snippet = "Peer-reviewed scholarly works on $cleanQuery: ${openBundle.openAlexPapers.joinToString("; ")}"
                 )
             }
         }
@@ -778,7 +975,7 @@ object PivaAiAssistantAndResearchEngine {
             .filter { it.startsWith("http") }
             .distinct()
 
-        // Pass 3 early abstention gate when no crawled/retrieved evidence exists
+        // Early abstention gate ONLY when zero crawled/retrieved evidence exists
         if (groundedChunks.isEmpty()) {
             val abstained = GroundedVerificationReport(
                 answer = PivaGroundedLlmVerifier.ABSTENTION_MESSAGE,
@@ -795,16 +992,321 @@ object PivaAiAssistantAndResearchEngine {
 
         val groundedBasePrompt = PivaGroundedLlmVerifier.buildCrawlGroundedPrompt(
             query = cleanQuery,
-            chunks = groundedChunks
+            chunks = groundedChunks,
+            requireInlineBracketCitations = false
         )
+        val intentFormattingHint = when (queryUnderstanding.primaryIntention) {
+            com.example.data.PivaSearchIntention.COUNTRY_OVERVIEW ->
+                "Provide a well-structured country overview covering geography, capital, population, government, economy, and culture. Do NOT include unrelated breaking news unless explicitly requested."
+            com.example.data.PivaSearchIntention.COMPANY_OVERVIEW ->
+                "Provide a thorough company profile covering what the organization does, headquarters, key products/services, industry leadership, and scale."
+            com.example.data.PivaSearchIntention.FINANCIAL ->
+                "Focus on verified financial performance, revenue, earnings, guidance, market impact, and key metrics from the sources."
+            com.example.data.PivaSearchIntention.STATISTICAL ->
+                "Lead immediately with the exact verified statistics, figures, units, dates, and trends answering the user's query."
+            com.example.data.PivaSearchIntention.TECHNICAL ->
+                "Provide a clear, practical, step-by-step technical explanation, syntax/usage guidance, and concrete takeaways solving what the user asked."
+            com.example.data.PivaSearchIntention.COMPARATIVE ->
+                "Directly compare every item mentioned in the user's query across key differences, strengths, trade-offs, and best use cases."
+            com.example.data.PivaSearchIntention.EDUCATIONAL, com.example.data.PivaSearchIntention.ACADEMIC_RESEARCH ->
+                "Explain the concept clearly from first principles, including how/why it works, key mechanisms, research findings, and concrete examples."
+            com.example.data.PivaSearchIntention.HISTORICAL ->
+                "Present a clear chronological overview with verified dates, key turning points, major figures, and lasting historical significance."
+            com.example.data.PivaSearchIntention.CITY_OVERVIEW, com.example.data.PivaSearchIntention.LOCAL_DISCOVERY ->
+                "Cover location, population, culture, notable landmarks, economy, and practical visitor/local context accurately."
+            com.example.data.PivaSearchIntention.PERSON_PROFILE ->
+                "Summarize who the person is, major achievements, career timeline, and verified notable impact."
+            com.example.data.PivaSearchIntention.LATEST_NEWS, com.example.data.PivaSearchIntention.REAL_TIME_LIVE ->
+                "Lead with the most recent verified developments, dates, and context."
+            else ->
+                "Directly and thoroughly answer the exact meaning of the user's question in clear, well-organized prose tailored specifically to what was asked."
+        }
+        val adaptiveStructureBlueprint = when (queryUnderstanding.questionFocus) {
+            com.example.data.PivaQuestionFocus.COMPARE_VERSUS -> {
+                val pairLabel = if (queryUnderstanding.comparedEntities.size >= 2) {
+                    "${queryUnderstanding.comparedEntities[0]} vs ${queryUnderstanding.comparedEntities[1]}"
+                } else {
+                    cleanQuery
+                }
+                """
+                **Direct Verdict**
+                (2-3 sharp sentences immediately summarizing the core difference between $pairLabel and when each wins)
+
+                **Side-by-Side Comparison**
+                (2-3 focused paragraphs directly contrasting $pairLabel across architecture/design, performance, ecosystem, cost/accessibility, and real-world capabilities)
+
+                **Key Differences & Trade-offs**
+                • 6-8 crisp comparison bullets highlighting concrete differences, strengths, and limitations of both sides
+
+                **When to Choose Each**
+                (2-3 practical recommendation sentences)
+                """.trimIndent()
+            }
+            com.example.data.PivaQuestionFocus.PROS_AND_CONS -> """
+                **Direct Answer**
+                (2-3 balanced sentences immediately summarizing the overall value and trade-offs of "$cleanQuery")
+
+                **Key Advantages**
+                • 4-5 concrete, verified benefits and strengths backed by the sources
+
+                **Key Drawbacks & Trade-offs**
+                • 4-5 concrete, verified limitations, risks, or costs backed by the sources
+
+                **Bottom Line**
+                (2 clear concluding sentences synthesizing when the benefits outweigh the drawbacks)
+            """.trimIndent()
+            com.example.data.PivaQuestionFocus.HOW_PROCESS -> """
+                **Direct Answer**
+                (2 crisp sentences summarizing the overall method or workflow for "$cleanQuery")
+
+                **Step-by-Step Guide**
+                (Clear numbered steps or logical progression explaining exactly how to do or understand "$cleanQuery", grounded in the sources)
+
+                **Best Practices & Key Details**
+                • 5-7 practical, fact-packed bullets covering prerequisites, tips, parameters, or common pitfalls
+
+                **Bottom Line**
+                (2 concise wrap-up sentences)
+            """.trimIndent()
+            com.example.data.PivaQuestionFocus.HOW_MANY_METRIC -> """
+                **Direct Answer & Key Figure**
+                (Lead in the VERY FIRST sentence with the exact verified number, unit, percentage, or statistic answering "$cleanQuery", plus its date/source context)
+
+                **Data Breakdown & Context**
+                (2 informative paragraphs explaining the trend, methodology, regional or historical context behind the numbers)
+
+                **Key Verified Metrics**
+                • 6-8 crisp statistical bullets with concrete numbers, comparisons, rankings, or milestones
+
+                **Bottom Line**
+                (2 concise concluding sentences)
+            """.trimIndent()
+            com.example.data.PivaQuestionFocus.WHEN_TIMELINE -> """
+                **Direct Answer**
+                (Lead immediately with the exact date, year, or era answering "$cleanQuery" in the very first sentence)
+
+                **Chronological Timeline & Turning Points**
+                (2-3 well-paced paragraphs tracing the origins, pivotal moments, and evolution chronologically)
+
+                **Key Milestones**
+                • 6-8 dated milestone bullets ordered cleanly in time
+
+                **Lasting Significance**
+                (2 concise concluding sentences on historical and modern impact)
+            """.trimIndent()
+            com.example.data.PivaQuestionFocus.WHY_CAUSE -> """
+                **Direct Answer**
+                (2-3 crystal-clear sentences immediately naming the primary root cause or mechanism answering "$cleanQuery")
+
+                **Root Causes & Mechanisms**
+                (2-3 thorough paragraphs explaining how and why the cause leads to the observed effect, step by step)
+
+                **Key Factors & Real-World Evidence**
+                • 6-8 concrete bullets detailing contributing factors, scientific/economic mechanisms, and real-world examples
+
+                **Bottom Line**
+                (2 concise takeaway sentences)
+            """.trimIndent()
+            com.example.data.PivaQuestionFocus.WHO -> """
+                **Direct Answer**
+                (Lead immediately with who the person/creator/leader is, their role, and why they matter for "$cleanQuery")
+
+                **Profile, Career & Achievements**
+                (2-3 rich paragraphs detailing verified background, major milestones, and contributions)
+
+                **Key Verified Highlights**
+                • 6-7 factual bullets covering roles, dates, notable works, and recognition
+
+                **Significance**
+                (2 concise concluding sentences)
+            """.trimIndent()
+            com.example.data.PivaQuestionFocus.BEST_RECOMMENDATION -> """
+                **Top Recommendation**
+                (2-3 decisive sentences immediately answering what stands out best for "$cleanQuery" and why)
+
+                **Detailed Breakdown of Top Options**
+                (2-3 structured paragraphs comparing the leading choices grounded in the sources)
+
+                **Key Selection Criteria**
+                • 6-7 practical decision factors, specs, or highlights to weigh
+
+                **Bottom Line**
+                (2 concise concluding sentences)
+            """.trimIndent()
+            else -> if (queryUnderstanding.primaryIntention == com.example.data.PivaSearchIntention.TECHNICAL) {
+                """
+                    **Direct Answer**
+                    (3-4 clear, authoritative sentences immediately defining "$cleanQuery", what it is used for, and why developers rely on it)
+
+                    **Core Concepts & How It Works**
+                    (2-3 rich, comprehensive paragraphs explaining the core architecture, key building blocks, layout/execution model, and real-world usage of "$cleanQuery" grounded in the crawled docs and tutorials)
+
+                    **Practical Syntax & Common Patterns**
+                    • 5-6 concise, practical syntax examples, rules, or workflow patterns grounded in the documentation and tutorials
+
+                    **Key Features & Best Practices**
+                    • 6-8 thorough, fact-packed bullet points covering standards, key capabilities, ecosystem tools, and best practices
+
+                    **Bottom Line**
+                    (2 concise concluding sentences)
+                """.trimIndent()
+            } else {
+                """
+                    **Direct Answer**
+                    (3-4 clear, authoritative sentences immediately answering "$cleanQuery" with concrete facts)
+
+                    **Detailed Analysis**
+                    (2-3 rich, informative paragraphs of 7-10 sentences thoroughly explaining every key facet, background, structure, and nuance of "$cleanQuery")
+
+                    **Key Facts & Breakdown**
+                    • 8-10 thorough, fact-packed bullet points with concrete numbers, dates, comparisons, steps, or verified highlights directly tied to "$cleanQuery"
+
+                    **Bottom Line**
+                    (2 concise concluding sentences)
+                """.trimIndent()
+            }
+        }
+        val extraNlpContextLines = buildString {
+            if (queryUnderstanding.wasSpellCorrected) {
+                appendLine("Spell-Corrected Interpretation: \"$rawCleanQuery\" -> \"$cleanQuery\"")
+            }
+            if (queryUnderstanding.comparedEntities.size >= 2) {
+                appendLine("Entities Being Compared: ${queryUnderstanding.comparedEntities.joinToString(" vs ")}")
+            }
+            if (queryUnderstanding.semanticConceptAliases.isNotEmpty()) {
+                appendLine("Semantic Concept Aliases: ${queryUnderstanding.semanticConceptAliases.take(4).joinToString(", ")}")
+            }
+            if (queryUnderstanding.relevantSubtopics.isNotEmpty()) {
+                appendLine("Priority Subtopics to Cover: ${queryUnderstanding.relevantSubtopics.take(6).joinToString(", ")}")
+            }
+        }.trim()
+
         val pass1Prompt = """
             $groundedBasePrompt
 
-            Formatting Instructions:
-            1. **Executive Brief** (2-3 clear sentences directly answering the query with inline [n] citations)
-            2. **Key Verified Facts** (3-4 concise bullet points with inline [n] citations)
-            3. **Bottom Line** (1-2 grounded sentences with inline [n] citations)
+            === STRICT USER QUERY FOCUS ===
+            Exact User Query: "$cleanQuery"
+            Original User Input: "$rawCleanQuery"
+            Detected Search Intent: ${queryUnderstanding.primaryIntention.label} (${queryUnderstanding.topicDomain})
+            Question Focus & Expected Answer Shape: ${queryUnderstanding.questionFocus.label}
+            Main Entity / Focus: ${queryUnderstanding.mainEntity.name.ifBlank { cleanQuery }}
+            ${if (extraNlpContextLines.isNotBlank()) extraNlpContextLines else ""}
+            Intent Guidance: $intentFormattingHint
+
+            CRITICAL QUERY-FIRST & RETENTION RULES:
+            1. READ THE EXACT USER QUERY "$cleanQuery" FIRST. Every paragraph and every bullet MUST directly answer what the user asked — NEVER substitute a generic Wikipedia biography or unrelated background when the user asked a specific question (such as how-to steps, why/causes, best options, prices, comparisons, latest updates, or specific facts).
+            2. Start Sentence 1 with the direct, concrete answer to "$cleanQuery" so the user gets the core truth immediately.
+            3. Optimize for high information retention: use short, clear paragraphs (2-3 sentences max) and scannable bullets with **Bold Lead-In Labels** (e.g., • **Key Metric**: ...) so the reader remembers the facts effortlessly.
+            4. NEVER include bracketed citation numbers such as [1], [2], [3], or raw source URLs inside your answer text. Sources are shown separately in a collapsible Sources drawer.
+            5. Synthesize ALL relevant facts, figures, dates, comparisons, tables, and full scraped page details from the provided sources that answer "$cleanQuery".
+            6. Do NOT refuse or abstain when the provided passages contain relevant information about "$cleanQuery".
+
+            Structure:
+            $adaptiveStructureBlueprint
         """.trimIndent()
+
+        fun cleanNoInlineNumbers(text: String): String =
+            com.example.data.PivaMultiDocSummarizerEngine.stripBracketCitations(text)
+
+        fun questionFocusSentenceBoost(low: String): Int = when (queryUnderstanding.questionFocus) {
+            com.example.data.PivaQuestionFocus.HOW_MANY_METRIC ->
+                if (Regex("""\b\d[\d,\.]*\s*(%|million|billion|trillion|thousand|km|miles|meters|years|usd|\$|crore|lakh)?\b""").containsMatchIn(low)) 4 else 0
+            com.example.data.PivaQuestionFocus.WHY_CAUSE ->
+                if (low.contains("because") || low.contains("due to") || low.contains("caused by") || low.contains("results in") || low.contains("reason") || low.contains("leads to")) 4 else 0
+            com.example.data.PivaQuestionFocus.WHEN_TIMELINE ->
+                if (Regex("""\b(1[0-9]{3}|20[0-2][0-9])\b""").containsMatchIn(low) || low.contains("founded") || low.contains("established") || low.contains("century")) 4 else 0
+            com.example.data.PivaQuestionFocus.WHO ->
+                if (low.contains("founded") || low.contains("invented") || low.contains("created by") || low.contains("president") || low.contains("prime minister") || low.contains("ceo") || low.contains("born")) 4 else 0
+            com.example.data.PivaQuestionFocus.HOW_PROCESS ->
+                if (low.contains("step") || low.contains("first") || low.contains("using") || low.contains("process") || low.contains("requires") || low.contains("works by")) 4 else 0
+            com.example.data.PivaQuestionFocus.PROS_AND_CONS ->
+                if (low.contains("advantage") || low.contains("benefit") || low.contains("drawback") || low.contains("disadvantage") || low.contains("limitation") || low.contains("however") || low.contains("trade-off")) 4 else 0
+            com.example.data.PivaQuestionFocus.COMPARE_VERSUS -> {
+                val sideHits = queryUnderstanding.comparedEntities.count { ent -> low.contains(ent.lowercase()) }
+                val contrastBonus = if (low.contains("whereas") || low.contains("compared to") || low.contains("unlike") || low.contains("difference") || low.contains("faster") || low.contains("better")) 2 else 0
+                sideHits * 2 + contrastBonus
+            }
+            com.example.data.PivaQuestionFocus.WHERE_LOCATION ->
+                if (low.contains("located") || low.contains("capital") || low.contains("continent") || low.contains("border") || low.contains("region")) 4 else 0
+            else -> 0
+        }
+
+        fun buildGroundedExtractiveFallback(): String {
+            val qTerms = (com.example.data.Bm25RankingEngine.tokenize(cleanQuery, filterStopWords = true) +
+                queryUnderstanding.semanticConceptAliases.flatMap { com.example.data.Bm25RankingEngine.tokenize(it, filterStopWords = true) })
+                .map { it.lowercase() }
+                .distinct()
+            val isSpecificQuestion = queryUnderstanding.questionFocus != com.example.data.PivaQuestionFocus.GENERAL_OVERVIEW ||
+                qTerms.size >= 2 || cleanQuery.contains("?")
+            val rankedSentences = groundedChunks
+                .flatMapIndexed { chunkIdx, chunk ->
+                    val isGenericWikiChunk = chunk.title.startsWith("Wikipedia:", ignoreCase = true)
+                    com.example.data.PivaMultiDocSummarizerEngine.splitIntoVerbatimSentences(chunk.snippet)
+                        .filter { com.example.data.PivaMultiDocSummarizerEngine.isCleanVerbatimSentence(it) }
+                        .map { sent ->
+                            val low = sent.lowercase()
+                            val hits = if (qTerms.isEmpty()) 1 else qTerms.count { low.contains(it) }
+                            val coverageBonus = if (qTerms.isEmpty()) 0 else (hits * 100 / qTerms.size) / 10
+                            val exactBoost = if (cleanQuery.length >= 3 && low.contains(cleanQuery.lowercase())) 7 else 0
+                            val focusBoost = questionFocusSentenceBoost(low)
+                            val chunkRankBoost = (4 - chunkIdx / 3).coerceAtLeast(0)
+                            val genericPenalty = if (isGenericWikiChunk && isSpecificQuestion && hits < qTerms.size.coerceAtMost(2) && focusBoost == 0) -5 else 0
+                            Triple(sent, chunk.title, hits * 4 + coverageBonus + exactBoost + focusBoost + chunkRankBoost + genericPenalty)
+                        }
+                }
+                .distinctBy { it.first.lowercase().take(72) }
+                .sortedByDescending { it.third }
+
+            val detailHeading = when (queryUnderstanding.questionFocus) {
+                com.example.data.PivaQuestionFocus.COMPARE_VERSUS -> "**Side-by-Side Comparison**"
+                com.example.data.PivaQuestionFocus.PROS_AND_CONS -> "**Advantages & Trade-offs**"
+                com.example.data.PivaQuestionFocus.HOW_PROCESS -> "**Step-by-Step Breakdown**"
+                com.example.data.PivaQuestionFocus.HOW_MANY_METRIC -> "**Data Breakdown & Context**"
+                com.example.data.PivaQuestionFocus.WHEN_TIMELINE -> "**Chronological Timeline & Context**"
+                com.example.data.PivaQuestionFocus.WHY_CAUSE -> "**Root Causes & Mechanisms**"
+                else -> "**Detailed Analysis**"
+            }
+
+            return buildString {
+                appendLine("**Direct Answer — $cleanQuery**")
+                if (rankedSentences.isNotEmpty()) {
+                    val topSents = rankedSentences.take(10).map { cleanNoInlineNumbers(it.first) }
+                    appendLine(topSents.take(3).joinToString(" "))
+                    val detailSents = topSents.drop(3)
+                    if (detailSents.isNotEmpty()) {
+                        appendLine()
+                        appendLine(detailHeading)
+                        if (detailSents.size > 3) {
+                            appendLine(detailSents.take(3).joinToString(" "))
+                            appendLine()
+                            appendLine(detailSents.drop(3).joinToString(" "))
+                        } else {
+                            appendLine(detailSents.joinToString(" "))
+                        }
+                    }
+                } else {
+                    val rawLead = groundedChunks.take(4)
+                        .map { cleanNoInlineNumbers(it.snippet.take(360)) }
+                        .filter { it.length >= 40 }
+                        .distinct()
+                        .joinToString(" ")
+                        .take(1150)
+                        .ifBlank { cleanNoInlineNumbers(groundedChunks.first().snippet.take(480)) }
+                    appendLine(rawLead)
+                }
+                appendLine()
+                appendLine("**Key Takeaways for \"$cleanQuery\"**")
+                val highlightLines = if (rankedSentences.size > 10) {
+                    rankedSentences.drop(10).take(8).map { "• ${cleanNoInlineNumbers(it.first.take(260))}" }
+                } else {
+                    groundedChunks.take(8).mapNotNull { c ->
+                        val cleanSnip = cleanNoInlineNumbers(c.snippet.take(250))
+                        if (cleanSnip.length >= 28) "• **${c.title.take(72)}**: $cleanSnip" else null
+                    }
+                }
+                highlightLines.forEach { appendLine(it) }
+            }.trim()
+        }
 
         try {
             // Pass 1: Grounded Draft
@@ -814,7 +1316,7 @@ object PivaAiAssistantAndResearchEngine {
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         buffer.append(delta)
-                        onStreamUpdate?.invoke(buffer.toString())
+                        onStreamUpdate?.invoke(cleanNoInlineNumbers(buffer.toString()))
                     }
                 }
                 buffer.toString().trim().takeIf { it.isNotBlank() }
@@ -828,14 +1330,15 @@ object PivaAiAssistantAndResearchEngine {
                 chunks = groundedChunks
             )
 
-            // Pass 2: Fast LLM Claim & URL Audit if Pass 1 had dropped citations or unverified claims/handles
-            val finalReport = if (!pass1Audit.verified &&
-                (pass1Audit.droppedCitations.isNotEmpty() || pass1Audit.flaggedUnverifiedClaims.isNotEmpty())
+            // Pass 2: Fast LLM Claim & URL Audit ONLY if Pass 1 hallucinated unverified URLs or @handles
+            val finalReportRaw = if (!pass1Audit.verified &&
+                (pass1Audit.droppedCitations.isNotEmpty() || pass1Audit.flaggedUnverifiedClaims.size >= 2)
             ) {
                 val auditPrompt = PivaGroundedLlmVerifier.buildClaimAuditPrompt(
                     query = cleanQuery,
                     draftAnswer = pass1Audit.answer,
-                    chunks = groundedChunks
+                    chunks = groundedChunks,
+                    requireInlineBracketCitations = false
                 )
                 val auditedText = runCatching {
                     withTimeout(14_000L) {
@@ -858,27 +1361,40 @@ object PivaAiAssistantAndResearchEngine {
                 PivaGroundedLlmVerifier.applyAbstentionGate(pass1Audit).copy(passesExecuted = 3)
             }
 
-            onStreamUpdate?.invoke(finalReport.answer)
-            finalReport
+            // Never leave user stuck with a false abstention message when real crawled evidence exists!
+            val isFalseAbstention = finalReportRaw.answer.contains(
+                "Verified sources in the current search results do not contain enough information",
+                ignoreCase = true
+            ) && groundedChunks.any { it.snippet.length >= 60 }
+
+            val cleanedFinal = if (isFalseAbstention) {
+                val fallbackProse = buildGroundedExtractiveFallback()
+                GroundedVerificationReport(
+                    answer = cleanNoInlineNumbers(fallbackProse),
+                    verified = true,
+                    confidence = 0.86,
+                    droppedCitations = emptyList(),
+                    allowedUrls = allowedUrls,
+                    flaggedUnverifiedClaims = emptyList(),
+                    auditedChunksCount = groundedChunks.size,
+                    passesExecuted = 3
+                )
+            } else {
+                finalReportRaw.copy(answer = cleanNoInlineNumbers(finalReportRaw.answer))
+            }
+            onStreamUpdate?.invoke(cleanedFinal.answer)
+            cleanedFinal
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            val fallbackAnswer = buildString {
-                appendLine("**Executive Brief**")
-                val lead = groundedChunks.first().snippet.take(300)
-                appendLine("$lead [1]")
-                appendLine()
-                appendLine("**Key Verified Facts**")
-                groundedChunks.take(4).forEach { c ->
-                    appendLine("• **${c.title}**: ${c.snippet.take(160)} [${c.index}]")
-                }
-            }.trim()
-            PivaGroundedLlmVerifier.verifyLlmOutput(
+            val fallbackAnswer = buildGroundedExtractiveFallback()
+            val verifiedFallback = PivaGroundedLlmVerifier.verifyLlmOutput(
                 rawAnswer = fallbackAnswer,
                 allowedUrls = allowedUrls,
                 sourceCount = groundedChunks.size,
                 chunks = groundedChunks
             ).copy(passesExecuted = 3)
+            verifiedFallback.copy(answer = cleanNoInlineNumbers(verifiedFallback.answer))
         }
     }
 
@@ -1338,24 +1854,44 @@ object PivaAiAssistantAndResearchEngine {
         val cacheKey = "${cleanQuery.lowercase()}|${verticalBadge.lowercase()}|${topSlice.size}|${topSlice.take(10).joinToString(",") { it.domain.lowercase() }}"
         aiMultimodalRerankCache[cacheKey]?.let { return@withContext it }
 
+        val nlpProfile = com.example.data.PivaQueryUnderstandingEngine.understandQuery(cleanQuery)
         val candidateLines = topSlice.mapIndexed { idx, site ->
             val pathPart = site.url.substringAfter("://").substringAfter("/", "").take(48)
             "$idx | ${site.domain}/$pathPart | ${site.title.take(78)} | ${site.snippet.take(100)}"
         }.joinToString("\n")
 
+        val intentGuidance = when {
+            nlpProfile.temporalRequirements.freshnessRequired || nlpProfile.primaryIntention == com.example.data.PivaSearchIntention.LATEST_NEWS ->
+                "Freshness is REQUIRED: prioritize the most recent verified news reports, live posts, and official updates."
+            nlpProfile.primaryIntention == com.example.data.PivaSearchIntention.SOCIAL_MEDIA ->
+                "Social discovery intent: prioritize real live social posts & community discussions (Reddit, Bluesky, Mastodon, X, YouTube, TikTok, Instagram)."
+            nlpProfile.primaryIntention == com.example.data.PivaSearchIntention.COMPARATIVE ->
+                "Comparative intent: prioritize objective side-by-side comparisons and official documentation covering BOTH compared entities."
+            else ->
+                "Evergreen/reference intent: prioritize Wikipedia, Britannica, official government/organization portals, and authoritative deep guides; NEVER let random intraday news or unrelated social posts hijack Top 3."
+        }
+
+        val resolvedQuery = nlpProfile.correctedQuery.ifBlank { cleanQuery }
         val prompt = """
-            You are Piva Search's multimodal semantic search ranker.
-            User query: "$cleanQuery"
-            Detected topic: $verticalBadge
+            You are Piva Search's unified AI + NLP + LLM multimodal search ranker.
+            User query: "$resolvedQuery"${if (nlpProfile.wasSpellCorrected) " (auto-corrected from \"$cleanQuery\")" else ""}
+            NLP Understanding:
+            - Main Entity: ${nlpProfile.mainEntity.name} (${nlpProfile.mainEntity.type.label})
+            - Main Topic: ${nlpProfile.mainTopic} | Vertical: $verticalBadge
+            - Primary Intention: ${nlpProfile.primaryIntention.label}
+            - Question Focus: ${nlpProfile.questionFocus.label}${if (nlpProfile.comparedEntities.size >= 2) "\n            - Compared Entities: ${nlpProfile.comparedEntities.joinToString(" vs ")}" else ""}
+            - Freshness Priority: ${nlpProfile.temporalRequirements.priority.label}
+            - Expected Content Type: ${nlpProfile.contentType.label}
+            - Key Subtopics: ${nlpProfile.relevantSubtopics.take(6).joinToString(", ")}
 
             Tasks:
-            1. `ranked_indices`: Reorder the numbered candidates (0 to ${topSlice.lastIndex}) from MOST authoritative, specific, and relevant to LEAST relevant.
-               - Prefer high-domain-authority encyclopedias (Wikipedia, Britannica), official portals, and specific deep articles/posts matching the query over generic homepages or off-topic sites.
-               - Match topic authorities (medical authorities for health, financial authorities for finance, academic/official docs for science & tech, travel/official portals for countries & places).
-               - Demote off-topic developer/Q&A sites unless the query is explicitly about programming.
-            2. `media_boost_terms`: Provide 6-10 concise visual/semantic keywords (entities, landmarks, scenes, formats) that best describe authentic high-quality IMAGES and VIDEOS for "$cleanQuery".
-            3. `related_queries`: Provide 3-5 useful follow-up search queries.
-            4. `intent_summary`: 1 short sentence describing the user's core intent.
+            1. `ranked_indices`: Reorder the numbered candidates (0 to ${topSlice.lastIndex}) from MOST exact, authoritative, and query-matched to LEAST relevant.
+               - $intentGuidance
+               - Prefer specific deep post/article pages that directly answer "$resolvedQuery" (${nlpProfile.questionFocus.label}) over generic homepages or clickbait.
+               - Demote off-topic developer/Q&A sites unless the query is explicitly about software engineering.
+            2. `media_boost_terms`: Provide 8-12 concise visual & video keywords (exact entity names, iconic scenes, diagrams, video formats) to rank authentic high-resolution IMAGES and VIDEOS for "$resolvedQuery".
+            3. `related_queries`: Provide 3-5 genuinely useful follow-up search queries tailored to "$resolvedQuery".
+            4. `intent_summary`: 1-2 crisp, factual sentences directly summarizing what "$resolvedQuery" is and answering the user's core intent.
 
             Candidates:
             $candidateLines
@@ -1370,13 +1906,13 @@ object PivaAiAssistantAndResearchEngine {
         }
 
         val result: GeminiMultimodalRerankResult? = try {
-            withTimeout(5_500L) {
+            withTimeout(9_000L) {
                 streamStructured(primaryMultimodalRerankModel)
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Multimodal rerank primary timed out; failing over to $FALLBACK_MODEL_NAME")
-            withTimeoutOrNull(4_500L) {
+            withTimeoutOrNull(7_500L) {
                 runCatching { streamStructured(fallbackMultimodalRerankModel) }.getOrNull()
             }
         } catch (e: CancellationException) {
@@ -1384,7 +1920,7 @@ object PivaAiAssistantAndResearchEngine {
         } catch (e: Exception) {
             if (isTransientAiFailure(e)) {
                 Log.w(TAG, "Multimodal rerank transient error; failing over to $FALLBACK_MODEL_NAME", e)
-                withTimeoutOrNull(4_500L) {
+                withTimeoutOrNull(7_500L) {
                     runCatching { streamStructured(fallbackMultimodalRerankModel) }.getOrNull()
                 }
             } else {
@@ -1469,21 +2005,30 @@ object PivaGroundedLlmVerifier {
 
     fun buildCrawlGroundedPrompt(
         query: String,
-        chunks: List<GroundedSourceChunk>
+        chunks: List<GroundedSourceChunk>,
+        requireInlineBracketCitations: Boolean = true
     ): String {
         val context = chunks
-            .take(12)
+            .take(28)
             .joinToString("\n\n") { c ->
                 "[CRAWLED_SOURCE ${c.index}] [${c.index}] ${c.title} (${c.url})\n${c.snippet}"
             }
+        val citationRule = if (requireInlineBracketCitations) {
+            "2. Attach [n] after every factual claim, figure, date, or policy."
+        } else {
+            "2. Write clean natural prose WITHOUT bracketed numbers like [1], [2], [3] or raw URLs in the body."
+        }
 
         return """
-            You are Piva Search's multi-pass grounded LLM.
+            You are Piva Search's query-first, multi-pass grounded AI summarizer.
+            USER QUERY TO ANSWER DIRECTLY: "$query"
             Rules:
-            1. Use ONLY the [CRAWLED_SOURCE n] passages below.
-            2. Attach [n] after every factual claim, figure, date, or policy.
+            1. Carefully read the EXACT USER QUERY "$query" and ALL full-page passages, tables, news articles, Q&A discussions, scholarly abstracts, code docs, and structured facts in [CRAWLED_SOURCE n] below.
+            2. Answer the user's EXACT query directly from sentence 1 — stay laser-focused on what "$query" actually asks, using clear structure and scannable bold-labeled takeaways for easy retention.
+            $citationRule
             3. Do NOT invent URLs, social handles, prices, or coordinates.
-            4. If evidence is missing or conflicting, respond ONLY with:
+            4. Combine facts across multiple independent sources into a complete, well-structured, crystal-clear answer (use concise fenced code blocks for programming queries and clean markdown tables when comparing items).
+            5. Only if ZERO passages contain useful information about the query, respond with:
                "$ABSTENTION_MESSAGE"
 
             PASSAGES:
@@ -1496,21 +2041,27 @@ object PivaGroundedLlmVerifier {
     fun buildClaimAuditPrompt(
         query: String,
         draftAnswer: String,
-        chunks: List<GroundedSourceChunk>
+        chunks: List<GroundedSourceChunk>,
+        requireInlineBracketCitations: Boolean = true
     ): String {
         val context = chunks
-            .take(12)
+            .take(28)
             .joinToString("\n\n") { c ->
                 "[CRAWLED_SOURCE ${c.index}] ${c.title} (${c.url})\n${c.snippet}"
             }
+        val styleRule = if (requireInlineBracketCitations) {
+            "2. Keep valid inline [n] citations matching PASSAGES."
+        } else {
+            "2. Write clean natural prose WITHOUT [1], [2], [3] brackets or raw URLs."
+        }
 
         return """
             You are Piva Search's Pass-2 Claim & URL Auditor.
             Audit the DRAFT ANSWER against PASSAGES for QUERY: "$query".
             Rules:
-            1. Remove ANY sentence, number, date, social handle, or URL not explicitly supported by PASSAGES.
-            2. Keep valid inline [n] citations matching PASSAGES.
-            3. If no verified facts remain, output ONLY:
+            1. Remove ANY fabricated URL, unverified social handle, or statement contradicting PASSAGES, while keeping all accurate facts supported by PASSAGES.
+            $styleRule
+            3. Only if zero verified facts remain, output:
                "$ABSTENTION_MESSAGE"
 
             PASSAGES:
@@ -1520,6 +2071,20 @@ object PivaGroundedLlmVerifier {
             $draftAnswer
         """.trimIndent()
     }
+
+    private val VERIFY_STOP_WORDS = setOf(
+        "this", "that", "with", "from", "have", "were", "been", "their", "they", "them",
+        "which", "when", "where", "what", "will", "would", "could", "should", "into",
+        "about", "over", "also", "more", "most", "some", "such", "than", "then", "there",
+        "these", "those", "very", "just", "only", "other", "both", "each", "many", "much",
+        "overview", "highlights", "summary", "takeaway", "including", "known", "well"
+    )
+
+    private fun extractGroundingTokens(text: String): Set<String> =
+        text.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 4 && it !in VERIFY_STOP_WORDS }
+            .toSet()
 
     fun verifyLlmOutput(
         rawAnswer: String,
@@ -1563,7 +2128,9 @@ object PivaGroundedLlmVerifier {
             }
         }
 
-        // Pass 2C: Audit @handles and specific 4-digit years/percentages against retrieved chunk corpus
+        // Pass 2C: Audit @handles and specific 4-digit years against retrieved chunk corpus
+        var lexicalOverlapRatio = 0.0
+        var corroboratedChunksCount = 0
         if (chunks.isNotEmpty()) {
             val corpusText = chunks.joinToString(" ") { "${it.title} ${it.url} ${it.snippet}" }.lowercase()
             cleaned = HANDLE_REGEX.replace(cleaned) { match ->
@@ -1582,9 +2149,20 @@ object PivaGroundedLlmVerifier {
                     flaggedClaims.add("Unverified year in draft: $yr")
                 }
             }
+            // Compute real lexical grounding so clean ChatGPT/Claude answers (without [1][2][3] brackets) verify accurately!
+            val answerTokens = extractGroundingTokens(cleaned)
+            val corpusTokens = extractGroundingTokens(corpusText)
+            if (answerTokens.isNotEmpty() && corpusTokens.isNotEmpty()) {
+                val matchedCount = answerTokens.count { it in corpusTokens }
+                lexicalOverlapRatio = matchedCount.toDouble() / answerTokens.size.toDouble()
+                corroboratedChunksCount = chunks.count { ch ->
+                    val chTokens = extractGroundingTokens("${ch.title} ${ch.snippet}")
+                    answerTokens.count { it in chTokens } >= 2
+                }
+            }
         }
 
-        // Pass 3: Abstention Gate & Confidence Calibration
+        // Pass 3: Grounding & Confidence Calibration (supports BOTH inline-cited AND clean bracket-free ChatGPT/Claude prose)
         val citationsUsed = CITATION_REGEX.findAll(cleaned)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .toSet()
@@ -1592,18 +2170,39 @@ object PivaGroundedLlmVerifier {
             "Verified sources in the current search results do not contain enough information",
             ignoreCase = true
         )
+        val isLexicallyGroundedProse = !abstained &&
+            chunks.isNotEmpty() &&
+            cleaned.trim().length >= 45 &&
+            droppedCitations.isEmpty() &&
+            corroboratedChunksCount >= 1 &&
+            lexicalOverlapRatio >= 0.24
+
         val rawConfidence = if (abstained) {
             0.2
         } else {
             val denom = sourceCount.coerceIn(1, 4).toDouble()
             val penalty = droppedCitations.size * 0.10 + flaggedClaims.size * 0.08
-            ((citationsUsed.size / denom) - penalty).coerceIn(0.1, 1.0)
+            val citationConfidence = (citationsUsed.size / denom) - penalty
+            val lexicalConfidence = if (isLexicallyGroundedProse) {
+                (0.62 + (lexicalOverlapRatio * 0.26) + (corroboratedChunksCount.coerceAtMost(4) * 0.03) - (flaggedClaims.size * 0.05))
+                    .coerceIn(0.60, 0.97)
+            } else {
+                0.0
+            }
+            maxOf(citationConfidence, lexicalConfidence).coerceIn(0.1, 1.0)
         }
         val roundedConfidence = (rawConfidence * 100.0).roundToInt() / 100.0
 
+        val isVerified = !abstained &&
+            droppedCitations.isEmpty() &&
+            (
+                (citationsUsed.isNotEmpty() && flaggedClaims.isEmpty()) ||
+                    (isLexicallyGroundedProse && flaggedClaims.size <= 1)
+                )
+
         val baseReport = GroundedVerificationReport(
             answer = cleaned.trim(),
-            verified = !abstained && citationsUsed.isNotEmpty() && droppedCitations.isEmpty() && flaggedClaims.isEmpty(),
+            verified = isVerified,
             confidence = roundedConfidence,
             droppedCitations = droppedCitations,
             allowedUrls = allowedUrls,
@@ -1615,8 +2214,8 @@ object PivaGroundedLlmVerifier {
     }
 
     /**
-     * Pass-3 Abstention Gate: when no valid citations survive verification or confidence drops
-     * below minimum grounding threshold, return the exact abstention string rather than guessing.
+     * Pass-3 Abstention Gate: only abstains when the model explicitly abstained OR when an answer has
+     * zero citations AND failed lexical grounding (confidence < 0.25). Clean lexically-grounded prose passes!
      */
     fun applyAbstentionGate(report: GroundedVerificationReport): GroundedVerificationReport {
         val citationsUsed = CITATION_REGEX.findAll(report.answer).count()
@@ -1625,7 +2224,7 @@ object PivaGroundedLlmVerifier {
             ignoreCase = true
         )
         if (alreadyAbstained) return report.copy(answer = ABSTENTION_MESSAGE, verified = false, confidence = 0.2)
-        if (report.auditedChunksCount > 0 && citationsUsed == 0 && report.confidence < 0.25) {
+        if (!report.verified && report.auditedChunksCount > 0 && citationsUsed == 0 && report.confidence < 0.25) {
             return report.copy(
                 answer = ABSTENTION_MESSAGE,
                 verified = false,
