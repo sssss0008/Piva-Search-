@@ -218,7 +218,7 @@ fun PivaDocumentAnalyzerStudioPanel(
     val surfaceMuted = if (isDarkTheme) Color(0xFF181F2C) else Color(0xFFF8FAFC)
     val textPrimary = if (isDarkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A)
     val textSecondary = if (isDarkTheme) Color(0xFF94A3B8) else Color(0xFF475569)
-    val accentBlue = Color(0xFF38BDF8)
+    val accentBlue = Color(0xFFA78BFA)
     val accentEmerald = Color(0xFF10B981)
 
     val multiDocPicker = rememberLauncherForActivityResult(
@@ -815,12 +815,12 @@ fun PivaImageStudioPanel(
                         Surface(
                             onClick = { selectedAspect = ratio },
                             shape = RoundedCornerShape(10.dp),
-                            color = if (active) Color(0xFF38BDF8).copy(alpha = 0.2f) else surfaceMuted,
+                            color = if (active) Color(0xFFA78BFA).copy(alpha = 0.2f) else surfaceMuted,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .border(
                                     1.dp,
-                                    if (active) Color(0xFF38BDF8) else textSecondary.copy(alpha = 0.25f),
+                                    if (active) Color(0xFFA78BFA) else textSecondary.copy(alpha = 0.25f),
                                     RoundedCornerShape(10.dp)
                                 )
                                 .testTag("image_studio_ratio_${ratio.id}")

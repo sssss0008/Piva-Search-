@@ -10,6 +10,7 @@ import {
 } from "./adapters.js";
 import { PivaFirestoreStore } from "./firestoreStore.js";
 import { createSearchIndexAdapter } from "./typesenseClient.js";
+import { isPublicUrl } from "./urlGuard.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const SEARXNG_URL = (process.env.SEARXNG_URL || "http://searxng:8080").replace(/\/$/, "");
@@ -341,45 +342,26 @@ async function bootstrap(): Promise<void> {
    * POST /api/crawl { "url": "https://example.org" }
    * Protected with admin key (when PIVA_ADMIN_API_KEY is configured) and SSRF host validation.
    */
+  // Per-IP limit of 10 submissions a minute. PIVA_ADMIN_API_KEY, when set, is also required.
+  const crawlHits = new Map<string, number>();
+  setInterval(() => crawlHits.clear(), 60_000).unref();
+
   app.post("/api/crawl", async (req, res) => {
     const adminKey = process.env.PIVA_ADMIN_API_KEY;
-    if (adminKey) {
-      const provided = String(req.header("x-piva-admin-key") || "");
-      if (!provided || provided !== adminKey) {
-        res.status(401).json({ error: "Unauthorized" });
-        return;
-      }
-    }
-
-    const rawUrl = String(req.body?.url || "").trim();
-    const canonical = normalizeCanonicalUrl(rawUrl);
-    if (!canonical) {
-      res.status(400).json({ error: "Provide a valid public http(s) URL in JSON body { \"url\": \"...\" }" });
+    if (adminKey && req.header("x-piva-admin-key") !== adminKey) {
+      res.status(401).json({ error: "Unauthorized" });
       return;
     }
-
-    // SSRF guard: block private, loopback, link-local, metadata, and internal hostnames
-    try {
-      const parsed = new URL(canonical);
-      const host = parsed.hostname.toLowerCase();
-      const isPrivateOrInternal =
-        host === "localhost" ||
-        host === "0.0.0.0" ||
-        host === "::1" ||
-        host.endsWith(".local") ||
-        host.endsWith(".internal") ||
-        host.endsWith(".localhost") ||
-        /^127\./.test(host) ||
-        /^10\./.test(host) ||
-        /^192\.168\./.test(host) ||
-        /^169\.254\./.test(host) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
-      if (isPrivateOrInternal) {
-        res.status(403).json({ error: "Private or internal network addresses are not permitted." });
-        return;
-      }
-    } catch {
-      res.status(400).json({ error: "Invalid URL format." });
+    const hits = (crawlHits.get(req.ip || "") || 0) + 1;
+    crawlHits.set(req.ip || "", hits);
+    if (hits > 10) {
+      res.status(429).json({ error: "Too many submissions, try again in a minute" });
+      return;
+    }
+    const rawUrl = String(req.body?.url || "").trim();
+    const canonical = normalizeCanonicalUrl(rawUrl);
+    if (!canonical || !(await isPublicUrl(canonical))) {
+      res.status(400).json({ error: "Provide a valid public http(s) URL in JSON body { \"url\": \"...\" }" });
       return;
     }
 

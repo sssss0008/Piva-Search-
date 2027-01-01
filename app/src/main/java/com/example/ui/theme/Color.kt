@@ -2,16 +2,16 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// OLED Dark Palette (#090B0E background, #12161D elevated cards, #1B222C borders, #38BDF8 cyan primary, #10B981 shield green)
-val ObsidianBackground = Color(0xFF090B0E)
-val ObsidianSurface = Color(0xFF12161D)
-val ObsidianSurfaceElevated = Color(0xFF161C26)
-val ObsidianSurfaceBright = Color(0xFF1E2634)
+// Dark palette: #0F0D17 background, #181525 surfaces, #A78BFA primary, #10B981 shield green
+val ObsidianBackground = Color(0xFF0F0D17)
+val ObsidianSurface = Color(0xFF181525)
+val ObsidianSurfaceElevated = Color(0xFF1F1B2F)
+val ObsidianSurfaceBright = Color(0xFF2A2540)
 
-// Primary: Electric Cyan Accent (#38BDF8)
-val ElectricCyan = Color(0xFF38BDF8)
-val ElectricCyanContainer = Color(0xFF082F49)
-val OnElectricCyanContainer = Color(0xFFE0F2FE)
+// Primary: Violet Accent (#A78BFA)
+val ElectricCyan = Color(0xFFA78BFA)
+val ElectricCyanContainer = Color(0xFF2E1065)
+val OnElectricCyanContainer = Color(0xFFEDE9FE)
 
 // Secondary: Privacy Shield Green (#10B981)
 val EmeraldMint = Color(0xFF10B981)
@@ -34,8 +34,8 @@ val SlateOutline = Color(0xFF1B222C)
 val DaylightBackground = Color(0xFFF8FAFC)
 val DaylightSurface = Color(0xFFFFFFFF)
 val DaylightSurfaceElevated = Color(0xFFF1F5F9)
-val DaylightPrimary = Color(0xFF0284C7)
-val DaylightPrimaryContainer = Color(0xFFE0F2FE)
+val DaylightPrimary = Color(0xFF6D28D9)
+val DaylightPrimaryContainer = Color(0xFFEDE9FE)
 val DaylightSecondary = Color(0xFF059669)
 val DaylightSecondaryContainer = Color(0xFFD1FAE5)
 val DaylightTextPrimary = Color(0xFF0F172A)

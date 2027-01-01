@@ -376,7 +376,7 @@ object SafeWebViewSupport {
                     offscreenPreRaster = false
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    safeBrowsingEnabled = false
+                    safeBrowsingEnabled = true
                 }
                 val defaultUa = userAgentString.orEmpty()
                 if (defaultUa.contains("; wv)")) {
@@ -866,7 +866,7 @@ fun CrashFreeNativeWebPane(
         onFindMatchesChanged?.invoke(matchCount)
     }
 
-    val bgColor = if (forceDark) Color(0xFF090B0E) else MaterialTheme.colorScheme.surface
+    val bgColor = if (forceDark) Color(0xFF0F0D17) else MaterialTheme.colorScheme.surface
     val textColor = if (forceDark) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurface
     val mutedTextColor = if (forceDark) Color(0xFF94A3B8) else MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -1017,7 +1017,7 @@ fun CrashFreeNativeWebPane(
                                     text = block.rawText,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
-                                    color = Color(0xFF38BDF8),
+                                    color = Color(0xFFA78BFA),
                                     modifier = Modifier.padding(10.dp)
                                 )
                             }

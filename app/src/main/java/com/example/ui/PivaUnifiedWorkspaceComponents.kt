@@ -257,7 +257,7 @@ fun PivaTopModeBarAndGlowAura(
         label = "MinimalModeAccent"
     )
 
-    val containerBg = if (isDarkTheme) Color(0xFF12161D) else Color(0xFFF1F5F9)
+    val containerBg = if (isDarkTheme) Color(0xFF181525) else Color(0xFFF1F5F9)
     val selectedBg = if (isDarkTheme) Color(0xFF1E293B) else Color(0xFFFFFFFF)
     val borderCol = if (isDarkTheme) Color(0xFF1F2937) else Color(0xFFE2E8F0)
     val textPrimary = if (isDarkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A)
@@ -603,12 +603,12 @@ fun PivaAiChatbotWorkspacePanel(
                                 Surface(
                                     onClick = { studioCallbacks.onSwitchChatSession(session.id) },
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (isActive) Color(0xFF38BDF8).copy(alpha = 0.18f) else surfaceMuted,
+                                    color = if (isActive) Color(0xFFA78BFA).copy(alpha = 0.18f) else surfaceMuted,
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .border(
                                             1.dp,
-                                            if (isActive) Color(0xFF38BDF8) else textSecondary.copy(alpha = 0.22f),
+                                            if (isActive) Color(0xFFA78BFA) else textSecondary.copy(alpha = 0.22f),
                                             RoundedCornerShape(999.dp)
                                         )
                                         .testTag("piva_ai_session_chip_${session.id}")
@@ -710,14 +710,14 @@ fun PivaAiChatbotWorkspacePanel(
                             Surface(
                                 onClick = { showAttachUrlBar = !showAttachUrlBar },
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFF38BDF8).copy(alpha = 0.14f),
+                                color = Color(0xFFA78BFA).copy(alpha = 0.14f),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("piva_ai_toggle_url_context_btn")
                             ) {
                                 Text(
                                     text = if (showAttachUrlBar) "Hide URL Context" else "+ Attach URL",
-                                    color = Color(0xFF38BDF8),
+                                    color = Color(0xFFA78BFA),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -763,7 +763,7 @@ fun PivaAiChatbotWorkspacePanel(
                             ) {
                                 Text(
                                     text = if (isUser) "You" else msg.modelBadge,
-                                    color = if (isUser) violetAccent else Color(0xFF38BDF8),
+                                    color = if (isUser) violetAccent else Color(0xFFA78BFA),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
@@ -855,7 +855,7 @@ fun PivaAiChatbotWorkspacePanel(
                                             ) {
                                                 Text(
                                                     text = block.language.uppercase(),
-                                                    color = Color(0xFF38BDF8),
+                                                    color = Color(0xFFA78BFA),
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     fontFamily = FontFamily.Monospace
@@ -919,7 +919,7 @@ fun PivaAiChatbotWorkspacePanel(
                                     )
                                     Text(
                                         text = if (expandedMsg) "Collapse Details" else "Read more / Expand",
-                                        color = Color(0xFF38BDF8),
+                                        color = Color(0xFFA78BFA),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier
@@ -1084,7 +1084,7 @@ fun PivaAiChatbotWorkspacePanel(
                         Icon(
                             imageVector = Icons.Default.Image,
                             contentDescription = "Attach image for Piva AI Vision",
-                            tint = if (studioState.chatAttachedImageBitmap != null) violetAccent else Color(0xFF38BDF8)
+                            tint = if (studioState.chatAttachedImageBitmap != null) violetAccent else Color(0xFFA78BFA)
                         )
                     }
                     OutlinedTextField(
@@ -1328,7 +1328,7 @@ fun PivaDeepResearchWorkspacePanel(
 
                     Text(
                         text = "Executive Research Thesis",
-                        color = Color(0xFF38BDF8),
+                        color = Color(0xFFA78BFA),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1500,15 +1500,15 @@ fun PivaDualModeWebPreviewSandboxDialog(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (!isReaderMode) Color(0xFF38BDF8).copy(alpha = 0.24f) else Color.Transparent,
+                                color = if (!isReaderMode) Color(0xFFA78BFA).copy(alpha = 0.24f) else Color.Transparent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(8.dp))
+                                    .border(1.dp, Color(0xFFA78BFA), RoundedCornerShape(8.dp))
                                     .clickable { isReaderMode = false }
                             ) {
                                 Text(
                                     text = "Live Web Frame",
-                                    color = Color(0xFF38BDF8),
+                                    color = Color(0xFFA78BFA),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1775,7 +1775,7 @@ fun PivaCrawlerAdminLiveConsoleDialog(
                         Icon(
                             imageVector = Icons.Default.Terminal,
                             contentDescription = "PivaBot Admin",
-                            tint = Color(0xFF38BDF8),
+                            tint = Color(0xFFA78BFA),
                             modifier = Modifier.size(22.dp)
                         )
                         Column {
@@ -1910,7 +1910,7 @@ fun PivaCrawlerAdminLiveConsoleDialog(
                     ) {
                         Text(
                             text = crawlerFeedback,
-                            color = Color(0xFF38BDF8),
+                            color = Color(0xFFA78BFA),
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(10.dp)
@@ -1934,19 +1934,19 @@ fun PivaCrawlerAdminLiveConsoleDialog(
                         val selected = activeConsoleTab == idx
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (selected) Color(0xFF38BDF8).copy(alpha = 0.22f) else Color(0xFF1E293B),
+                            color = if (selected) Color(0xFFA78BFA).copy(alpha = 0.22f) else Color(0xFF1E293B),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .border(
                                     1.dp,
-                                    if (selected) Color(0xFF38BDF8) else Color(0xFF334155),
+                                    if (selected) Color(0xFFA78BFA) else Color(0xFF334155),
                                     RoundedCornerShape(999.dp)
                                 )
                                 .clickable { activeConsoleTab = idx }
                         ) {
                             Text(
                                 text = label,
-                                color = if (selected) Color(0xFF38BDF8) else Color(0xFFCBD5E1),
+                                color = if (selected) Color(0xFFA78BFA) else Color(0xFFCBD5E1),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1981,7 +1981,7 @@ fun PivaCrawlerAdminLiveConsoleDialog(
                                     ) {
                                         Text(
                                             text = "MULTI-THREADED URL FRONTIER & ROBOTS.TXT TELEMETRY",
-                                            color = Color(0xFF38BDF8),
+                                            color = Color(0xFFA78BFA),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace
@@ -2036,7 +2036,7 @@ fun PivaCrawlerAdminLiveConsoleDialog(
                                                 ) {
                                                     Text(
                                                         text = "Crawl ${sector.label}",
-                                                        color = Color(0xFF38BDF8),
+                                                        color = Color(0xFFA78BFA),
                                                         fontSize = 11.sp
                                                     )
                                                 }
@@ -2089,7 +2089,7 @@ fun PivaCrawlerAdminLiveConsoleDialog(
                                                 text = "Top Learned Domain Boosts: " + selfTrainingState.topLearnedDomains
                                                     .take(5)
                                                     .joinToString(" • ") { (dom, boost) -> "$dom (+$boost)" },
-                                                color = Color(0xFF38BDF8),
+                                                color = Color(0xFFA78BFA),
                                                 fontSize = 10.sp,
                                                 fontFamily = FontFamily.Monospace
                                             )
@@ -2129,7 +2129,7 @@ fun PivaCrawlerAdminLiveConsoleDialog(
                                 item {
                                     Text(
                                         text = "LIVE MULTI-THREADED WORKER STREAM",
-                                        color = Color(0xFF38BDF8),
+                                        color = Color(0xFFA78BFA),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace
@@ -2332,14 +2332,14 @@ fun PivaBuiltInMicroToolsDialog(
                         val selected = activeTab == idx
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (selected) Color(0xFF38BDF8).copy(alpha = 0.22f) else Color(0xFF1E293B),
+                            color = if (selected) Color(0xFFA78BFA).copy(alpha = 0.22f) else Color(0xFF1E293B),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { activeTab = idx }
                         ) {
                             Text(
                                 text = title,
-                                color = if (selected) Color(0xFF38BDF8) else Color(0xFF94A3B8),
+                                color = if (selected) Color(0xFFA78BFA) else Color(0xFF94A3B8),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -2402,7 +2402,7 @@ fun PivaBuiltInMicroToolsDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(label, color = Color(0xFF94A3B8), fontSize = 12.sp)
-                                Text(out, color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Text(out, color = Color(0xFFA78BFA), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                             }
                         }
                     }
@@ -2437,7 +2437,7 @@ fun PivaBuiltInMicroToolsDialog(
                                     Text(w.locationName, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                     Text(
                                         text = "${w.temperatureC}°C (${w.temperatureF}°F) • ${w.conditionSummary}",
-                                        color = Color(0xFF38BDF8),
+                                        color = Color(0xFFA78BFA),
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )

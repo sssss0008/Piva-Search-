@@ -42,7 +42,7 @@ enum class PivaWorkspaceMode(
         id = "hybrid_search",
         label = "Hybrid Search",
         subtitle = "Instant Summary + 4-Stage BM25/PageRank Web Index",
-        auraColorHex = 0xFF38BDF8 // Electric Sky Cyan
+        auraColorHex = 0xFFA78BFA // Electric Sky Cyan
     ),
     AI_CHATBOT(
         id = "ai_chat",

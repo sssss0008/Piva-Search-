@@ -609,7 +609,7 @@ private fun CrawlerQueueMetricsChartCard(metrics: List<CrawlerQueueMetric>) {
         Color(0xFF2563EB),
         Color(0xFF7C3AED),
         Color(0xFFD97706),
-        Color(0xFF0284C7)
+        Color(0xFF6D28D9)
     )
     val totalCount = max(1, metrics.sumOf { it.count })
 

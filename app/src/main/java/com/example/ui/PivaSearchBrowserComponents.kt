@@ -2707,7 +2707,7 @@ fun PivaLivePreviewResultCard(
         "news" -> Color(0xFFD97706)
         "social" -> Color(0xFF7C3AED)
         "map" -> Color(0xFF059669)
-        else -> Color(0xFF0284C7)
+        else -> Color(0xFF6D28D9)
     }
 
     if (showQuickPeekDialog) {

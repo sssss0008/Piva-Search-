@@ -102,6 +102,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -894,6 +895,14 @@ class SearchViewModel(
             val topDocs = PivaSearchBotEngine.rankSearchResults(_cloudSearchDocuments.value, clean)
                 .take(8)
                 .map { it.document }
+            // Show a summary of the pages themselves while the AI answer is still being written.
+            val pageSummary = runCatching {
+                com.example.data.remote.PivaFastPageSummary.summarize(clean, verifiedSitesForLlm)
+            }.getOrNull()
+            ensureActive()
+            if (pageSummary != null) {
+                _controls.update { it.copy(aiEnhancedSearchSummary = pageSummary) }
+            }
             val report = PivaAiAssistantAndResearchEngine.generateVerifiedAiSearchOverview(
                 query = clean,
                 topDocs = topDocs,
@@ -917,7 +926,12 @@ class SearchViewModel(
                 }
             }
             _controls.update {
-                if (isAutoBackground && looksLikeFallbackError) {
+                if (looksLikeFallbackError && pageSummary != null) {
+                    it.copy(
+                        aiEnhancedSearchSummary = pageSummary,
+                        isGeneratingAiSearchSummary = false
+                    )
+                } else if (isAutoBackground && looksLikeFallbackError) {
                     it.copy(
                         isGeneratingAiSearchSummary = false
                     )
@@ -1543,7 +1557,9 @@ class SearchViewModel(
         // Positions 1-3 High-DA Websites -> Official Gov Site (if related) -> Latest Posts -> Latest News -> Company/Person Social Pages
         val structuredOrdered = com.example.data.PivaSearchRankerV6.applyStructuredTierOrdering(
             rawQuery = effectiveQuery,
-            rankedWebsites = countryBoostedOrdered
+            // Rust pass runs before tiering, so it decides the order inside each tier.
+            rankedWebsites = com.example.data.PivaNativeCore.rankWebsites(effectiveQuery, countryBoostedOrdered)
+                .mapIndexed { idx, site -> site.copy(score = site.score.copy(rankPosition = idx + 1)) }
         )
 
         // Separate and collect all official government portals for the dedicated Government tab

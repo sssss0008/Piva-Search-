@@ -4,7 +4,7 @@ services:
     container_name: piva-typesense
     restart: unless-stopped
     ports:
-      - "8108:8108"
+      - "127.0.0.1:8108:8108"
     volumes:
       - ./typesense-data:/data
     command:
@@ -22,7 +22,7 @@ services:
     container_name: piva-searxng
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./searxng:/etc/searxng:rw
     environment:
@@ -56,6 +56,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      - PIVA_ADMIN_API_KEY=${PIVA_ADMIN_API_KEY:-}
       - TYPESENSE_HOST=typesense
       - TYPESENSE_PORT=8108
       - TYPESENSE_PROTOCOL=http

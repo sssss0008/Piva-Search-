@@ -46,7 +46,7 @@ enum class BraveGogglePreset(
         id = "goggle_tech_code",
         label = "Tech, Specs & Open Source",
         shortBadge = "Tech & Code",
-        accentHex = 0xFF38BDF8,
+        accentHex = 0xFFA78BFA,
         description = "Boosts GitHub, MDN Web Docs, StackExchange, W3C, IETF RFCs & engineering docs.",
         defaultDslRules = """
             ${'$'}boost=5,site=github.com

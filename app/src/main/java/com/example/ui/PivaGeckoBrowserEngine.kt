@@ -1080,7 +1080,7 @@ fun PivaGeckoWebPane(
                                     offscreenPreRaster = false
                                 }
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    safeBrowsingEnabled = false
+                                    safeBrowsingEnabled = true
                                 }
                                 setSupportZoom(true)
                                 builtInZoomControls = true

@@ -17,3 +17,6 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+
+# Built by rust/build-android.sh
+/app/src/main/jniLibs/

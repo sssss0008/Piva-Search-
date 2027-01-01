@@ -22,7 +22,7 @@ object FirefoxBrowserFeaturesEngine {
             engineName = "Wikipedia",
             queryPrefixOrOperator = "site:wikipedia.org",
             targetSection = SearchSection.WEBSITES,
-            badgeColorHex = 0xFF38BDF8
+            badgeColorHex = 0xFFA78BFA
         ),
         AwesomeBarEngineAlias(
             alias = "@britannica",

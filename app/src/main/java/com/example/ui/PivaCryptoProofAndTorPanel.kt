@@ -166,7 +166,7 @@ fun CryptographicZeroLogProofTab(
                             Brush.horizontalGradient(
                                 listOf(
                                     accent.copy(alpha = 0.16f),
-                                    Color(0xFF38BDF8).copy(alpha = 0.08f)
+                                    Color(0xFFA78BFA).copy(alpha = 0.08f)
                                 )
                             )
                         )
@@ -385,7 +385,7 @@ fun CryptographicZeroLogProofTab(
                         AnimatedVisibility(visible = showRawJson) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF090B0E),
+                                color = Color(0xFF0F0D17),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(1.dp, Color(0xFF1B222C), RoundedCornerShape(10.dp))
@@ -394,7 +394,7 @@ fun CryptographicZeroLogProofTab(
                                     text = PivaCryptographicZeroLogProofEngine.exportSignedProofJson(activeProof),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
-                                    color = Color(0xFF38BDF8),
+                                    color = Color(0xFFA78BFA),
                                     modifier = Modifier
                                         .padding(10.dp)
                                         .horizontalScroll(rememberScrollState())
@@ -520,7 +520,7 @@ fun TorSocks5AndWorkManagerTab(
         item {
             val statusColor = when (torCfg.connectionStatus) {
                 TorProxyConnectionStatus.CONNECTED_READY -> Color(0xFF10B981)
-                TorProxyConnectionStatus.PROBING -> Color(0xFF38BDF8)
+                TorProxyConnectionStatus.PROBING -> Color(0xFFA78BFA)
                 TorProxyConnectionStatus.UNREACHABLE_START_ORBOT -> Color(0xFFF59E0B)
                 TorProxyConnectionStatus.DISABLED -> MaterialTheme.colorScheme.onSurfaceVariant
             }
@@ -540,7 +540,7 @@ fun TorSocks5AndWorkManagerTab(
                             Brush.horizontalGradient(
                                 listOf(
                                     Color(0xFFA855F7).copy(alpha = 0.16f),
-                                    Color(0xFF38BDF8).copy(alpha = 0.08f)
+                                    Color(0xFFA78BFA).copy(alpha = 0.08f)
                                 )
                             )
                         )
@@ -803,7 +803,7 @@ fun TorSocks5AndWorkManagerTab(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFF38BDF8))
+                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFFA78BFA))
                         Text("OpenStreetMap Nominatim Live Maps", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -846,7 +846,7 @@ fun TorSocks5AndWorkManagerTab(
                                     text = "${place.placeType.uppercase()} • Lat ${"%.5f".format(place.latitude)}, Lon ${"%.5f".format(place.longitude)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
-                                    color = Color(0xFF38BDF8)
+                                    color = Color(0xFFA78BFA)
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     AssistChip(

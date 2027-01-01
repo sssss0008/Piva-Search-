@@ -510,7 +510,7 @@ private fun OpenStackSearchResultCard(
     onClick: () -> Unit
 ) {
     val isPivaIndex = item.source.equals("Piva Index", ignoreCase = true)
-    val badgeColor = if (isPivaIndex) Color(0xFF10B981) else Color(0xFF0284C7)
+    val badgeColor = if (isPivaIndex) Color(0xFF10B981) else Color(0xFF6D28D9)
 
     Card(
         onClick = onClick,

@@ -2562,7 +2562,7 @@ private fun PlainPrivacyHomeView(
                 HomeQuickDockTile(
                     icon = Icons.Default.Lock,
                     label = "ZK Sync",
-                    accent = Color(0xFF38BDF8),
+                    accent = Color(0xFFA78BFA),
                     testTagName = "home_dock_zk_sync",
                     onClick = { onOpenZkSyncAndMcp(PivaSyncAndMcpTab.ZK_BOOKMARK_SYNC) },
                     modifier = Modifier.weight(1f)
@@ -4735,7 +4735,7 @@ private fun WebsitesResultsList(
                                     text = "LIVE WEATHER • ${liveWeather.locationName.uppercase()}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color(0xFF0284C7)
+                                    color = Color(0xFF6D28D9)
                                 )
                                 Row(
                                     verticalAlignment = Alignment.Bottom,
@@ -4763,7 +4763,7 @@ private fun WebsitesResultsList(
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = "Refresh live weather",
-                                    tint = Color(0xFF0284C7)
+                                    tint = Color(0xFF6D28D9)
                                 )
                             }
                         }

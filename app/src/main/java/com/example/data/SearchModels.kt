@@ -427,7 +427,7 @@ enum class BrowserContainerProfile(
         id = "container_personal",
         label = "Personal Container",
         shortBadge = "Personal",
-        accentHex = 0xFF38BDF8,
+        accentHex = 0xFFA78BFA,
         isolationSummary = "First-Party Isolated cookie jar for general web & encyclopedias"
     ),
     RESEARCH_SCHOLAR(
@@ -527,9 +527,9 @@ enum class ReaderThemeMode(
     val textHex: Long,
     val accentHex: Long
 ) {
-    CYBER_DARK("Cyber Dark", 0xFF0B1120, 0xFFE2E8F0, 0xFF38BDF8),
+    CYBER_DARK("Cyber Dark", 0xFF0B1120, 0xFFE2E8F0, 0xFFA78BFA),
     SEPIA_PAPER("Sepia Paper", 0xFFF4ECD8, 0xFF2D2418, 0xFF9A3412),
-    DAYLIGHT_CONTRAST("Daylight Clean", 0xFFF8FAFC, 0xFF0F172A, 0xFF0284C7),
+    DAYLIGHT_CONTRAST("Daylight Clean", 0xFFF8FAFC, 0xFF0F172A, 0xFF6D28D9),
     AMOLED_MIDNIGHT("AMOLED Pitch", 0xFF000000, 0xFFF1F5F9, 0xFF10B981)
 }
 

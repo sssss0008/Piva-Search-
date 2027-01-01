@@ -205,9 +205,9 @@ private fun BrandCustomVectorMark(
                 val r = this.size.minDimension / 2f
                 val c = Offset(this.size.width / 2f, this.size.height / 2f)
                 drawCircle(color = Color(0xFF0EA5E9), radius = r, style = Stroke(width = r * 0.22f))
-                drawCircle(color = Color(0xFF38BDF8), radius = r * 0.42f)
+                drawCircle(color = Color(0xFFA78BFA), radius = r * 0.42f)
                 drawLine(
-                    color = Color(0xFF0284C7),
+                    color = Color(0xFF6D28D9),
                     start = Offset(c.x + r * 0.55f, c.y + r * 0.55f),
                     end = Offset(this.size.width * 0.96f, this.size.height * 0.96f),
                     strokeWidth = r * 0.26f,
@@ -500,7 +500,7 @@ private fun BrandCustomVectorMark(
             Icon(
                 imageVector = Icons.Default.Public,
                 contentDescription = brandName.ifBlank { cleanDomain },
-                tint = Color(0xFF0284C7),
+                tint = Color(0xFF6D28D9),
                 modifier = Modifier.size(size * 0.56f)
             )
         }

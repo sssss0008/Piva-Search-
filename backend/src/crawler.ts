@@ -12,6 +12,7 @@ import {
 } from "./adapters.js";
 import { PivaFirestoreStore } from "./firestoreStore.js";
 import { createSearchIndexAdapter } from "./typesenseClient.js";
+import { isPublicUrl } from "./urlGuard.js";
 
 const THIN_CONTENT_WORD_THRESHOLD = 60;
 const SPA_EMPTY_WORD_THRESHOLD = 25;
@@ -60,6 +61,10 @@ export class PivaCrawleeAdapter implements CrawlerAdapter {
         additionalMimeTypes: ["application/xhtml+xml"],
         preNavigationHooks: [
           async ({ request }) => {
+            if (!(await isPublicUrl(request.url))) {
+              request.noRetry = true;
+              throw new Error(`Blocked non-public address: ${request.url}`);
+            }
             request.headers = {
               ...(request.headers || {}),
               "User-Agent": "PivaBot/2.0 (+https://piva.search/bot; Polite Open-Source Crawler)",
@@ -71,6 +76,8 @@ export class PivaCrawleeAdapter implements CrawlerAdapter {
         ],
         requestHandler: async ({ request, $, response }) => {
           const finalUrlRaw = response?.url || request.loadedUrl || request.url;
+          // A redirect can land on an internal address; never index what it returned.
+          if (!(await isPublicUrl(finalUrlRaw))) return;
           const canonicalHref = $("link[rel='canonical']").attr("href");
           const canonicalUrl =
             (canonicalHref ? normalizeCanonicalUrl(canonicalHref, finalUrlRaw) : null) ||
@@ -183,8 +190,8 @@ export class PivaCrawleeAdapter implements CrawlerAdapter {
             nextCrawlAtMs: Date.now() + 12 * 60 * 60 * 1000,
           });
         },
-      },
-      new Configuration({ persistStorage: false })
+        configuration: new Configuration({ persistStorage: false }),
+      }
     );
 
     await crawler.run();
@@ -255,8 +262,8 @@ export class PivaCrawleeAdapter implements CrawlerAdapter {
             });
             count++;
           },
-        },
-        new Configuration({ persistStorage: false })
+          configuration: new Configuration({ persistStorage: false }),
+        }
       );
       await pwCrawler.run(urls);
       return count;
