@@ -5109,7 +5109,20 @@ class PivaCrawlerAndRankerTest {
         )
         assertFalse("Sanitized summary must NEVER contain raw http URL", cleaned.contains("http://") || cleaned.contains("https://"))
         assertFalse("Sanitized summary must NEVER contain raw www URL", cleaned.contains("www.bbc.co.uk"))
-        assertTrue("Sanitized summary must remain meaningful", cleaned.contains("BBC News") && cleaned.contains("clean energy"))
+        assertFalse(
+            "Sanitized summary must NEVER fabricate synthetic placeholder copy like 'Latest report from...'",
+            cleaned.contains("Latest report from", ignoreCase = true)
+        )
+        assertEquals("URL-only summary without real meta description must return empty string rather than fake text", "", cleaned)
+
+        val realPublisherMeta = "Delegates from 140 nations finalized binding clean energy transition targets at the Geneva climate summit on Tuesday."
+        val preserved = com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+            rawSummary = realPublisherMeta,
+            title = "Global climate summit reaches clean energy accord",
+            outletName = "BBC News",
+            regionLabel = "Global"
+        )
+        assertEquals("Authentic publisher meta description must be preserved intact", realPublisherMeta, preserved)
     }
 
     @Test
@@ -5615,7 +5628,466 @@ class PivaCrawlerAndRankerTest {
         )
         assertTrue("Firecrawl crawled title+meta match must yield strong relevance score ($relScore)", relScore >= 25.0)
     }
+
+    @Test
+    fun unifiedHybridStackAndVerticalOpenSourceEngines_workEndToEnd() {
+        // 1. Meilisearch: typo-tolerant search + explicit title & meta_description priority
+        assertEquals(1, com.example.data.PivaHybridSearchStackEngine.damerauLevenshteinBounded("pyhton", "python", 2))
+        val titleHit = com.example.data.PivaHybridSearchStackEngine.scoreMeilisearchCascade(
+            query = "pyhton coroutines",
+            title = "Python Coroutines Official Guide",
+            metaDescription = "Learn async Python coroutines and event loops cleanly.",
+            body = "General programming guide."
+        )
+        val bodyOnlyHit = com.example.data.PivaHybridSearchStackEngine.scoreMeilisearchCascade(
+            query = "pyhton coroutines",
+            title = "General Reference Index",
+            metaDescription = "A broad catalog of articles.",
+            body = "Somewhere deep in the body it mentions python coroutines once."
+        )
+        assertTrue(
+            "Meilisearch must rank title+meta match (${titleHit.normalizedScore}) above body-only (${bodyOnlyHit.normalizedScore})",
+            titleHit.normalizedScore > bodyOnlyHit.normalizedScore + 0.15
+        )
+
+        // 2. Qdrant: 128-dim dense cosine + structured payload filtering
+        val qVec = com.example.data.PivaHybridSearchStackEngine.encodeDenseVector128("stock market compound interest investing")
+        val qPoints = listOf(
+            com.example.data.PivaHybridSearchStackEngine.QdrantPoint(
+                id = "p_fin",
+                vector = com.example.data.PivaHybridSearchStackEngine.encodeDenseVector128("Investopedia compound interest stock investing formula"),
+                domain = "investopedia.com",
+                domainAuthority = 95,
+                publishedYear = 2026
+            ),
+            com.example.data.PivaHybridSearchStackEngine.QdrantPoint(
+                id = "p_low_da",
+                vector = com.example.data.PivaHybridSearchStackEngine.encodeDenseVector128("stock investing blog"),
+                domain = "spam-blog.xyz",
+                domainAuthority = 25,
+                publishedYear = 2020
+            )
+        )
+        val qHits = com.example.data.PivaHybridSearchStackEngine.searchQdrantPoints(
+            queryVector = qVec,
+            points = qPoints,
+            filter = com.example.data.PivaHybridSearchStackEngine.QdrantPayloadFilter(minDomainAuthority = 80, requiredYearMin = 2024)
+        )
+        assertEquals(1, qHits.size)
+        assertEquals("p_fin", qHits.first().first.id)
+
+        // 3. Typesense NL parser + Weaviate RSF & autocut cliff detection
+        val nl = com.example.data.PivaHybridSearchStackEngine.parseTypesenseNaturalLanguageQuery("show me latest 2026 official solar pdf")
+        assertEquals(2025, nl.extractedMinYear)
+        assertEquals("pdf", nl.requestedFileType)
+        assertTrue(nl.preferOfficialAuthority)
+
+        val rsf = com.example.data.PivaHybridSearchStackEngine.computeWeaviateRelativeScoreFusion(
+            sparseScores = listOf(0.95, 0.85, 0.20),
+            denseScores = listOf(0.90, 0.80, 0.10),
+            alpha = 0.5
+        )
+        assertTrue(rsf[0] > rsf[1] && rsf[1] > rsf[2])
+        assertEquals(5, com.example.data.PivaHybridSearchStackEngine.detectWeaviateAutocutIndex(listOf(0.95, 0.92, 0.90, 0.88, 0.85, 0.30, 0.25), minKeep = 5))
+
+        // 4. Haystack RAG document chunking + Books/PDF hybrid reranker + txtai multimodal DB
+        val longBookText = ("Chapter 1 introduces basic thermodynamics. ".repeat(35)) +
+            "Chapter 2 explains lithium iron phosphate solar microgrid battery storage sizing and hybrid inverter wiring in detail. " +
+            ("Chapter 3 covers historical industrial economics. ".repeat(35))
+        val ragChunks = com.example.data.PivaHybridSearchStackEngine.runHaystackHybridPassageRetrieval(
+            query = "solar microgrid battery storage hybrid inverter",
+            documents = listOf(Triple("book_1", "Renewable Energy Handbook", longBookText)),
+            topK = 2
+        )
+        assertTrue("Haystack RAG must retrieve the exact chapter chunk", ragChunks.isNotEmpty() && ragChunks.first().content.contains("hybrid inverter"))
+
+        val books = listOf(
+            com.example.data.BookSearchResult("b1", "Ancient Cooking", "Chef A", "Press", "2019", "Recipes for stew.", null, "https://books.example/1", null, "1", emptyList(), "Open Library", 85.0),
+            com.example.data.BookSearchResult("b2", "Solar Microgrid Handbook", "Dr. B", "MIT Press", "2026", "Guide to solar energy.", null, "https://books.example/2", null, "2", listOf("Energy"), "MIT Press", 84.0)
+        )
+        val ragBooks = com.example.data.remote.PivaBooksAndPdfRagEngine.rerankBooksWithHaystackRag(
+            query = "solar microgrid battery storage hybrid inverter",
+            books = books,
+            fullTextByBookId = mapOf("b2" to longBookText)
+        )
+        assertEquals("b2", ragBooks.first().id)
+        assertTrue("Books RAG must attach matched passage excerpt", ragBooks.first().description.contains("Matched passage:"))
+
+        // 5. CLIP Multimodal Image Search (text-to-image + reverse-image similarity)
+        val imgMountain = com.example.data.ImageSearchResult("i1", "Mount Everest Sunrise Panorama Nepal", "https://img.example/everest.jpg", "https://img.example/everest_t.jpg", "https://en.wikipedia.org/wiki/Mount_Everest", "en.wikipedia.org", 1600, 900, "image/jpeg", "Wikimedia", "Wikimedia", 80.0)
+        val imgMountain2 = com.example.data.ImageSearchResult("i2", "Himalayan Mountain Peaks Sunrise Aerial", "https://img.example/himalaya.jpg", "https://img.example/himalaya_t.jpg", "https://unsplash.com/photos/himalaya", "unsplash.com", 1600, 900, "image/jpeg", "Unsplash", "Unsplash", 80.0)
+        val imgCode = com.example.data.ImageSearchResult("i3", "Kotlin Bytecode Compiler Diagram", "https://img.example/kotlin.png", "https://img.example/kotlin_t.png", "https://kotlinlang.org/docs", "kotlinlang.org", 800, 600, "image/png", "Kotlin", "Kotlin", 82.0)
+        val clipRanked = com.example.data.remote.PivaClipImageSearchEngine.rerankImagesWithClip("Himalayan sunrise mountain landscape", listOf(imgCode, imgMountain))
+        assertEquals("i1", clipRanked.first().id)
+        val reverseSimilar = com.example.data.remote.PivaClipImageSearchEngine.findSimilarImagesByClip(imgMountain, listOf(imgCode, imgMountain2))
+        assertEquals("i2", reverseSimilar.first().id)
+
+        // 6. Whisper / whisperX Timestamped & Speaker-Diarized Audio Transcript Search
+        val vtt = """
+            WEBVTT
+
+            00:00:12.000 --> 00:00:19.500
+            Host: Welcome to today's episode on global clean energy systems.
+
+            00:04:18.000 --> 00:04:29.000
+            Dr. Elena: Solid-state batteries double electric vehicle range and cut charging time to ten minutes.
+        """.trimIndent()
+        val segments = com.example.data.remote.PivaWhisperAudioIndexEngine.parseTimestampedTranscript(vtt)
+        assertEquals(2, segments.size)
+        assertEquals("Dr. Elena", segments[1].speaker)
+        assertEquals("04:18", segments[1].formattedTimestamp())
+        com.example.data.remote.PivaWhisperAudioIndexEngine.cacheTranscriptForAudio("https://podcast.example/ep42", segments)
+        val audioItems = listOf(
+            com.example.data.AudioSearchResult("a1", "Energy Future Ep 42", "Science Talk", "Science Talk Podcast", "Podcast", "42:10", null, "https://podcast.example/ep42", null, "2026-03-01", "Podcasts", 80.0)
+        )
+        val enrichedAudio = com.example.data.remote.PivaWhisperAudioIndexEngine.enrichAndRerankAudioResults("solid-state batteries electric vehicle", audioItems)
+        assertTrue("Whisper transcript match must surface timestamp [04:18]", enrichedAudio.first().collectionOrAlbum.contains("[04:18]"))
+
+        // 7. Komoot Photon GeoJSON & OSM Nominatim Reverse Geocoding Parsers
+        val photonJson = """
+            {"features":[{"geometry":{"coordinates":[85.3240,27.7172]},"properties":{"name":"Kathmandu Durbar Square","city":"Kathmandu","country":"Nepal","osm_value":"attraction"}}]}
+        """.trimIndent()
+        val photonPlaces = com.example.data.remote.PivaPhotonAndNominatimMapsEngine.parsePhotonGeoJson(photonJson)
+        assertEquals(1, photonPlaces.size)
+        assertTrue(photonPlaces.first().displayName.contains("Kathmandu Durbar Square"))
+
+        val nomReverseJson = """{"display_name":"Thamel, Kathmandu, Nepal","lat":"27.7154","lon":"85.3123","type":"suburb"}"""
+        val revPlace = com.example.data.remote.PivaPhotonAndNominatimMapsEngine.parseNominatimReverseJson(nomReverseJson)
+        assertNotNull(revPlace)
+        assertTrue(revPlace!!.displayName.contains("Thamel"))
+
+        // 8. txtai Multimodal Embeddings DB indexed records across modalities
+        assertTrue("txtai store must contain indexed records", com.example.data.PivaHybridSearchStackEngine.txtaiIndexedCount() >= 3)
+        val txtaiHits = com.example.data.PivaHybridSearchStackEngine.searchTxtaiEmbeddings("solar microgrid", com.example.data.PivaHybridSearchStackEngine.TxtaiModality.BOOK)
+        assertTrue("txtai multimodal search must return matching book", txtaiHits.isNotEmpty())
+    }
+
+    @Test
+    fun securityGuardAndCdnCrashShield_protectCriticalDataAndResilience() {
+        // 1. PII & Secret Redaction
+        val leaky = "Failed for user alice@example.com at /users/uid_98765/bookmarks with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig1234567890 and https://api.example.org/v1?api_key=secret999&q=nepal"
+        val redacted = com.example.data.PivaSecurityGuard.redactSensitiveText(leaky)
+        assertFalse("Email must be redacted", redacted.contains("alice@example.com"))
+        assertFalse("UID path segment must be redacted", redacted.contains("uid_98765"))
+        assertFalse("Bearer/JWT token must be redacted", redacted.contains("eyJhbGciOiJIUzI1NiJ9"))
+        assertFalse("Secret query parameter must be redacted", redacted.contains("secret999"))
+        assertTrue("Non-sensitive query context may remain", redacted.contains("q=nepal"))
+
+        // 2. SSRF & Scheme Protection
+        assertTrue(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("https://en.wikipedia.org/wiki/Nepal"))
+        assertTrue(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("https://www.britannica.com/place/Kathmandu"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("http://localhost:8080/admin"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("http://127.0.0.1/secret"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("http://169.254.169.254/latest/meta-data/"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("http://192.168.1.1/router"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("http://10.0.0.5/internal"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("file:///etc/passwd"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("javascript:alert(1)"))
+        assertFalse(com.example.data.PivaSecurityGuard.isSafePublicHttpUrl("https://admin:pass@example.com/"))
+
+        // 3. Per-Host CDN Circuit Breaker + Mirror Failover
+        com.example.data.PivaCdnAndCrashShieldEngine.resetCircuitBreakerForTesting()
+        val flakyHost = "flaky.example.org"
+        assertFalse(com.example.data.PivaCdnAndCrashShieldEngine.isHostCircuitOpen(flakyHost))
+        repeat(4) { com.example.data.PivaCdnAndCrashShieldEngine.recordHostFailure(flakyHost) }
+        assertTrue("Circuit must trip open after 4 consecutive failures", com.example.data.PivaCdnAndCrashShieldEngine.isHostCircuitOpen(flakyHost))
+        com.example.data.PivaCdnAndCrashShieldEngine.recordHostSuccess(flakyHost)
+        assertFalse("Circuit must close after success", com.example.data.PivaCdnAndCrashShieldEngine.isHostCircuitOpen(flakyHost))
+
+        val mirror = com.example.data.PivaCdnAndCrashShieldEngine.buildCdnImageMirrorUrl("https://upload.wikimedia.org/wikipedia/commons/everest.jpg")
+        assertNotNull("Public image must produce HTTPS WebP CDN mirror fallback", mirror)
+        assertTrue(mirror!!.startsWith("https://wsrv.nl/?url="))
+        org.junit.Assert.assertNull("Tokenized URL must never be sent to external CDN mirror", com.example.data.PivaCdnAndCrashShieldEngine.buildCdnImageMirrorUrl("https://cdn.example.com/private.jpg?token=abc123"))
+        org.junit.Assert.assertNull("Private IP URL must never be sent to external CDN mirror", com.example.data.PivaCdnAndCrashShieldEngine.buildCdnImageMirrorUrl("http://192.168.1.2/cam.jpg"))
+    }
+
+    @Test
+    fun highAuthorityCategoryIndex_coversAll16CategoriesWithVerifiedHighDaLeaders() {
+        assertEquals(16, com.example.data.PivaHighAuthorityCategoryIndex.ALL_CATEGORIES.size)
+        for (cat in com.example.data.PivaHighAuthorityCategoryIndex.ALL_CATEGORIES) {
+            val sites = com.example.data.PivaHighAuthorityCategoryIndex.getSitesForCategory(cat)
+            assertTrue("Category '$cat' must have at least 3 verified High-DA sites", sites.size >= 3)
+            assertTrue("All sites in '$cat' must have DA >= 90", sites.all { it.authorityScore >= 90 })
+        }
+
+        val finProfile = com.example.data.PivaAiMlNlpSearchEngine.analyzeQueryNlp("how to invest in stocks and ETFs")
+        assertEquals("Finance & Markets", finProfile.primaryCategory)
+        val finMatches = com.example.data.PivaHighAuthorityCategoryIndex.findHighAuthorityMatches(
+            rawQuery = "how to invest in stocks and ETFs",
+            predictedCategoryWeights = finProfile.categoryProbabilities,
+            expandedTerms = finProfile.expandedTerms,
+            maxResults = 5
+        )
+        assertTrue("Finance matches must surface Investopedia", finMatches.any { it.domain.contains("investopedia.com") })
+
+        val healthProfile = com.example.data.PivaAiMlNlpSearchEngine.analyzeQueryNlp("diabetes symptoms and treatment")
+        assertEquals("Health & Medicine", healthProfile.primaryCategory)
+        val healthMatches = com.example.data.PivaHighAuthorityCategoryIndex.findHighAuthorityMatches(
+            rawQuery = "diabetes symptoms and treatment",
+            predictedCategoryWeights = healthProfile.categoryProbabilities,
+            expandedTerms = healthProfile.expandedTerms,
+            maxResults = 5
+        )
+        assertTrue("Health matches must surface Mayo Clinic or WHO", healthMatches.any { it.domain.contains("mayoclinic.org") || it.domain.contains("who.int") })
+    }
+
+    @Test
+    fun globalRegistryCcTldAnd195CountryLocalizedEngine_indexAndResolveAllCountries() {
+        val sampleTsv = """
+            1	wikipedia.org	Reference
+            12	bbc.co.uk	News
+            45	gov.au	Government
+            88	spiegel.de	News
+            120	nikkei.co.jp	Finance
+            210	gov.br	Government
+            310	nepal.gov.np	Government
+            350	rbi.org.in	Finance
+        """.trimIndent()
+        val loaded = com.example.data.PivaGlobalTopSitesRegistry.loadFromStream(sampleTsv.byteInputStream())
+        assertTrue("Merged registry must index High-DA + 195-country portals alongside TSV", loaded >= 120)
+
+        // Verify all 195 countries have multi-category portals including Health, Gov, Finance, News, Education
+        assertEquals(195, com.example.data.PivaWorldCountriesEngine.ALL_COUNTRIES.size)
+        for (c in com.example.data.PivaWorldCountriesEngine.ALL_COUNTRIES) {
+            assertTrue("Country ${c.name} must have >= 5 localized portals", c.localPortals.size >= 5)
+        }
+
+        // Automatic country / capital / demonym query detection
+        assertEquals("NP", com.example.data.PivaWorldCountriesEngine.detectCountryFromQuery("kathmandu weather forecast")?.isoCode)
+        assertEquals("JP", com.example.data.PivaWorldCountriesEngine.detectCountryFromQuery("tokyo train pass and economy")?.isoCode)
+        assertEquals("DE", com.example.data.PivaWorldCountriesEngine.detectCountryFromQuery("berlin universities for students")?.isoCode)
+        assertEquals("BR", com.example.data.PivaWorldCountriesEngine.detectCountryFromQuery("brazil central bank economy")?.isoCode)
+        assertEquals("AU", com.example.data.PivaWorldCountriesEngine.detectCountryFromQuery("sydney finance news")?.isoCode)
+
+        // ccTLD inverted-index lookup & localized results for multiple countries
+        val nepal = com.example.data.PivaWorldCountriesEngine.findByCode("NP")!!
+        val nepalCcSites = com.example.data.PivaGlobalTopSitesRegistry.searchByCountryCcTld(nepal, "nepal government finance", "Finance & Markets", 8)
+        assertTrue("Nepal ccTLD lookup must find .np portals", nepalCcSites.any { it.domain.endsWith(".np") })
+        val nepalLocalResults = com.example.data.PivaWorldCountriesEngine.findLocalizedCategoryResults(nepal, "nepal stock market finance", 8, "Finance & Markets")
+        assertTrue("Nepal localized results must include official Nepal finance portals", nepalLocalResults.any { it.domain.contains("nrb.org.np") || it.domain.contains("sharesansar.com") || it.domain.contains("nepalstock.com.np") })
+
+        val germany = com.example.data.PivaWorldCountriesEngine.findByCode("DE")!!
+        val deCcSites = com.example.data.PivaGlobalTopSitesRegistry.searchByCountryCcTld(germany, "germany news", "World News & Journalism", 8)
+        assertTrue("Germany ccTLD lookup must find .de sites", deCcSites.any { it.domain.endsWith(".de") })
+    }
+
+    @Test
+    fun aiMlNlpSearchEngine_classifiesIntentsScoresWith12FeatureMlAndParsesGeminiJson() {
+        // 1. NLP stemming, intent & 16-category Softmax
+        assertEquals("country", com.example.data.PivaAiMlNlpSearchEngine.stemToken("countries"))
+        assertEquals("invest", com.example.data.PivaAiMlNlpSearchEngine.stemToken("investing"))
+
+        val defProfile = com.example.data.PivaAiMlNlpSearchEngine.analyzeQueryNlp("what is quantum computing")
+        assertEquals(com.example.data.PivaAiMlNlpSearchEngine.QueryIntent.DEFINITION, defProfile.intent)
+        val sumProb = defProfile.categoryProbabilities.values.sum()
+        assertEquals("Softmax probabilities must sum to 1.0", 1.0, sumProb, 0.001)
+
+        val howToCode = com.example.data.PivaAiMlNlpSearchEngine.analyzeQueryNlp("how to learn kotlin android compose")
+        assertEquals(com.example.data.PivaAiMlNlpSearchEngine.QueryIntent.HOW_TO, howToCode.intent)
+        assertEquals("Coding, AI & Engineering", howToCode.primaryCategory)
+
+        val cmpProfile = com.example.data.PivaAiMlNlpSearchEngine.analyzeQueryNlp("python vs kotlin performance")
+        assertEquals(com.example.data.PivaAiMlNlpSearchEngine.QueryIntent.COMPARISON, cmpProfile.intent)
+
+        // 2. Char 3-gram subword similarity
+        val simHigh = com.example.data.PivaAiMlNlpSearchEngine.computeChar3GramCosine("kotlin coroutines", "kotlin coroutine guide")
+        val simLow = com.example.data.PivaAiMlNlpSearchEngine.computeChar3GramCosine("kotlin coroutines", "gardening tomato soil")
+        assertTrue("Related strings must have much higher char 3-gram cosine ($simHigh vs $simLow)", simHigh > simLow + 0.35)
+
+        // 3. Moshi structured JSON parser for Firebase AI Logic Gemini response
+        val sampleGeminiJson = """
+            {
+              "canonicalTopic": "Nepal Stock Exchange (NEPSE)",
+              "primaryCategory": "Finance & Markets",
+              "detectedCountryIso": "NP",
+              "intentLabel": "DATA_STATISTICS",
+              "expandedKeywords": ["NEPSE index", "Kathmandu shares", "Nepal Rastra Bank"],
+              "suggestedHighDaDomains": ["investopedia.com", "nrb.org.np", "sharesansar.com"],
+              "directSummaryLine": "NEPSE is the primary stock exchange of Nepal located in Kathmandu."
+            }
+        """.trimIndent()
+        val parsedAi = com.example.data.PivaAiMlNlpSearchEngine.parseGeminiIntelligenceJson(sampleGeminiJson, "gemini-4-hydrogen")
+        assertNotNull("Moshi parser must parse Gemini structured JSON cleanly", parsedAi)
+        assertEquals("Finance & Markets", parsedAi!!.primaryCategory)
+        assertEquals("NP", parsedAi.detectedCountryIso)
+        assertTrue(parsedAi.suggestedHighDaDomains.contains("nrb.org.np"))
+
+        // 4. 12-feature ML relevance scorer must score relevant High-DA + Local doc higher than off-topic doc
+        val nepal = com.example.data.PivaWorldCountriesEngine.findByCode("NP")!!
+        val nepalFinProfile = com.example.data.PivaAiMlNlpSearchEngine.analyzeQueryNlp("nepal stock market nepse finance", nepal)
+        val strongDoc = com.example.data.WebsiteSearchResult(
+            id = "ml_good",
+            title = "Nepal Rastra Bank — Finance & Banking (Nepal)",
+            url = "https://nrb.org.np/finance",
+            domain = "nrb.org.np",
+            snippet = "Official central bank of Nepal covering NEPSE stock market, monetary policy, and national finance statistics in 2026.",
+            sourceNode = "Nepal Local Index",
+            faviconUrl = null,
+            publishedHint = "2026",
+            tags = listOf("Finance & Markets", "Nepal"),
+            score = com.example.data.ScoreBreakdown(
+                bm25Score = 11.5,
+                titleMatchBoost = 2.0,
+                domainAuthority = 0.96,
+                matchedTerms = listOf("nepal", "finance", "nepse"),
+                totalScore = 11.5
+            )
+        )
+        val weakDoc = com.example.data.WebsiteSearchResult(
+            id = "ml_weak",
+            title = "Random Blog",
+            url = "http://random-tiny-site.xyz/post",
+            domain = "random-tiny-site.xyz",
+            snippet = "Short note.",
+            sourceNode = "Web",
+            faviconUrl = null,
+            score = com.example.data.ScoreBreakdown(
+                bm25Score = 1.0,
+                titleMatchBoost = 0.0,
+                domainAuthority = 0.35,
+                matchedTerms = emptyList(),
+                totalScore = 1.0
+            )
+        )
+        val strongMl = com.example.data.PivaAiMlNlpSearchEngine.scoreCandidateWithMlModel(
+            profile = nepalFinProfile,
+            site = strongDoc,
+            aiIntel = parsedAi,
+            activeCountry = nepal,
+            crossSourceConsensus = 3
+        )
+        val weakMl = com.example.data.PivaAiMlNlpSearchEngine.scoreCandidateWithMlModel(
+            profile = nepalFinProfile,
+            site = weakDoc,
+            aiIntel = parsedAi,
+            activeCountry = nepal,
+            crossSourceConsensus = 1
+        )
+        assertTrue(
+            "12-feature ML model must score relevant High-DA + Local Nepal finance doc higher (${strongMl.mlProbability} vs ${weakMl.mlProbability})",
+            strongMl.mlProbability > weakMl.mlProbability + 0.30
+        )
+        assertTrue("Strong doc multiplier must beat weak doc", strongMl.rankingMultiplier > weakMl.rankingMultiplier)
+    }
+
+    @Test
+    fun verticalSeparation_cleanlyRoutesGovernmentSocialNewsAndKeepsHighDaOnWeb() {
+        // 1. Official Government domains -> Government tab
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite("mof.gov.np"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite("www.usa.gov"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite("gov.uk"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite("nrb.org.np"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite("who.int"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite("europa.eu"))
+
+        // 2. Social media & community forums -> Social tab (NEVER Web)
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite("facebook.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite("x.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite("www.reddit.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite("instagram.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite("www.youtube.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite("linkedin.com"))
+
+        // 3. News publishers -> News tab
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost("aljazeera.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost("www.bbc.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost("reuters.com"))
+        assertTrue(com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost("kathmandupost.com"))
+
+        // 4. High Domain Authority encyclopedias & vertical leaders stay cleanly on the Web tab
+        val cleanWebDomains = listOf(
+            "en.wikipedia.org",
+            "www.britannica.com",
+            "www.investopedia.com",
+            "www.mayoclinic.org",
+            "developer.mozilla.org"
+        )
+        cleanWebDomains.forEach { domain ->
+            assertFalse("$domain must NOT be classified as Social", com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite(domain))
+            assertFalse("$domain must NOT be classified as Government", com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite(domain))
+            assertFalse("$domain must NOT be classified as News", com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost(domain))
+        }
+
+        // 5. Dedicated GOVERNMENT section exists without breaking SearchSection.entries.take(4)
+        assertTrue(com.example.data.SearchSection.entries.contains(com.example.data.SearchSection.GOVERNMENT))
+        assertEquals(
+            listOf(
+                com.example.data.SearchSection.WEBSITES,
+                com.example.data.SearchSection.CODE,
+                com.example.data.SearchSection.NEWS,
+                com.example.data.SearchSection.SCHOLAR
+            ),
+            com.example.data.SearchSection.entries.take(4)
+        )
+    }
+
+    @Test
+    fun governmentPortalCollector_surfacesCountrySpecificAndGlobalOfficialPortals() {
+        val nepal = com.example.data.PivaWorldCountriesEngine.findByCode("NP")!!
+        val nepalGovs = com.example.data.PivaHighAuthorityCategoryIndex.collectGovernmentSitesForQuery(
+            rawQuery = "nepal national budget finance ministry",
+            allWebCandidates = emptyList(),
+            activeCountry = nepal,
+            maxResults = 20
+        )
+        assertTrue("Government collector must return official Nepal portals", nepalGovs.isNotEmpty())
+        assertTrue(
+            "Nepal portals must include official .gov.np or Nepal Rastra Bank",
+            nepalGovs.any { it.domain.endsWith(".gov.np") || it.domain.contains("nrb.org.np") }
+        )
+        assertTrue(
+            "Every collected Government portal must pass isGovernmentSite",
+            nepalGovs.all {
+                com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite(
+                    domain = it.domain,
+                    url = it.url,
+                    sourceNode = it.sourceNode,
+                    tags = it.tags
+                )
+            }
+        )
+    }
+
+    @Test
+    fun newsPaginationAndAuthenticMetaDescription_neverFabricatesPlaceholdersAndPaginatesCleanly() {
+        val fakePlaceholder = "Latest report from Al Jazeera covering Global trade pact signed."
+        assertTrue(com.example.data.remote.PivaLiveWebSearchCrawler.isSyntheticNewsPlaceholder(fakePlaceholder))
+        assertEquals(
+            "Synthetic placeholder input must be stripped to empty string",
+            "",
+            com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                rawSummary = fakePlaceholder,
+                title = "Global trade pact signed",
+                outletName = "Al Jazeera"
+            )
+        )
+
+        val newsList = (1..25).map { idx ->
+            com.example.data.NewsSearchResult(
+                id = "n_$idx",
+                title = "Headline $idx",
+                url = "https://reuters.com/world/article-$idx",
+                domain = "reuters.com",
+                summary = "Authentic publisher meta description for headline $idx.",
+                authorOrOutlet = "Reuters",
+                publishedDate = "Today",
+                engagementLabel = "News",
+                sourceNode = "Reuters RSS",
+                score = 90.0 - idx
+            )
+        }
+        val page1 = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(newsList, requestedPage = 1, pageSize = 10)
+        val page2 = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(newsList, requestedPage = 2, pageSize = 10)
+        val page3 = com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(newsList, requestedPage = 3, pageSize = 10)
+        assertEquals(3, page1.totalPages)
+        assertEquals(10, page1.items.size)
+        assertEquals(10, page2.items.size)
+        assertEquals(5, page3.items.size)
+        assertEquals("Headline 11", page2.items.first().title)
+        assertEquals("Headline 21", page3.items.first().title)
+    }
 }
+
 
 
 

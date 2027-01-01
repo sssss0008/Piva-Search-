@@ -405,5 +405,10 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
     }
+
+    // Explicit default-deny catch-all: no unlisted collection or document is ever publicly readable or writable
+    match /{document=**} {
+      allow read, write: if false;
+    }
   }
 }

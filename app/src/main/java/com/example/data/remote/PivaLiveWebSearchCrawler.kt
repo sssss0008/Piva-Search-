@@ -626,30 +626,35 @@ object PivaLiveWebSearchCrawler {
         return content.takeIf { it.isNotBlank() }
     }
 
-    private val crawlerHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(24, 60, TimeUnit.SECONDS))
-        .connectTimeout(1350, TimeUnit.MILLISECONDS)
-        .readTimeout(1750, TimeUnit.MILLISECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .addInterceptor { chain ->
-            val req = chain.request().newBuilder()
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                )
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("DNT", "1")
-                .build()
-            chain.proceed(req)
-        }
-        .build()
+    private val crawlerHttpClient: OkHttpClient by lazy {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(1350, TimeUnit.MILLISECONDS)
+            .readTimeout(1750, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                    )
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("DNT", "1")
+                    .build()
+                chain.proceed(req)
+            }
+        com.example.data.PivaCdnAndCrashShieldEngine
+            .applyCdnAndResilience(builder, enableDiskCache = true)
+            .build()
+    }
 
-    private val fastHeadHttpClient: OkHttpClient = crawlerHttpClient.newBuilder()
-        .connectTimeout(900, TimeUnit.MILLISECONDS)
-        .readTimeout(1050, TimeUnit.MILLISECONDS)
-        .build()
+    private val fastHeadHttpClient: OkHttpClient by lazy {
+        crawlerHttpClient.newBuilder()
+            .connectTimeout(900, TimeUnit.MILLISECONDS)
+            .readTimeout(1050, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     private val BOT_WALL_TITLE_MARKERS = listOf(
         "just a moment",
@@ -1293,6 +1298,122 @@ object PivaLiveWebSearchCrawler {
     }
 
     /**
+     * Detects synthetic/template news summaries so we never display fabricated copy like
+     * "Latest report from Al Jazeera covering ..." in place of an article's authentic meta description.
+     */
+    fun isSyntheticNewsPlaceholder(text: String): Boolean {
+        val t = text.trim().lowercase()
+        if (t.isBlank()) return true
+        return t.startsWith("latest report from ") ||
+            t.startsWith("latest verified news coverage from ") ||
+            t.startsWith("latest news report from ") ||
+            t.startsWith("breaking news from ") && t.contains(" covering ")
+    }
+
+    /**
+     * Concurrently fetches authentic `<meta name="description">` / `og:description` / `og:image`
+     * from live news article URLs (plus local 24/7 crawler & Firecrawl caches) so the News tab
+     * displays each publisher's real original meta description rather than fabricated filler.
+     */
+    suspend fun enrichNewsItemsWithOriginalMetaDescriptions(
+        newsItems: List<NewsSearchResult>,
+        maxPages: Int = 24,
+        totalBudgetMs: Long = 1650L
+    ): List<NewsSearchResult> = withContext(Dispatchers.IO) {
+        if (newsItems.isEmpty()) return@withContext newsItems
+
+        // 1. Zero-latency pass from existing head-metadata, Firecrawl, and 24/7 crawler caches
+        val cacheUpgraded = newsItems.map { item ->
+            val currentClean = sanitizeNewsSummary(
+                rawSummary = item.summary,
+                title = item.title,
+                outletName = item.authorOrOutlet.ifBlank { item.domain }
+            )
+            if (currentClean.length >= 40 && !isSyntheticNewsPlaceholder(currentClean)) {
+                return@map item.copy(summary = currentClean)
+            }
+            val cachedMeta = getCachedHeadMetadata(item.url)
+            val cachedMetaDesc = cachedMeta?.metaDescription.orEmpty()
+            val cachedClean = sanitizeNewsSummary(cachedMetaDesc, item.title, item.authorOrOutlet.ifBlank { item.domain })
+            if (cachedClean.length >= 24) {
+                return@map item.copy(
+                    summary = cachedClean,
+                    imageUrl = item.imageUrl ?: cachedMeta?.ogImageUrl
+                )
+            }
+            val crawled = com.example.data.PivaContinuousCrawlerEngine.getCachedCrawledPage(item.url)
+            val crawledClean = sanitizeNewsSummary(crawled?.metaDescription.orEmpty(), item.title, item.authorOrOutlet.ifBlank { item.domain })
+            if (crawledClean.length >= 24) {
+                return@map item.copy(summary = crawledClean)
+            }
+            val fc = PivaFirecrawlEngine.getCachedScrape(item.url)
+            val fcClean = sanitizeNewsSummary(fc?.metadata?.description.orEmpty(), item.title, item.authorOrOutlet.ifBlank { item.domain })
+            if (fcClean.length >= 24) {
+                return@map item.copy(summary = fcClean, imageUrl = item.imageUrl ?: fc?.metadata?.ogImage)
+            }
+            item.copy(summary = currentClean)
+        }
+
+        // 2. Live concurrent <head> meta-description fetch for items still lacking an authentic description
+        val targets = cacheUpgraded
+            .filter { item ->
+                item.url.startsWith("https://", ignoreCase = true) &&
+                    (item.summary.length < 36 || isSyntheticNewsPlaceholder(item.summary))
+            }
+            .distinctBy { normalizeUrl(it.url).lowercase() }
+            .take(maxPages)
+
+        if (targets.isEmpty()) return@withContext cacheUpgraded
+
+        val fetchedByKey = ConcurrentHashMap<String, PageHeadMetadata>()
+        withTimeoutOrNull(totalBudgetMs) {
+            coroutineScope {
+                targets.map { item ->
+                    async {
+                        val key = normalizeUrl(item.url).lowercase()
+                        val meta = withTimeoutOrNull((totalBudgetMs - 100L).coerceAtLeast(500L)) {
+                            fetchHeadMetadataFast(item.url)
+                        }
+                        if (meta != null && meta.metaDescription.isNotBlank()) {
+                            fetchedByKey[key] = meta
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        if (fetchedByKey.isEmpty()) return@withContext cacheUpgraded
+
+        cacheUpgraded.map { item ->
+            val key = normalizeUrl(item.url).lowercase()
+            val meta = fetchedByKey[key] ?: return@map item
+            val authenticDesc = sanitizeNewsSummary(
+                rawSummary = meta.metaDescription,
+                title = item.title,
+                outletName = item.authorOrOutlet.ifBlank { item.domain }
+            )
+            if (authenticDesc.length >= 20 && !isBoilerplateOrStubSnippet(authenticDesc)) {
+                val resolvedUrl = meta.canonicalUrl.takeIf {
+                    it.startsWith("https://", ignoreCase = true) && !it.contains("news.google.com", ignoreCase = true)
+                } ?: item.url
+                val resolvedDomain = if (item.domain.contains("news.google.com", ignoreCase = true) && meta.domain.isNotBlank()) {
+                    meta.domain
+                } else {
+                    item.domain
+                }
+                item.copy(
+                    url = resolvedUrl,
+                    domain = resolvedDomain,
+                    summary = authenticDesc,
+                    imageUrl = item.imageUrl ?: meta.ogImageUrl
+                )
+            } else {
+                item
+            }
+        }
+    }
+
+    /**
      * Decodes DuckDuckGo redirect links (`//duckduckgo.com/l/?uddg=https%3A%2F%2F...`) into clean
      * canonical destination URLs and rejects ad-click redirects (`y.js`, `ad_provider=`).
      */
@@ -1478,22 +1599,22 @@ object PivaLiveWebSearchCrawler {
             .replace(Regex("""\s+"""), " ")
             .trim()
 
-        val cleanOutlet = outletName.trim().ifBlank { "News Desk" }
-        val isRedundantWithTitle = stripped.equals(cleanTitle, ignoreCase = true) ||
-            stripped.equals("$cleanTitle $cleanOutlet", ignoreCase = true) ||
-            stripped.equals("$cleanTitle - $cleanOutlet", ignoreCase = true) ||
-            (cleanTitle.length >= 16 && stripped.startsWith(cleanTitle, ignoreCase = true) && stripped.length <= cleanTitle.length + cleanOutlet.length + 8)
-
-        if (stripped.length >= 28 && !isRedundantWithTitle) {
-            return stripped.take(260)
+        if (stripped.isBlank() || isSyntheticNewsPlaceholder(stripped)) {
+            return ""
         }
-        val regionSuffix = regionLabel.trim().takeIf { it.isNotBlank() && !it.equals("Global", true) }
-            ?.let { " ($it)" }.orEmpty()
-        return if (cleanTitle.isNotBlank()) {
-            "Latest report from $cleanOutlet$regionSuffix covering $cleanTitle."
-        } else {
-            "Latest verified news coverage from $cleanOutlet$regionSuffix."
-        }.take(260)
+
+        val cleanOutlet = outletName.trim().ifBlank { "" }
+        val isRedundantWithTitle = stripped.equals(cleanTitle, ignoreCase = true) ||
+            (cleanOutlet.isNotBlank() && stripped.equals("$cleanTitle $cleanOutlet", ignoreCase = true)) ||
+            (cleanOutlet.isNotBlank() && stripped.equals("$cleanTitle - $cleanOutlet", ignoreCase = true)) ||
+            (cleanTitle.length >= 16 && stripped.startsWith(cleanTitle, ignoreCase = true) && stripped.length <= cleanTitle.length + cleanOutlet.length + 10)
+
+        if (stripped.length >= 20 && !isRedundantWithTitle && !isBoilerplateOrStubSnippet(stripped)) {
+            return stripped.take(320)
+        }
+        // NEVER fabricate synthetic "Latest report from <Outlet> covering <Title>." text —
+        // return empty so the live <meta name="description"> enricher or UI handles missing descriptions cleanly.
+        return ""
     }
 
     /**
@@ -1561,7 +1682,7 @@ object PivaLiveWebSearchCrawler {
                     score = bm25 + (10 - idx).coerceAtLeast(0) * 0.4
                 )
             )
-            if (results.size >= 12) break
+            if (results.size >= 30) break
         }
         return results
     }

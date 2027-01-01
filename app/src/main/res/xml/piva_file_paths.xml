@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Restrict FileProvider strictly to dedicated sandboxed subdirectories; never expose entire cacheDir -->
     <cache-path name="piva_camera_captures" path="camera_captures/" />
-    <cache-path name="piva_shared_cache" path="." />
+    <cache-path name="piva_exports" path="exports/" />
 </paths>

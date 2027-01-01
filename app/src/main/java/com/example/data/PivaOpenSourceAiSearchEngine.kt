@@ -513,14 +513,20 @@ object PivaOpenSourceAiSearchEngine {
             val aiScore = img.score + (sim * 32.0) + (exactCoreHits * 8.5) + allCoreCoveredBonus +
                 offTopicPenalty + iconOrSpacerPenalty + resolutionQuality + sourceVisualBoost + curatedImgBoost
             img.copy(score = ((aiScore * 100.0).toInt()) / 100.0)
-        }.sortedByDescending { it.score }
+        }
+        val clipReranked = com.example.data.remote.PivaClipImageSearchEngine.rerankImagesWithClip(
+            rawQuery = rawQuery,
+            images = scored,
+            extraVisualHints = expanded.mediaVisualTerms + extraSemanticBoostTerms
+        )
 
         // Smooth MMR-style source interleaving (max 4 per domain) so no single platform dominates the top grid
-        val interleaved = ArrayList<ImageSearchResult>(scored.size)
+        val interleaved = ArrayList<ImageSearchResult>(clipReranked.size)
         val spillover = ArrayList<ImageSearchResult>()
+        val scoredList = clipReranked
         val perDomainCount = HashMap<String, Int>()
         var wikiCount = 0
-        for (img in scored) {
+        for (img in scoredList) {
             val dom = img.domain.lowercase(Locale.US).removePrefix("www.").ifBlank { "web" }
             val isWiki = dom.contains("wikipedia.org") || dom.contains("wikimedia.org")
             if (isWiki) {

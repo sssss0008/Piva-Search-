@@ -166,19 +166,24 @@ object PivaContinuousCrawlerEngine {
     private val _telemetry = MutableStateFlow(ContinuousCrawlerTelemetry())
     val telemetry: StateFlow<ContinuousCrawlerTelemetry> = _telemetry.asStateFlow()
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .addInterceptor { chain ->
-            val req = chain.request().newBuilder()
-                .header("User-Agent", "PivaBot/2.0 (+https://piva.search/bot; polite-local-crawler)")
-                .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9")
-                .header("DNT", "1")
-                .build()
-            chain.proceed(req)
-        }
-        .build()
+    private val httpClient: OkHttpClient by lazy {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("User-Agent", "PivaBot/2.0 (+https://piva.search/bot; polite-local-crawler)")
+                    .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9")
+                    .header("DNT", "1")
+                    .build()
+                chain.proceed(req)
+            }
+        PivaCdnAndCrashShieldEngine
+            .applyCdnAndResilience(builder, enableDiskCache = true)
+            .build()
+    }
 
     private val HIGH_FREQ_NEWS_MARKETS_MARKERS = listOf(
         "news", "reuters", "bbc", "apnews", "aljazeera", "cnbc", "bloomberg", "market", "finance",
@@ -2466,11 +2471,22 @@ object PivaContinuousCrawlerEngine {
         val missingSocialAndSiteSeeds = com.example.data.remote.PivaGlobalScaleIndexConnector
             .getRotatingMissingSitesAndSocialSeeds(cycleSeedIdx, batchSize = 6)
         val world195Seeds = PivaWorldCountriesEngine.getRotating195CountryCrawlerSeeds(cycleSeedIdx, batchSize = 8)
+        val highDaPool = PivaHighAuthorityCategoryIndex.HIGH_DA_GLOBAL_SITES
+        val highDaBatch = if (highDaPool.isNotEmpty()) {
+            val start = Math.floorMod(cycleSeedIdx * 6, highDaPool.size)
+            List(minOf(6, highDaPool.size)) { off -> highDaPool[(start + off) % highDaPool.size] }
+        } else {
+            emptyList()
+        }
 
-        if (batch.isEmpty() && masterBatch.isEmpty() && rotatingNewsrooms.isEmpty() && taxonomy100kSeeds.isEmpty() && world195Seeds.isEmpty()) return 0
+        if (batch.isEmpty() && masterBatch.isEmpty() && rotatingNewsrooms.isEmpty() && taxonomy100kSeeds.isEmpty() && world195Seeds.isEmpty() && highDaBatch.isEmpty()) return 0
         val now = System.currentTimeMillis()
         var added = 0
         val combinedUrls = buildList {
+            highDaBatch.forEachIndexed { idx, h ->
+                val dom = extractHost(h.url)
+                if (dom.isNotBlank()) add(Triple(h.url, dom, (97.0 - idx * 0.25).coerceIn(88.0, 98.0)))
+            }
             rotatingNewsrooms.forEachIndexed { idx, s -> add(Triple(s.url, s.domain, (96.0 - idx * 0.3).coerceIn(85.0, 97.0))) }
             world195Seeds.forEachIndexed { idx, (url, _) ->
                 val dom = extractHost(url)

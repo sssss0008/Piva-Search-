@@ -193,12 +193,23 @@ async function bootstrap(): Promise<void> {
     console.warn(`[PivaAPI] Initial index ensureReady deferred: ${(err as Error).message}`);
   });
 
+  const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+
   const app = express();
+  app.disable("x-powered-by");
   app.use(helmet({ contentSecurityPolicy: false }));
-  app.use(cors());
+  app.use(
+    cors({
+      origin: allowedOrigins.length > 0 ? allowedOrigins : false,
+      methods: ["GET", "POST"],
+    })
+  );
   app.use(express.json({ limit: "256kb" }));
 
-  // Health & stack telemetry endpoint
+  // Minimal health check — never disclose internal database/adapter topology publicly
   app.get("/health", async (_req, res) => {
     const [indexOk, searxOk] = await Promise.all([
       indexAdapter.healthCheck(),
@@ -206,12 +217,6 @@ async function bootstrap(): Promise<void> {
     ]);
     res.status(indexOk || searxOk ? 200 : 503).json({
       status: indexOk && searxOk ? "ok" : "degraded",
-      services: {
-        index_adapter: indexAdapter.name,
-        typesense_ok: indexOk,
-        searxng_ok: searxOk,
-        firestore_connected: store.isFirestoreConnected(),
-      },
       timestamp: new Date().toISOString(),
     });
   });
@@ -334,13 +339,47 @@ async function bootstrap(): Promise<void> {
 
   /**
    * POST /api/crawl { "url": "https://example.org" }
-   * Manually enqueue any URL into Firestore crawl_queue for immediate Crawlee indexing.
+   * Protected with admin key (when PIVA_ADMIN_API_KEY is configured) and SSRF host validation.
    */
   app.post("/api/crawl", async (req, res) => {
+    const adminKey = process.env.PIVA_ADMIN_API_KEY;
+    if (adminKey) {
+      const provided = String(req.header("x-piva-admin-key") || "");
+      if (!provided || provided !== adminKey) {
+        res.status(401).json({ error: "Unauthorized" });
+        return;
+      }
+    }
+
     const rawUrl = String(req.body?.url || "").trim();
     const canonical = normalizeCanonicalUrl(rawUrl);
     if (!canonical) {
-      res.status(400).json({ error: "Provide a valid http(s) URL in JSON body { \"url\": \"...\" }" });
+      res.status(400).json({ error: "Provide a valid public http(s) URL in JSON body { \"url\": \"...\" }" });
+      return;
+    }
+
+    // SSRF guard: block private, loopback, link-local, metadata, and internal hostnames
+    try {
+      const parsed = new URL(canonical);
+      const host = parsed.hostname.toLowerCase();
+      const isPrivateOrInternal =
+        host === "localhost" ||
+        host === "0.0.0.0" ||
+        host === "::1" ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        host.endsWith(".localhost") ||
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+      if (isPrivateOrInternal) {
+        res.status(403).json({ error: "Private or internal network addresses are not permitted." });
+        return;
+      }
+    } catch {
+      res.status(400).json({ error: "Invalid URL format." });
       return;
     }
 

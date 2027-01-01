@@ -241,27 +241,27 @@ data class OsmPlaceResult(
 object PivaOsmMapsConnector {
 
     /**
-     * Queries OpenStreetMap Nominatim free public geocoding API (routed through Tor SOCKS5 if enabled).
+     * Queries Komoot Photon (typo-tolerant search-as-you-type with optional location bias) and
+     * OpenStreetMap Nominatim in parallel (routed through Tor SOCKS5 if enabled).
      */
-    suspend fun searchPlaces(query: String, limit: Int = 5): List<OsmPlaceResult> = withContext(Dispatchers.IO) {
+    suspend fun searchPlaces(
+        query: String,
+        limit: Int = 5,
+        biasLat: Double? = null,
+        biasLon: Double? = null
+    ): List<OsmPlaceResult> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext emptyList()
-        val encoded = URLEncoder.encode(clean, "UTF-8")
-        val url = "https://nominatim.openstreetmap.org/search?format=json&limit=${limit.coerceIn(1, 8)}&q=$encoded"
-        runCatching {
-            val client = PivaTorSocks5ProxyManager.buildTorAwareClient(
-                connectTimeoutSec = 7,
-                readTimeoutSec = 8,
-                userAgent = "PivaSearchAndroid/3.0 (+https://piva.search; Open-Source Privacy Search)"
-            )
-            val req = Request.Builder().url(url).get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val body = resp.body?.string() ?: return@use emptyList()
-                parseNominatimJson(body)
-            }
-        }.getOrDefault(emptyList())
+        PivaPhotonAndNominatimMapsEngine.searchPlacesUnified(
+            query = clean,
+            limit = limit.coerceIn(1, 10),
+            biasLat = biasLat,
+            biasLon = biasLon
+        )
     }
+
+    suspend fun reverseGeocode(lat: Double, lon: Double): OsmPlaceResult? =
+        PivaPhotonAndNominatimMapsEngine.reverseGeocodeNominatim(lat, lon)
 
     fun parseNominatimJson(rawJson: String): List<OsmPlaceResult> {
         return runCatching {

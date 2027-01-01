@@ -52,33 +52,37 @@ object PivaFirecrawlEngine {
     private const val WIKIMEDIA_UA =
         "PivaSearch/3.0 (Android; Educational Knowledge Reader; +https://en.wikipedia.org)"
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .addInterceptor { chain ->
-            val urlStr = chain.request().url.toString()
-            val isWikimedia = urlStr.contains("wikipedia.org", true) || urlStr.contains("wikimedia.org", true)
-            val ua = if (isWikimedia) WIKIMEDIA_UA else CHROME_MOBILE_UA
-            val reqBuilder = chain.request().newBuilder()
-                .header("User-Agent", ua)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Cache-Control", "no-cache")
-            if (!isWikimedia) {
-                reqBuilder
-                    .header("Sec-Fetch-Dest", "document")
-                    .header("Sec-Fetch-Mode", "navigate")
-                    .header("Sec-Fetch-Site", "none")
-                    .header("Upgrade-Insecure-Requests", "1")
+    private val httpClient: OkHttpClient by lazy {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val urlStr = chain.request().url.toString()
+                val isWikimedia = urlStr.contains("wikipedia.org", true) || urlStr.contains("wikimedia.org", true)
+                val ua = if (isWikimedia) WIKIMEDIA_UA else CHROME_MOBILE_UA
+                val reqBuilder = chain.request().newBuilder()
+                    .header("User-Agent", ua)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                if (!isWikimedia) {
+                    reqBuilder
+                        .header("Sec-Fetch-Dest", "document")
+                        .header("Sec-Fetch-Mode", "navigate")
+                        .header("Sec-Fetch-Site", "none")
+                        .header("Upgrade-Insecure-Requests", "1")
+                }
+                chain.proceed(reqBuilder.build())
             }
-            chain.proceed(reqBuilder.build())
-        }
-        .build()
+        com.example.data.PivaCdnAndCrashShieldEngine
+            .applyCdnAndResilience(builder, enableDiskCache = true)
+            .build()
+    }
 
     fun trimMemoryAndConnections() {
         runCatching { httpClient.connectionPool.evictAll() }
+        com.example.data.PivaCdnAndCrashShieldEngine.trimMemory()
     }
 
     private val aiExtractModel by lazy {

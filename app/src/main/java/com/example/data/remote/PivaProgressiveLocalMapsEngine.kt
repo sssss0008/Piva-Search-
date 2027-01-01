@@ -239,6 +239,34 @@ object PivaProgressiveLocalMapsEngine {
             }
         }
 
+        // Supplement with Komoot Photon typo-tolerant location-biased geocoder when Overpass yields few pins
+        if (collectedById.size < 4) {
+            val photonHits = runCatching {
+                PivaPhotonAndNominatimMapsEngine.searchPhotonAutocomplete(
+                    query = sanitizedNameFilter ?: query,
+                    limit = 6,
+                    biasLat = userLat,
+                    biasLon = userLon
+                )
+            }.getOrDefault(emptyList())
+            for ((idx, place) in photonHits.withIndex()) {
+                val id = "photon_${place.latitude}_${place.longitude}_$idx"
+                if (!collectedById.containsKey(id)) {
+                    val distKm = haversineKm(userLat, userLon, place.latitude, place.longitude)
+                    collectedById[id] = ProgressiveMapPin(
+                        id = id,
+                        name = place.displayName.substringBefore(",").ifBlank { place.displayName },
+                        category = place.placeType.replaceFirstChar { it.uppercase() },
+                        lat = place.latitude,
+                        lon = place.longitude,
+                        distanceKm = distKm,
+                        ringKm = radiusUsed,
+                        address = place.displayName
+                    )
+                }
+            }
+        }
+
         val sortedPins = collectedById.values
             .sortedBy { it.distanceKm }
             .take(25)

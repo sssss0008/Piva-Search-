@@ -38,25 +38,28 @@ import java.util.concurrent.TimeUnit
  */
 class LiveInternetSearchEngine {
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(okhttp3.ConnectionPool(24, 60, TimeUnit.SECONDS))
-        .connectTimeout(1300, TimeUnit.MILLISECONDS)
-        .readTimeout(1600, TimeUnit.MILLISECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header(
-                    "User-Agent",
-                    "ZeroTraceSearch/3.0 (Android; Open-Source Privacy Search Platform; +https://en.wikipedia.org)"
-                )
-                .header("Accept", "application/json, text/html;q=0.9")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("DNT", "1")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
+    private val httpClient: OkHttpClient by lazy {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(1300, TimeUnit.MILLISECONDS)
+            .readTimeout(1600, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "ZeroTraceSearch/3.0 (Android; Open-Source Privacy Search Platform; +https://en.wikipedia.org)"
+                    )
+                    .header("Accept", "application/json, text/html;q=0.9")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("DNT", "1")
+                    .build()
+                chain.proceed(request)
+            }
+        com.example.data.PivaCdnAndCrashShieldEngine
+            .applyCdnAndResilience(builder, enableDiskCache = true)
+            .build()
+    }
 
     private fun encode(param: String): String =
         URLEncoder.encode(param, "UTF-8")

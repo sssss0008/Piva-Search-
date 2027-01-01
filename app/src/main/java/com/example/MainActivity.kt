@@ -36,11 +36,16 @@ class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             com.example.ui.SafeWebViewSupport.performEmergencyMemoryTrim(applicationContext)
+            com.example.data.PivaCdnAndCrashShieldEngine.trimMemory()
+            PivaSafeImageLoader.clearMemoryCache(applicationContext)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            com.example.data.PivaCdnAndCrashShieldEngine.initialize(applicationContext)
+        }
         runCatching {
             Coil.setImageLoader { PivaSafeImageLoader.create(applicationContext) }
         }
@@ -68,6 +73,20 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 runCatching { searchViewModel.initialize24x7AutonomousSystem(applicationContext) }
+            }
+
+            // Protect Private/Incognito tabs from screenshots, screen recordings, and Recent Apps preview leaks
+            val isPrivateSessionActive = remember(controls.openTabs, controls.activeTabId) {
+                controls.openTabs.firstOrNull { it.tabId == controls.activeTabId }?.isIncognito == true
+            }
+            LaunchedEffect(isPrivateSessionActive) {
+                runCatching {
+                    if (isPrivateSessionActive) {
+                        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
             }
 
             val auth = remember { runCatching { Firebase.auth }.getOrNull() }

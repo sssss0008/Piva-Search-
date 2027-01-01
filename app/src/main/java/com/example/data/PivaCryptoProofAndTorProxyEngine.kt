@@ -670,6 +670,7 @@ object PivaTorSocks5ProxyManager {
             .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
                     .header("User-Agent", userAgent)
@@ -679,6 +680,7 @@ object PivaTorSocks5ProxyManager {
                     .build()
                 chain.proceed(req)
             }
+        PivaCdnAndCrashShieldEngine.applyCdnAndResilience(builder, enableDiskCache = !_config.value.enabled)
         return applyToOkHttpBuilder(builder).build()
     }
 

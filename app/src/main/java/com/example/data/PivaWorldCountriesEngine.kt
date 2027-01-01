@@ -813,7 +813,18 @@ object PivaWorldCountriesEngine {
                         )
                     )
                 }
-                if (size < 5) {
+                if (curated.none { it.categoryLabel.contains("Health", ignoreCase = true) }) {
+                    add(
+                        LocalPortalSeed(
+                            brandName = "WHO Health Profile — $name",
+                            domain = "data.who.int",
+                            categoryLabel = "Health & Medicine",
+                            categoryKeywords = "health medicine hospital public health statistics disease $name",
+                            url = "https://data.who.int/countries"
+                        )
+                    )
+                }
+                if (size < 6) {
                     add(
                         LocalPortalSeed(
                             brandName = "$name Travel, Culture & Guides",
@@ -861,6 +872,87 @@ object PivaWorldCountriesEngine {
         SearchRegionFilter.UK -> findByCode("GB") ?: GLOBAL_COUNTRY
         SearchRegionFilter.JAPAN -> findByCode("JP") ?: GLOBAL_COUNTRY
         SearchRegionFilter.EUROPE -> findByCode("DE") ?: GLOBAL_COUNTRY
+    }
+
+    private val CAPITAL_AND_DEMONYM_TO_ISO: Map<String, String> = mapOf(
+        "kathmandu" to "NP", "pokhara" to "NP", "nepali" to "NP", "nepalese" to "NP", "nepse" to "NP",
+        "mumbai" to "IN", "delhi" to "IN", "bengaluru" to "IN", "bangalore" to "IN", "kolkata" to "IN", "chennai" to "IN", "indian" to "IN", "sensex" to "IN", "nifty" to "IN",
+        "washington" to "US", "new york" to "US", "california" to "US", "american" to "US", "usa" to "US",
+        "london" to "GB", "manchester" to "GB", "scotland" to "GB", "british" to "GB", "britain" to "GB", "england" to "GB",
+        "tokyo" to "JP", "osaka" to "JP", "kyoto" to "JP", "japanese" to "JP",
+        "berlin" to "DE", "munich" to "DE", "frankfurt" to "DE", "german" to "DE",
+        "paris" to "FR", "lyon" to "FR", "french" to "FR",
+        "toronto" to "CA", "vancouver" to "CA", "ottawa" to "CA", "montreal" to "CA", "canadian" to "CA",
+        "sydney" to "AU", "melbourne" to "AU", "canberra" to "AU", "australian" to "AU",
+        "dubai" to "AE", "abu dhabi" to "AE", "emirati" to "AE", "uae" to "AE",
+        "seoul" to "KR", "busan" to "KR", "korean" to "KR",
+        "beijing" to "CN", "shanghai" to "CN", "shenzhen" to "CN", "chinese" to "CN",
+        "dhaka" to "BD", "bangladeshi" to "BD",
+        "islamabad" to "PK", "karachi" to "PK", "lahore" to "PK", "pakistani" to "PK",
+        "colombo" to "LK", "sri lankan" to "LK",
+        "thimphu" to "BT", "bhutanese" to "BT",
+        "singaporean" to "SG",
+        "jakarta" to "ID", "bali" to "ID", "indonesian" to "ID",
+        "manila" to "PH", "filipino" to "PH", "philippine" to "PH",
+        "bangkok" to "TH", "thai" to "TH",
+        "hanoi" to "VN", "saigon" to "VN", "vietnamese" to "VN",
+        "kuala lumpur" to "MY", "malaysian" to "MY",
+        "sao paulo" to "BR", "rio de janeiro" to "BR", "brazilian" to "BR",
+        "mexico city" to "MX", "mexican" to "MX",
+        "buenos aires" to "AR", "argentinian" to "AR",
+        "madrid" to "ES", "barcelona" to "ES", "spanish" to "ES",
+        "rome" to "IT", "milan" to "IT", "italian" to "IT",
+        "amsterdam" to "NL", "dutch" to "NL", "holland" to "NL",
+        "stockholm" to "SE", "swedish" to "SE",
+        "oslo" to "NO", "norwegian" to "NO",
+        "zurich" to "CH", "geneva" to "CH", "swiss" to "CH",
+        "warsaw" to "PL", "polish" to "PL",
+        "kyiv" to "UA", "ukrainian" to "UA",
+        "istanbul" to "TR", "ankara" to "TR", "turkish" to "TR",
+        "cairo" to "EG", "egyptian" to "EG",
+        "lagos" to "NG", "abuja" to "NG", "nigerian" to "NG",
+        "nairobi" to "KE", "kenyan" to "KE",
+        "johannesburg" to "ZA", "cape town" to "ZA", "south african" to "ZA",
+        "riyadh" to "SA", "jeddah" to "SA", "saudi" to "SA",
+        "doha" to "QA", "qatari" to "QA",
+        "auckland" to "NZ", "wellington" to "NZ", "kiwi" to "NZ",
+        "dublin" to "IE", "irish" to "IE",
+        "lisbon" to "PT", "portuguese" to "PT",
+        "athens" to "GR", "greek" to "GR",
+        "vienna" to "AT", "austrian" to "AT",
+        "prague" to "CZ", "czech" to "CZ",
+        "copenhagen" to "DK", "danish" to "DK",
+        "helsinki" to "FI", "finnish" to "FI",
+        "brussels" to "BE", "belgian" to "BE"
+    )
+
+    private val countriesSortedByNameLengthDesc: List<WorldCountrySpec> by lazy {
+        ALL_COUNTRIES.sortedByDescending { it.name.length }
+    }
+
+    /**
+     * Automatically detects whether a user's natural-language query mentions any of the 195
+     * world countries, major capitals, or demonyms (e.g. "kathmandu weather", "nepal budget",
+     * "brazil economy", "tokyo train pass").
+     */
+    fun detectCountryFromQuery(rawQuery: String): WorldCountrySpec? {
+        val padded = " ${rawQuery.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()} "
+        if (padded.length < 4) return null
+
+        // 1. Check all 195 country names (longest first to avoid partial collisions like "Guinea" vs "Papua New Guinea")
+        for (country in countriesSortedByNameLengthDesc) {
+            val cleanName = country.name.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()
+            if (cleanName.length >= 4 && padded.contains(" $cleanName ")) {
+                return country
+            }
+        }
+        // 2. Check capitals & demonyms
+        for ((alias, iso) in CAPITAL_AND_DEMONYM_TO_ISO) {
+            if (padded.contains(" $alias ")) {
+                return findByCode(iso)
+            }
+        }
+        return null
     }
 
     /**
@@ -926,38 +1018,44 @@ object PivaWorldCountriesEngine {
 
     /**
      * Country Popular Site Resolver across Government, News, Finance, Student/Education,
-     * Information, Science, Health, Shopping, and Directory sites for all 195 countries.
+     * Information, Science, Health, Shopping, and ccTLD-indexed Global Registry sites for all 195 countries.
      */
     fun findLocalizedCategoryResults(
         country: WorldCountrySpec,
         rawQuery: String,
-        maxResults: Int = 8
+        maxResults: Int = 8,
+        categoryHint: String? = null
     ): List<WebsiteSearchResult> {
         if (country.isGlobal || rawQuery.isBlank()) return emptyList()
         val lowerQ = rawQuery.lowercase(Locale.US)
-        val tokens = Bm25RankingEngine.tokenize(rawQuery).filter { it.length >= 2 }
+        val tokens = Bm25RankingEngine.tokenize(rawQuery, filterStopWords = true).filter { it.length >= 2 }
+        val catTokens = categoryHint.orEmpty().lowercase(Locale.US).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
         val results = mutableListOf<WebsiteSearchResult>()
         val seenUrls = HashSet<String>()
+        val seenDomains = HashSet<String>()
 
-        // 1. Score curated & universal country portals (Government, News, Finance, Education/Student, Information)
+        // 1. Score curated & universal country portals (Government, News, Finance, Education/Student, Health, Information)
         val scoredLocal = country.localPortals.map { portal ->
             val hay = "${portal.brandName} ${portal.categoryLabel} ${portal.categoryKeywords} ${country.name}".lowercase(Locale.US)
             val tokenHits = tokens.count { hay.contains(it) }
+            val catHits = catTokens.count { hay.contains(it) }
             val explicitCountryHit = lowerQ.contains(country.name.lowercase(Locale.US))
-            val relevance = tokenHits * 6.0 + if (explicitCountryHit) 3.0 else 0.0
+            val relevance = (tokenHits * 6.5) + (catHits * 4.0) + if (explicitCountryHit) 3.5 else 0.0
             portal to relevance
         }.filter { it.second > 0.0 || lowerQ.contains(country.name.lowercase(Locale.US)) }
             .sortedByDescending { it.second }
-            .take(maxResults)
+            .take((maxResults + 1) / 2 + 2)
 
         scoredLocal.forEachIndexed { idx, (portal, relBonus) ->
-            val cleanDom = portal.domain.lowercase(Locale.US).removePrefix("www.")
+            val cleanDom = PivaGlobalTopSitesRegistry.extractNormalizedHost(portal.domain)
             if (seenUrls.add(portal.url.lowercase(Locale.US))) {
+                seenDomains.add(cleanDom)
                 val bm25 = Bm25RankingEngine.scoreDocument(
                     rawQuery = rawQuery,
                     title = "${portal.brandName} — ${country.name} ${portal.categoryLabel}",
                     snippet = "Official ${country.name} ${portal.categoryLabel} website (${portal.domain}) covering ${portal.categoryKeywords}.",
                     urlOrDomain = portal.url,
+                    keywords = portal.categoryKeywords,
                     baseDomainAuthority = 0.94,
                     nodeWeight = 1.24
                 )
@@ -968,17 +1066,47 @@ object PivaWorldCountriesEngine {
                         url = portal.url,
                         domain = cleanDom,
                         faviconUrl = "https://www.google.com/s2/favicons?sz=64&domain=$cleanDom",
-                        snippet = "${country.flagEmoji} ${country.name} • ${portal.categoryLabel}: ${portal.brandName} (${cleanDom}).",
-                        sourceNode = "${country.flagEmoji} ${country.name}",
-                        score = bm25.copy(totalScore = bm25.totalScore + relBonus + (maxResults - idx) * 0.6),
-                        tags = listOf(country.name, portal.categoryLabel),
+                        snippet = "${country.flagEmoji} ${country.name} • ${portal.categoryLabel}: ${portal.brandName} (${cleanDom}) — ${portal.categoryKeywords.replaceFirstChar { it.uppercase(Locale.US) }}.",
+                        sourceNode = "${country.flagEmoji} ${country.name} Local Index",
+                        score = bm25.copy(totalScore = bm25.totalScore + relBonus + (maxResults - idx) * 0.5),
+                        tags = listOf(country.name, portal.categoryLabel, country.ccTld),
                         publishedHint = country.name
                     )
                 )
             }
         }
 
-        // 2. Match country ccTLD / local portals from PivaMasterDirectoryEngine
+        // 2. Match high-traffic ccTLD & local sites from the 52,000+ PivaGlobalTopSitesRegistry
+        val remainingAfterPortals = (maxResults - results.size).coerceAtLeast(0)
+        if (remainingAfterPortals > 0) {
+            val ccTldSites = runCatching {
+                PivaGlobalTopSitesRegistry.searchByCountryCcTld(
+                    country = country,
+                    rawQuery = rawQuery,
+                    categoryHint = categoryHint,
+                    maxResults = remainingAfterPortals + 4
+                )
+            }.getOrDefault(emptyList())
+
+            ccTldSites.forEachIndexed { idx, site ->
+                if (results.size >= maxResults) return@forEachIndexed
+                if (seenDomains.add(site.domain) && seenUrls.add(site.url.lowercase(Locale.US))) {
+                    val baseRes = PivaGlobalTopSitesRegistry.toWebsiteSearchResult(site, rawQuery)
+                    results.add(
+                        baseRes.copy(
+                            id = "local_cctld_${country.isoCode.lowercase(Locale.US)}_${site.domain.hashCode()}_$idx",
+                            title = "${site.displayName} — ${site.category} (${country.name})",
+                            snippet = "${country.flagEmoji} ${country.name} Local Site (#${site.globalRank} Global) • ${baseRes.snippet}",
+                            sourceNode = "${country.flagEmoji} ${country.name} (${country.ccTld})",
+                            tags = (listOf(country.name, country.ccTld) + baseRes.tags).distinct().take(4),
+                            publishedHint = "${country.name} • #${site.globalRank}"
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Fill any remaining slots from PivaMasterDirectoryEngine country matches
         val remaining = (maxResults - results.size).coerceAtLeast(0)
         if (remaining > 0) {
             val directorySites: List<MasterDirectorySite> = runCatching {
@@ -1000,7 +1128,7 @@ object PivaWorldCountriesEngine {
                 .forEachIndexed { idx, entry ->
                     val cleanDom = entry.domain.lowercase(Locale.US).removePrefix("www.")
                     val safeUrl = if (entry.url.startsWith("http")) entry.url else "https://$cleanDom"
-                    if (seenUrls.add(safeUrl.lowercase(Locale.US))) {
+                    if (seenDomains.add(cleanDom) && seenUrls.add(safeUrl.lowercase(Locale.US))) {
                         val bm25 = Bm25RankingEngine.scoreDocument(
                             rawQuery = rawQuery,
                             title = "${entry.brandName} — ${entry.categoryName}",

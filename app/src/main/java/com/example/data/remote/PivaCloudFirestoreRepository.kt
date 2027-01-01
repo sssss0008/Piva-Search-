@@ -34,42 +34,26 @@ fun handleFirestoreError(
     operationType: OperationType,
     path: String?
 ): Exception {
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
-
-    val providerInfo = JSONArray().apply {
-        currentUser?.providerData?.forEach { userInfo ->
-            put(
-                JSONObject().apply {
-                    put("providerId", userInfo.providerId)
-                    put("displayName", userInfo.displayName ?: JSONObject.NULL)
-                    put("email", userInfo.email ?: JSONObject.NULL)
-                    put("photoUrl", userInfo.photoUrl?.toString() ?: JSONObject.NULL)
-                }
-            )
-        }
-    }
-
+    val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    val isSignedIn = auth?.currentUser != null
+    val safePath = com.example.data.PivaSecurityGuard.sanitizePathForDiagnostics(path)
+    val safeMessage = com.example.data.PivaSecurityGuard.redactSensitiveText(
+        error.message ?: "Firestore operation failed"
+    )
     val errInfo = JSONObject().apply {
-        put("error", error.message ?: "Unknown Firestore error")
         put("operationType", operationType.name.lowercase())
-        put("path", path ?: JSONObject.NULL)
-        put(
-            "authInfo",
-            JSONObject().apply {
-                put("userId", currentUser?.uid ?: JSONObject.NULL)
-                put("email", currentUser?.email ?: JSONObject.NULL)
-                put("emailVerified", currentUser?.isEmailVerified ?: JSONObject.NULL)
-                put("isAnonymous", currentUser?.isAnonymous ?: JSONObject.NULL)
-                put("tenantId", currentUser?.tenantId ?: JSONObject.NULL)
-                put("providerInfo", providerInfo)
-            }
-        )
+        put("path", safePath)
+        put("authenticated", isSignedIn)
+        put("errorType", error.javaClass.simpleName)
     }
 
     val jsonString = errInfo.toString()
-    Log.e("FirestoreError", jsonString, error)
-    return RuntimeException(jsonString, error)
+    com.example.data.PivaSecurityGuard.safeLogError(
+        "FirestoreError",
+        "$jsonString | $safeMessage",
+        error
+    )
+    return RuntimeException("Cloud sync operation (${operationType.name.lowercase()}) failed.", error)
 }
 
 @Keep

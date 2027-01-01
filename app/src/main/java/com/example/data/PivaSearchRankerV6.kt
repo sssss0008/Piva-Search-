@@ -256,7 +256,10 @@ object PivaSearchRankerV6 {
         regionFilter: SearchRegionFilter = SearchRegionFilter.GLOBAL,
         aiPriorityUrlOrder: List<String> = emptyList(),
         entityPinnedUrls: Set<String> = emptySet(),
-        fullBodyByUrl: Map<String, String> = emptyMap()
+        fullBodyByUrl: Map<String, String> = emptyMap(),
+        nlpQueryProfile: PivaAiMlNlpSearchEngine.NlpQueryProfile? = null,
+        aiQueryIntel: PivaAiMlNlpSearchEngine.AiQueryIntelligence? = null,
+        activeWorldCountry: PivaWorldCountriesEngine.WorldCountrySpec = PivaWorldCountriesEngine.getActiveCountry()
     ): List<WebsiteSearchResult> {
         if (candidates.isEmpty()) return emptyList()
         val normalizedPinnedUrls = entityPinnedUrls.map {
@@ -266,6 +269,8 @@ object PivaSearchRankerV6 {
         val queryUnderstanding = PivaQueryUnderstandingEngine.understandQuery(rawQuery)
         val resolvedQuery = queryUnderstanding.correctedQuery.ifBlank { rawQuery }
         val nlpAnalysis = PivaNlpIntentAndGeoEngine.analyzeQuery(resolvedQuery, regionFilter)
+        val effectiveNlpProfile = nlpQueryProfile
+            ?: PivaAiMlNlpSearchEngine.analyzeQueryNlp(resolvedQuery, activeWorldCountry)
         val coreSubject = Bm25RankingEngine.extractCoreSubject(resolvedQuery).lowercase()
         val queryTokens = Bm25RankingEngine.tokenize(coreSubject, filterStopWords = true)
             .filter { it !in RANK_STOP_WORDS }
@@ -418,6 +423,9 @@ object PivaSearchRankerV6 {
                 avgTitleLen = avgTitleLen,
                 avgUrlLen = avgUrlLen,
                 avgSnippetLen = avgSnippetLen,
+                nlpQueryProfile = effectiveNlpProfile,
+                aiQueryIntel = aiQueryIntel,
+                activeWorldCountry = activeWorldCountry,
                 avgTagLen = avgTagLen,
                 avgBodyLen = avgBodyLen,
                 detectedLens = detectedLens,
@@ -617,6 +625,14 @@ object PivaSearchRankerV6 {
             strictVerification = !hasExplicitSiteFilter
         )
 
+        // 7C. Unified Hybrid Search & Vector Stack (Meilisearch title+meta cascade, Qdrant 128-dim cosine,
+        //     Typesense NL query parser, Weaviate RSF + autocut, Haystack RAG passage match, txtai index)
+        val hybridStackSignals = PivaHybridSearchStackEngine.evaluateCandidatesWithUnifiedHybridStack(
+            rawQuery = resolvedQuery,
+            candidates = topPool,
+            bodyBySiteId = bodyBySiteId
+        )
+
         val rerankedTop = topPool.mapIndexedNotNull { idx, site ->
             val pivaRes = pivaEvalById[site.id]
             // High-Verification Gate: drop candidates strictly blocked by PivaRanker (spam >= 0.75 or unverified social on high-stakes intents)
@@ -650,14 +666,17 @@ object PivaSearchRankerV6 {
                 1.0
             }
 
-            // Multiplicative calibration preserves vertical authority & strict geo penalties while boosting deep Q&A matches
-            val fusionMultiplier = (0.86 + 0.14 * rrfNorm + 0.18 * crossNorm) * aiSemanticMult * pivaCalibration
+            val hybridMult = hybridStackSignals[site.id]?.calibrationMultiplier ?: 1.0
+
+            // Multiplicative calibration preserves vertical authority & strict geo penalties while boosting typo-tolerant hybrid matches
+            val fusionMultiplier = (0.86 + 0.14 * rrfNorm + 0.18 * crossNorm) * aiSemanticMult * pivaCalibration * hybridMult
             val fusedTotal = ((site.score.totalScore * fusionMultiplier) * 100.0).toInt() / 100.0
             val extraEngines = buildList {
                 add("RRF")
                 add("CrossEncoder")
                 add("MMR")
                 add("PivaRanker")
+                add("HybridVectorStack")
                 if (aiIdx != null && vMult >= 0.5) add("GeminiAI-Rerank")
             }
             val verificationStatus = pivaRes?.verificationStatus ?: VerificationStatus.UNVERIFIED
@@ -773,6 +792,9 @@ object PivaSearchRankerV6 {
         avgTitleLen: Double,
         avgUrlLen: Double,
         avgSnippetLen: Double,
+        nlpQueryProfile: PivaAiMlNlpSearchEngine.NlpQueryProfile? = null,
+        aiQueryIntel: PivaAiMlNlpSearchEngine.AiQueryIntelligence? = null,
+        activeWorldCountry: PivaWorldCountriesEngine.WorldCountrySpec = PivaWorldCountriesEngine.GLOBAL_COUNTRY,
         avgTagLen: Double,
         avgBodyLen: Double,
         detectedLens: PivaFocusLens,
@@ -919,6 +941,7 @@ object PivaSearchRankerV6 {
             snippet = site.snippet
         )
         val globalTrafficBoost = if (isOffVerticalDemoted) 0.0 else PivaGlobalTopSitesRegistry.computeGlobalTrafficAuthorityBoost(host)
+        val highDaIndexBonus = if (isOffVerticalDemoted) 0.0 else PivaHighAuthorityCategoryIndex.computeAuthorityBonus(host)
         val curatedDirectoryBoost = if (isOffVerticalDemoted) 0.0 else PivaMasterDirectoryEngine.computeCuratedAuthorityAndTopicBoost(host, queryTokens)
         val isNewsCandidate = isLatestNewsSite(site)
         val isSocialCandidate = isSocialSite(site)
@@ -980,7 +1003,7 @@ object PivaSearchRankerV6 {
         val authorityMult = if (isOffVerticalDemoted) {
             0.55
         } else {
-            ((baseTrustMult + globalTrafficBoost * 0.68 + curatedDirectoryBoost * 0.85) * (0.72 + 0.28 * lensMult) * crawled24x7Lift).coerceIn(0.82, 1.88)
+            ((baseTrustMult + globalTrafficBoost * 0.68 + highDaIndexBonus * 0.65 + curatedDirectoryBoost * 0.85) * (0.72 + 0.28 * lensMult) * crawled24x7Lift).coerceIn(0.82, 1.90)
         }
 
         // 7. Intent-Aware Freshness Multiplier (zero recency hijack on evergreen country/concept queries!)
@@ -1253,6 +1276,35 @@ object PivaSearchRankerV6 {
             else -> 1.0
         }
 
+        val effectiveTargetCountry = if (!activeWorldCountry.isGlobal) {
+            activeWorldCountry
+        } else {
+            nlpQueryProfile?.detectedCountry ?: PivaWorldCountriesEngine.GLOBAL_COUNTRY
+        }
+        val localCountryMult = if (!effectiveTargetCountry.isGlobal && !isOffVerticalDemoted) {
+            val localPts = PivaWorldCountriesEngine.computeLocalCountryBoost(
+                country = effectiveTargetCountry,
+                domain = host,
+                title = site.title
+            )
+            (1.0 + (localPts / 110.0)).coerceIn(1.0, 1.22)
+        } else {
+            1.0
+        }
+        val mlRelevanceMult = if (nlpQueryProfile != null && !isOffVerticalDemoted) {
+            val mlScore = PivaAiMlNlpSearchEngine.scoreCandidateWithMlModel(
+                profile = nlpQueryProfile,
+                site = site,
+                fullBodyText = doc.fullBodyText,
+                aiIntel = aiQueryIntel,
+                activeCountry = effectiveTargetCountry,
+                crossSourceConsensus = agreeingEngineCount
+            )
+            (0.85 + (0.15 * mlScore.rankingMultiplier)).coerceIn(0.95, 1.12)
+        } else {
+            1.0
+        }
+
         val baseRelevance = (bm25fSum * 3.2) + semanticBonus + clickAffinityBoost.coerceAtMost(2.5)
         val finalScore = baseRelevance *
             coordMult *
@@ -1267,6 +1319,8 @@ object PivaSearchRankerV6 {
             intentAlignmentMult *
             verticalMult *
             geoMarketMult *
+            localCountryMult *
+            mlRelevanceMult *
             freshnessMult *
             consensusMult *
             entityExactMult *

@@ -235,39 +235,44 @@ data class ParsedPrivacyPage(
 )
 
 internal object NativeZeroTraceReaderClient {
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(9, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .addInterceptor { chain ->
-            val reqUrl = chain.request().url.toString()
-            // Use Wikimedia-friendly UA for MediaWiki/Crossref APIs and standard Chrome Mobile UA for general websites
-            val ua = if (
-                reqUrl.contains("wikipedia.org") ||
-                reqUrl.contains("wikimedia.org") ||
-                reqUrl.contains("wikidata.org") ||
-                reqUrl.contains("wiktionary.org") ||
-                reqUrl.contains("wikibooks.org") ||
-                reqUrl.contains("wikisource.org") ||
-                reqUrl.contains("wikiversity.org") ||
-                reqUrl.contains("wikinews.org") ||
-                reqUrl.contains("crossref.org") ||
-                reqUrl.contains("archive.org") ||
-                reqUrl.contains("github.com")
-            ) {
-                "ZeroTraceSearch/2.0 (Android; Open-Source Full-Post Reader; +https://en.wikipedia.org)"
-            } else {
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    val httpClient: OkHttpClient by lazy {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val reqUrl = chain.request().url.toString()
+                // Use Wikimedia-friendly UA for MediaWiki/Crossref APIs and standard Chrome Mobile UA for general websites
+                val ua = if (
+                    reqUrl.contains("wikipedia.org") ||
+                    reqUrl.contains("wikimedia.org") ||
+                    reqUrl.contains("wikidata.org") ||
+                    reqUrl.contains("wiktionary.org") ||
+                    reqUrl.contains("wikibooks.org") ||
+                    reqUrl.contains("wikisource.org") ||
+                    reqUrl.contains("wikiversity.org") ||
+                    reqUrl.contains("wikinews.org") ||
+                    reqUrl.contains("crossref.org") ||
+                    reqUrl.contains("archive.org") ||
+                    reqUrl.contains("github.com")
+                ) {
+                    "ZeroTraceSearch/2.0 (Android; Open-Source Full-Post Reader; +https://en.wikipedia.org)"
+                } else {
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                }
+                val request = chain.request().newBuilder()
+                    .header("User-Agent", ua)
+                    .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("DNT", "1")
+                    .build()
+                chain.proceed(request)
             }
-            val request = chain.request().newBuilder()
-                .header("User-Agent", ua)
-                .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("DNT", "1")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
+        com.example.data.PivaCdnAndCrashShieldEngine
+            .applyCdnAndResilience(builder, enableDiskCache = true)
+            .build()
+    }
 
     private fun getString(url: String): String? {
         return try {

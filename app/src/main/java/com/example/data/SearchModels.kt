@@ -11,7 +11,8 @@ enum class SearchSection(val label: String) {
     IMAGES("Images"),
     VIDEOS("Videos"),
     MAPS("Maps"),
-    OTHER("Data")
+    OTHER("Data"),
+    GOVERNMENT("Government")
 }
 
 enum class PrimaryResultFilter(val label: String) {
@@ -404,7 +405,8 @@ data class FederatedSearchResponse(
     val coverageAssessment: PivaCoverageAssessment? = null,
     val qaDiscussions: List<QaDiscussionResult> = emptyList(),
     val books: List<BookSearchResult> = emptyList(),
-    val audioItems: List<AudioSearchResult> = emptyList()
+    val audioItems: List<AudioSearchResult> = emptyList(),
+    val governmentSites: List<WebsiteSearchResult> = emptyList()
 )
 
 enum class BrowserContainerProfile(

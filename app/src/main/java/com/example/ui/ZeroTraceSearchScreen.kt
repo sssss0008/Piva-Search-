@@ -71,6 +71,7 @@ import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoStories
@@ -985,11 +986,14 @@ fun ZeroTraceSearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                            androidx.compose.foundation.Image(
+                                painter = painterResource(id = R.drawable.piva_app_logo),
+                                contentDescription = "Piva Search logo",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .testTag("drawer_piva_logo")
                             )
                             Text(
                                 text = "Piva",
@@ -1839,16 +1843,29 @@ private fun ZeroTraceTopHeaderBar(
                         )
                     }
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Piva Search",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .clickable(onClick = onBrandClick)
                             .padding(vertical = 8.dp, horizontal = 4.dp)
                             .testTag("brand_home_button")
-                    )
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(id = R.drawable.piva_app_logo),
+                            contentDescription = "Piva Search",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                        )
+                        Text(
+                            text = "Piva Search",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
 
                 Row(
@@ -3297,6 +3314,11 @@ private fun SearchResultsContainerView(
             response.websites.filter { w ->
                 val d = w.domain.lowercase().removePrefix("www.")
                 socialDomains.any { s -> d == s || d.endsWith(".$s") } ||
+                    com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite(
+                        domain = w.domain,
+                        sourceNode = w.sourceNode,
+                        tags = w.tags
+                    ) ||
                     w.sourceNode.contains("LinkedIn", ignoreCase = true) ||
                     w.sourceNode.contains("Reddit", ignoreCase = true) ||
                     w.sourceNode.contains("Social", ignoreCase = true) ||
@@ -3304,10 +3326,47 @@ private fun SearchResultsContainerView(
                     w.sourceNode.contains("Hacker News", ignoreCase = true)
             }
         }
-        val socialFeedCount = remember(response.socialPosts, socialWebsiteMatches) {
+        val dedicatedGovernmentSites = remember(response.governmentSites, response.websites) {
+            if (response.governmentSites.isNotEmpty()) {
+                response.governmentSites
+            } else {
+                response.websites.filter { site ->
+                    com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite(
+                        domain = site.domain,
+                        url = site.url,
+                        sourceNode = site.sourceNode,
+                        tags = site.tags
+                    )
+                }
+            }
+        }
+        val cleanWebTabCount = remember(response.websites) {
+            val separated = response.websites.filterNot { site ->
+                com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite(
+                    domain = site.domain,
+                    sourceNode = site.sourceNode,
+                    tags = site.tags
+                ) ||
+                    com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite(
+                        domain = site.domain,
+                        url = site.url,
+                        sourceNode = site.sourceNode,
+                        tags = site.tags
+                    ) ||
+                    com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost(
+                        domain = site.domain,
+                        url = site.url,
+                        sourceNode = site.sourceNode,
+                        tags = site.tags
+                    )
+            }
+            if (separated.size >= 2) separated.size else response.websites.size
+        }
+        val socialFeedCount = remember(response.socialPosts, socialWebsiteMatches, response.qaDiscussions) {
             val urls = LinkedHashSet<String>()
             response.socialPosts.forEach { urls.add(it.url.lowercase()) }
             socialWebsiteMatches.forEach { urls.add(it.url.lowercase()) }
+            response.qaDiscussions.forEach { urls.add(it.url.lowercase()) }
             urls.size
         }
 
@@ -3334,7 +3393,7 @@ private fun SearchResultsContainerView(
         val privacyTelemetry by com.example.data.PivaPrivacyTelemetryStore.telemetry.collectAsState()
         val blockedTotal = privacyTelemetry.totalBlockedTrackers + privacyTelemetry.trackingParamsStripped
 
-        // Unified Clean Adaptive Navigation Header (All | Images | Videos | News | Social | Code | Scholar | Maps | Data | Filters | Shield)
+        // Unified Clean Adaptive Navigation Header (Web | Images | Videos | Government | News | Social | Code | Scholar | Q&A | Books | Audio | Maps | Data)
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 1.dp,
@@ -3350,14 +3409,15 @@ private fun SearchResultsContainerView(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val primaryTabs = listOf(
-                        Triple("all", "Web (${response.websites.size})", Icons.Default.Language),
+                        Triple("all", "Web ($cleanWebTabCount)", Icons.Default.Language),
                         Triple("images", "Images (${response.images.size})", Icons.Default.Image),
                         Triple("videos", "Videos (${response.videos.size})", Icons.Default.OndemandVideo),
+                        Triple("government", "Government (${dedicatedGovernmentSites.size})", Icons.Default.AccountBalance),
                         Triple("news", "News (${response.newsItems.size})", Icons.Default.Newspaper),
                         Triple("social", "Social ($socialFeedCount)", Icons.Default.Forum),
-                        Triple("qa", "Q&A (${response.qaDiscussions.size})", Icons.Default.QuestionAnswer),
                         Triple("code", "Code (${response.codeRepos.size})", Icons.Default.Code),
                         Triple("scholar", "Scholar (${response.scholarPapers.size})", Icons.Default.School),
+                        Triple("qa", "Q&A (${response.qaDiscussions.size})", Icons.Default.QuestionAnswer),
                         Triple("books", "Books (${response.books.size})", Icons.Default.AutoStories),
                         Triple("audio", "Audio (${response.audioItems.size})", Icons.Default.Headphones),
                         Triple("maps", "Maps", Icons.Default.Public),
@@ -3370,6 +3430,7 @@ private fun SearchResultsContainerView(
                             "all" -> !showSocialFeedTab && controls.activeSection == SearchSection.WEBSITES
                             "images" -> !showSocialFeedTab && controls.activeSection == SearchSection.IMAGES
                             "videos" -> !showSocialFeedTab && controls.activeSection == SearchSection.VIDEOS
+                            "government" -> !showSocialFeedTab && controls.activeSection == SearchSection.GOVERNMENT
                             "news" -> !showSocialFeedTab && controls.activeSection == SearchSection.NEWS
                             "qa" -> !showSocialFeedTab && controls.activeSection == SearchSection.QA
                             "code" -> !showSocialFeedTab && controls.activeSection == SearchSection.CODE
@@ -3389,6 +3450,7 @@ private fun SearchResultsContainerView(
                                     val targetSection = when (tabId) {
                                         "images" -> SearchSection.IMAGES
                                         "videos" -> SearchSection.VIDEOS
+                                        "government" -> SearchSection.GOVERNMENT
                                         "news" -> SearchSection.NEWS
                                         "qa" -> SearchSection.QA
                                         "code" -> SearchSection.CODE
@@ -3749,6 +3811,7 @@ private fun SearchResultsContainerView(
                 socialPosts = response.socialPosts,
                 socialWebsites = socialWebsiteMatches,
                 socialTrends = response.socialTrends,
+                qaDiscussions = response.qaDiscussions,
                 onOpenReader = effectiveOpenReader,
                 onOpenFullBrowser = effectiveOpenBrowser
             )
@@ -3811,6 +3874,17 @@ private fun SearchResultsContainerView(
                     onVideoClick = onOpenVideoPlayer,
                     onOpenReader = effectiveOpenReader,
                     onOpenFullBrowser = effectiveOpenBrowser
+                )
+            }
+
+            SearchSection.GOVERNMENT -> {
+                GovernmentResultsList(
+                    governmentSites = dedicatedGovernmentSites,
+                    query = response.query,
+                    pinnedUrlsSet = pinnedUrlsSet,
+                    onOpenReader = effectiveOpenReader,
+                    onOpenFullBrowser = effectiveOpenBrowser,
+                    onTogglePinItem = onTogglePinItem
                 )
             }
 
@@ -4229,6 +4303,36 @@ private fun WebsitesResultsList(
             preset = controls.activeGogglePreset,
             customDslText = controls.customGoggleDslText
         )
+        // Strict vertical separation on default Web tab:
+        // Keep high domain authority encyclopedias, official websites, and category leaders on Web,
+        // while cleanly routing Social posts to Social, Government portals to Government, and News outlets to News.
+        if (controls.selectedSourcePortalChip == SourcePortalFilterChip.ALL_PORTALS &&
+            controls.domainScopeFilter == DomainScopeFilter.ALL_DOMAINS &&
+            controls.selectedSourceNodeFilter == null
+        ) {
+            val cleanHighAuthorityWeb = list.filterNot { site ->
+                com.example.data.PivaHighAuthorityCategoryIndex.isSocialMediaOrForumSite(
+                    domain = site.domain,
+                    sourceNode = site.sourceNode,
+                    tags = site.tags
+                ) ||
+                    com.example.data.PivaHighAuthorityCategoryIndex.isGovernmentSite(
+                        domain = site.domain,
+                        url = site.url,
+                        sourceNode = site.sourceNode,
+                        tags = site.tags
+                    ) ||
+                    com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost(
+                        domain = site.domain,
+                        url = site.url,
+                        sourceNode = site.sourceNode,
+                        tags = site.tags
+                    )
+            }
+            if (cleanHighAuthorityWeb.size >= 2) {
+                list = cleanHighAuthorityWeb
+            }
+        }
         if (controls.selectedSourcePortalChip != SourcePortalFilterChip.ALL_PORTALS) {
             val portalFiltered = list.filter { site ->
                 val dom = site.domain.lowercase()
@@ -4764,23 +4868,7 @@ private fun WebsitesResultsList(
             }
         }
 
-        val isSocialPrimaryIntent = response.queryUnderstanding?.primaryIntention == com.example.data.PivaSearchIntention.SOCIAL_MEDIA ||
-            response.queryUnderstanding?.contentFilters?.preferSocialInPrimary == true
-
-        // 2B. Live Social Discussions Card appears ABOVE organic websites ONLY when user explicitly searched for social discussions (e.g. "Reddit discussions about AI")
-        if (isSocialPrimaryIntent && (response.socialPosts.isNotEmpty() || response.socialTrends.isNotEmpty())) {
-            item(key = "piva_live_social_discussions_card_primary") {
-                PivaLiveSocialDiscussionsCard(
-                    posts = response.socialPosts,
-                    trends = response.socialTrends,
-                    onOpenInReader = { title, url, domain ->
-                        onOpenFullBrowser(title, url, domain)
-                    }
-                )
-            }
-        }
-
-        // 3. Primary NLP Vertical + Geo-Disambiguated Live-Crawled Websites (High-Capacity 30+ Fast Stream)
+        // 3. Primary High Domain Authority & Category-Leader Websites (Social posts, News, and Government portals are cleanly separated into their dedicated tabs)
         itemsIndexed(visibleDisplayedWebsites, key = { idx, site -> "${site.id}_$idx" }) { _, site ->
             val isPinned = site.url.lowercase() in pinnedUrlsSet
             val normalizedHost = remember(site.domain) {
@@ -4959,18 +5047,7 @@ private fun WebsitesResultsList(
             }
         }
 
-        // 4B. Secondary Social & Community Discussions Card (cleanly separated BELOW primary authoritative websites for non-social queries!)
-        if (!isSocialPrimaryIntent && (response.socialPosts.isNotEmpty() || response.socialTrends.isNotEmpty())) {
-            item(key = "piva_live_social_discussions_card_secondary") {
-                PivaLiveSocialDiscussionsCard(
-                    posts = response.socialPosts,
-                    trends = response.socialTrends,
-                    onOpenInReader = { title, url, domain ->
-                        onOpenFullBrowser(title, url, domain)
-                    }
-                )
-            }
-        }
+        // Social posts & discussions live cleanly on the dedicated Social tab.
 
         // 5. Additional Cloud/Local Indexed Multi-Source Cards (Non-Duplicate)
         itemsIndexed(
@@ -5276,177 +5353,7 @@ private fun WebsitesResultsList(
             }
         }
 
-        // 9. Latest News & Related Articles (Shown at Bottom of Search Results)
-        val fromNewsBottom = response.newsItems
-            .filter { it.title.length >= 10 && it.url.startsWith("http") }
-            .distinctBy { it.url.lowercase() }
-            .take(6)
-        val bottomNewsArticles = if (fromNewsBottom.size >= 3) {
-            fromNewsBottom
-        } else {
-            val seenUrls = fromNewsBottom.map { it.url.lowercase() }.toMutableSet()
-            val supplementalPosts = displayedWebsites
-                .filter { site ->
-                    val lowerUrl = site.url.lowercase()
-                    val pubHint = site.publishedHint.orEmpty()
-                    val isRecentOrPost = pubHint.contains("Today", ignoreCase = true) ||
-                        pubHint.contains("2026", ignoreCase = true) ||
-                        site.sourceNode.contains("Post", ignoreCase = true) ||
-                        site.sourceNode.contains("News", ignoreCase = true) ||
-                        site.tags.any { it.contains("Post", ignoreCase = true) || it.contains("News", ignoreCase = true) }
-                    isRecentOrPost && seenUrls.add(lowerUrl)
-                }
-                .take(6 - fromNewsBottom.size)
-                .map { site ->
-                    NewsSearchResult(
-                        id = "bottom_article_${site.id}",
-                        title = site.title,
-                        url = site.url,
-                        domain = site.domain,
-                        summary = site.snippet,
-                        authorOrOutlet = site.domain,
-                        publishedDate = site.publishedHint.orEmpty().ifBlank { "Latest Post" },
-                        engagementLabel = "Latest Article",
-                        sourceNode = site.sourceNode,
-                        score = site.score.totalScore,
-                        imageUrl = site.thumbnailUrl
-                    )
-                }
-            (fromNewsBottom + supplementalPosts).take(6)
-        }
-        if (bottomNewsArticles.isNotEmpty()) {
-            item(key = "bottom_latest_news_and_articles_section") {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("bottom_latest_news_articles_section")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Newspaper,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Latest News & Related Articles",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(
-                                onClick = { onQuickJumpSection(SearchSection.NEWS) },
-                                modifier = Modifier.testTag("bottom_latest_news_view_all_button")
-                            ) {
-                                Text("More News →")
-                            }
-                        }
-
-                        bottomNewsArticles.forEachIndexed { idx, article ->
-                            Surface(
-                                onClick = {
-                                    onOpenFullBrowser(article.title, article.url, article.domain)
-                                },
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .testTag("bottom_news_article_card_$idx")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = listOfNotNull(
-                                                article.authorOrOutlet.ifBlank { article.domain },
-                                                article.publishedDate.takeIf { it.isNotBlank() }
-                                            ).joinToString(" • "),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = article.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val cleanBottomSummary = remember(article.id, article.summary, article.title) {
-                                            com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
-                                                rawSummary = article.summary,
-                                                title = article.title,
-                                                outletName = article.authorOrOutlet.ifBlank { article.domain }
-                                            )
-                                        }
-                                        if (cleanBottomSummary.isNotBlank()) {
-                                            Text(
-                                                text = cleanBottomSummary,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    val thumb = article.imageUrl?.takeIf { it.startsWith("http") }
-                                    if (thumb != null) {
-                                        PivaResilientImage(
-                                            primaryUrl = thumb,
-                                            contentDescription = article.title,
-                                            placeholderDomain = article.domain,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(72.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // Latest news & news publisher coverage lives cleanly on the dedicated News tab with numbered pagination.
     }
 }
 
@@ -7322,6 +7229,340 @@ private fun CodeRepositoriesResultsList(
 }
 
 @Composable
+private fun PivaNumberedPaginationBar(
+    pageNumber: Int,
+    totalPages: Int,
+    startIndexOneBased: Int,
+    endIndexOneBased: Int,
+    totalItems: Int,
+    itemLabel: String,
+    testTagPrefix: String,
+    onSelectPage: (Int) -> Unit
+) {
+    if (totalItems <= 0) return
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .testTag("${testTagPrefix}_pagination_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Showing $startIndexOneBased–$endIndexOneBased of $totalItems $itemLabel • Page $pageNumber of $totalPages",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium
+            )
+            if (totalPages > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { onSelectPage((pageNumber - 1).coerceAtLeast(1)) },
+                        enabled = pageNumber > 1,
+                        modifier = Modifier.testTag("${testTagPrefix}_pagination_prev_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous page"
+                        )
+                    }
+                    val maxVisiblePages = minOf(totalPages, 10)
+                    for (pageNum in 1..maxVisiblePages) {
+                        val isCurrent = pageNum == pageNumber
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable { onSelectPage(pageNum) }
+                                .testTag("${testTagPrefix}_pagination_page_$pageNum")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isCurrent) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                border = if (isCurrent) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = pageNum.toString(),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { onSelectPage((pageNumber + 1).coerceAtMost(totalPages)) },
+                        enabled = pageNumber < totalPages,
+                        modifier = Modifier.testTag("${testTagPrefix}_pagination_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next page"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GovernmentResultsList(
+    governmentSites: List<WebsiteSearchResult>,
+    query: String,
+    pinnedUrlsSet: Set<String>,
+    onOpenReader: (String, String, String) -> Unit,
+    onOpenFullBrowser: (String, String, String) -> Unit = onOpenReader,
+    onTogglePinItem: (String, String, String, String, String, String) -> Unit
+) {
+    var currentGovPage by remember(query) { mutableIntStateOf(1) }
+    val govListState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
+
+    if (governmentSites.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AccountBalance,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp)
+                )
+                Text(
+                    text = "No official government portals found for \"$query\".",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        return
+    }
+
+    val govPagination = remember(governmentSites, currentGovPage) {
+        com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(
+            items = governmentSites,
+            requestedPage = currentGovPage,
+            pageSize = 10
+        )
+    }
+
+    LazyColumn(
+        state = govListState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("government_results_list"),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "government_portal_header") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountBalance,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Official Government & Public Institutions",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${governmentSites.size} verified government, ministry, central bank & intergovernmental portals for \"$query\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        itemsIndexed(govPagination.items, key = { idx, site -> "gov_${site.id}_$idx" }) { _, site ->
+            val isPinned = site.url.lowercase() in pinnedUrlsSet
+            Card(
+                onClick = { onOpenFullBrowser(site.title, site.url, site.domain) },
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("government_result_card_${site.id}")
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            PivaBrandLogoBadge(
+                                domain = site.domain,
+                                brandName = site.domain,
+                                size = 20.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = site.domain,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = site.sourceNode.ifBlank { "Official Government Portal" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                onTogglePinItem(
+                                    site.url,
+                                    site.title,
+                                    site.domain,
+                                    site.snippet,
+                                    "GOVERNMENT",
+                                    site.sourceNode
+                                )
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = "Pin government website",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = site.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (site.snippet.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = site.snippet,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onOpenFullBrowser(site.title, site.url, site.domain) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open Portal", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenReader(site.title, site.url, site.domain) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Reader", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "gov_pagination_${govPagination.pageNumber}_${govPagination.totalPages}") {
+            PivaNumberedPaginationBar(
+                pageNumber = govPagination.pageNumber,
+                totalPages = govPagination.totalPages,
+                startIndexOneBased = govPagination.startIndexOneBased,
+                endIndexOneBased = govPagination.endIndexOneBased,
+                totalItems = govPagination.totalItems,
+                itemLabel = "government portals",
+                testTagPrefix = "government",
+                onSelectPage = { target ->
+                    val clamped = target.coerceIn(1, govPagination.totalPages)
+                    if (clamped != currentGovPage) {
+                        currentGovPage = clamped
+                        scrollScope.launch { govListState.animateScrollToItem(0) }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
 private fun NewsFeedResultsList(
     newsItems: List<NewsSearchResult>,
     query: String,
@@ -7331,6 +7572,9 @@ private fun NewsFeedResultsList(
     onTogglePinItem: (String, String, String, String, String, String) -> Unit
 ) {
     var selectedOutlet by remember(query) { mutableStateOf("All") }
+    var currentNewsPage by remember(query, selectedOutlet) { mutableIntStateOf(1) }
+    val newsListState = rememberLazyListState()
+    val newsScrollScope = rememberCoroutineScope()
 
     if (newsItems.isEmpty()) {
         Box(
@@ -7370,6 +7614,14 @@ private fun NewsFeedResultsList(
         }.ifEmpty { newsItems }
     }
 
+    val newsPagination = remember(filteredNews, currentNewsPage) {
+        com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(
+            items = filteredNews,
+            requestedPage = currentNewsPage,
+            pageSize = 10
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -7382,7 +7634,10 @@ private fun NewsFeedResultsList(
             outletOptions.forEach { outlet ->
                 FilterChip(
                     selected = selectedOutlet == outlet,
-                    onClick = { selectedOutlet = outlet },
+                    onClick = {
+                        selectedOutlet = outlet
+                        currentNewsPage = 1
+                    },
                     label = {
                         val suffix = if (outlet == "All") " (${newsItems.size})" else ""
                         Text("$outlet$suffix", style = MaterialTheme.typography.labelSmall)
@@ -7393,13 +7648,14 @@ private fun NewsFeedResultsList(
         }
 
         LazyColumn(
+            state = newsListState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("news_results_list"),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            itemsIndexed(filteredNews, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
+            itemsIndexed(newsPagination.items, key = { idx, item -> "${item.id}_${newsPagination.pageNumber}_$idx" }) { _, item ->
                 val isPinned = item.url.lowercase() in pinnedUrlsSet
                 Card(
                     onClick = { onOpenFullBrowser(item.title, item.url, item.sourceNode) },
@@ -7464,24 +7720,49 @@ private fun NewsFeedResultsList(
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val cleanNewsSummary = remember(item.id, item.summary, item.title) {
-                            com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
-                                rawSummary = item.summary,
-                                title = item.title,
-                                outletName = item.authorOrOutlet.ifBlank { item.domain }
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val cleanNewsSummary = remember(item.id, item.summary, item.title) {
+                                    com.example.data.remote.PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                                        rawSummary = item.summary,
+                                        title = item.title,
+                                        outletName = item.authorOrOutlet.ifBlank { item.domain }
+                                    )
+                                }
+                                // Display ONLY authentic publisher meta description (never synthetic placeholder copy)
+                                if (cleanNewsSummary.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = cleanNewsSummary,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            val thumbUrl = item.imageUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+                            if (thumbUrl != null) {
+                                PivaResilientImage(
+                                    primaryUrl = thumbUrl,
+                                    contentDescription = item.title,
+                                    placeholderDomain = item.domain,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(76.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            }
                         }
-                        Text(
-                            text = cleanNewsSummary,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Spacer(modifier = Modifier.height(8.dp))
                         FilledTonalButton(
                             onClick = { onOpenFullBrowser(item.title, item.url, item.sourceNode) },
@@ -7493,6 +7774,25 @@ private fun NewsFeedResultsList(
                         }
                     }
                 }
+            }
+
+            item(key = "news_pagination_${newsPagination.pageNumber}_${newsPagination.totalPages}") {
+                PivaNumberedPaginationBar(
+                    pageNumber = newsPagination.pageNumber,
+                    totalPages = newsPagination.totalPages,
+                    startIndexOneBased = newsPagination.startIndexOneBased,
+                    endIndexOneBased = newsPagination.endIndexOneBased,
+                    totalItems = newsPagination.totalItems,
+                    itemLabel = "news articles",
+                    testTagPrefix = "news",
+                    onSelectPage = { target ->
+                        val clamped = target.coerceIn(1, newsPagination.totalPages)
+                        if (clamped != currentNewsPage) {
+                            currentNewsPage = clamped
+                            newsScrollScope.launch { newsListState.animateScrollToItem(0) }
+                        }
+                    }
+                )
             }
         }
     }
@@ -7516,12 +7816,16 @@ private fun SocialPostsResultsList(
     socialPosts: List<com.example.data.remote.PivaSocialPost>,
     socialWebsites: List<WebsiteSearchResult>,
     socialTrends: List<com.example.data.remote.SocialTrendSignal>,
+    qaDiscussions: List<com.example.data.QaDiscussionResult> = emptyList(),
     onOpenReader: (String, String, String) -> Unit,
     onOpenFullBrowser: (String, String, String) -> Unit
 ) {
     var selectedPlatform by remember(query) { mutableStateOf("All") }
+    var currentSocialPage by remember(query, selectedPlatform) { mutableIntStateOf(1) }
+    val socialListState = rememberLazyListState()
+    val socialScrollScope = rememberCoroutineScope()
 
-    val combinedItems = remember(socialPosts, socialWebsites) {
+    val combinedItems = remember(socialPosts, socialWebsites, qaDiscussions) {
         val seenUrls = LinkedHashSet<String>()
         val items = mutableListOf<UnifiedSocialCardItem>()
 
@@ -7559,9 +7863,11 @@ private fun SocialPostsResultsList(
                     d.contains("x.com") || d.contains("twitter") -> "X"
                     d.contains("threads") -> "Threads"
                     d.contains("facebook") -> "Facebook"
+                    d.contains("instagram") -> "Instagram"
                     d.contains("tiktok") -> "TikTok"
                     d.contains("ycombinator") -> "Hacker News"
                     d.contains("stackoverflow") -> "Stack Overflow"
+                    d.contains("quora") -> "Quora"
                     else -> web.sourceNode
                 }
                 items += UnifiedSocialCardItem(
@@ -7573,6 +7879,26 @@ private fun SocialPostsResultsList(
                     body = web.snippet,
                     url = web.url,
                     engagementText = web.publishedHint?.takeIf { it.isNotBlank() } ?: "Live Community Post"
+                )
+            }
+        }
+
+        qaDiscussions.forEach { qa ->
+            val key = qa.url.trim().lowercase()
+            if (key.isNotBlank() && seenUrls.add(key)) {
+                val dom = qa.domain.ifBlank {
+                    runCatching { URI(qa.url).host.orEmpty().removePrefix("www.") }.getOrDefault("stackoverflow.com")
+                }
+                items += UnifiedSocialCardItem(
+                    id = "sqa_${qa.id}",
+                    platform = qa.platform.ifBlank { qa.sourceNode.ifBlank { "Community Q&A" } },
+                    domain = dom,
+                    author = qa.authorOrCommunity.ifBlank { dom },
+                    title = qa.questionTitle,
+                    body = qa.answerExcerpt,
+                    url = qa.url,
+                    engagementText = qa.votesOrAnswersLabel.ifBlank { qa.publishedDate },
+                    hashtags = emptyList()
                 )
             }
         }
@@ -7593,15 +7919,21 @@ private fun SocialPostsResultsList(
             }
             "Facebook / TikTok" -> combinedItems.filter {
                 it.platform.contains("Facebook", ignoreCase = true) ||
+                    it.platform.contains("Instagram", ignoreCase = true) ||
                     it.platform.contains("TikTok", ignoreCase = true) ||
                     it.domain.contains("facebook") ||
+                    it.domain.contains("instagram") ||
                     it.domain.contains("tiktok")
             }
-            "Tech Q&A" -> combinedItems.filter {
+            "Q&A" -> combinedItems.filter {
                 it.platform.contains("Hacker", ignoreCase = true) ||
                     it.platform.contains("Stack", ignoreCase = true) ||
+                    it.platform.contains("Q&A", ignoreCase = true) ||
+                    it.platform.contains("Quora", ignoreCase = true) ||
                     it.domain.contains("ycombinator") ||
-                    it.domain.contains("stackoverflow")
+                    it.domain.contains("stackoverflow") ||
+                    it.domain.contains("stackexchange") ||
+                    it.domain.contains("quora")
             }
             else -> combinedItems
         }.ifEmpty { combinedItems }
@@ -7624,6 +7956,14 @@ private fun SocialPostsResultsList(
         return
     }
 
+    val socialPagination = remember(filteredItems, currentSocialPage) {
+        com.example.data.PivaFitMarkdownAndVaneSynthesisEngine.paginateResults(
+            items = filteredItems,
+            requestedPage = currentSocialPage,
+            pageSize = 10
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -7633,10 +7973,13 @@ private fun SocialPostsResultsList(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("All", "LinkedIn", "Reddit", "YouTube", "X / Threads", "Facebook / TikTok", "Tech Q&A").forEach { plat ->
+            listOf("All", "LinkedIn", "Reddit", "YouTube", "X / Threads", "Facebook / TikTok", "Q&A").forEach { plat ->
                 FilterChip(
                     selected = selectedPlatform == plat,
-                    onClick = { selectedPlatform = plat },
+                    onClick = {
+                        selectedPlatform = plat
+                        currentSocialPage = 1
+                    },
                     label = {
                         val suffix = if (plat == "All") " (${combinedItems.size})" else ""
                         Text("$plat$suffix", style = MaterialTheme.typography.labelSmall)
@@ -7673,13 +8016,14 @@ private fun SocialPostsResultsList(
         }
 
         LazyColumn(
+            state = socialListState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("social_results_list"),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            itemsIndexed(filteredItems, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
+            itemsIndexed(socialPagination.items, key = { idx, item -> "${item.id}_${socialPagination.pageNumber}_$idx" }) { _, item ->
                 Card(
                     onClick = { onOpenFullBrowser(item.title, item.url, item.domain) },
                     colors = CardDefaults.cardColors(
@@ -7787,6 +8131,25 @@ private fun SocialPostsResultsList(
                         }
                     }
                 }
+            }
+
+            item(key = "social_pagination_${socialPagination.pageNumber}_${socialPagination.totalPages}") {
+                PivaNumberedPaginationBar(
+                    pageNumber = socialPagination.pageNumber,
+                    totalPages = socialPagination.totalPages,
+                    startIndexOneBased = socialPagination.startIndexOneBased,
+                    endIndexOneBased = socialPagination.endIndexOneBased,
+                    totalItems = socialPagination.totalItems,
+                    itemLabel = "social posts",
+                    testTagPrefix = "social",
+                    onSelectPage = { target ->
+                        val clamped = target.coerceIn(1, socialPagination.totalPages)
+                        if (clamped != currentSocialPage) {
+                            currentSocialPage = clamped
+                            socialScrollScope.launch { socialListState.animateScrollToItem(0) }
+                        }
+                    }
+                )
             }
         }
     }
@@ -8335,11 +8698,24 @@ private fun AboutZeroTraceDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "About Piva Search",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(id = R.drawable.piva_app_logo),
+                            contentDescription = "Piva Search logo",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                        )
+                        Text(
+                            text = "About Piva Search",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close About dialog")
                     }

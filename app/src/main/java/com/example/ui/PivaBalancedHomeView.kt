@@ -1,7 +1,12 @@
 package com.example.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import com.example.ui.icons.PivaIcons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -216,6 +221,16 @@ fun PivaBalancedHomeView(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Image(
+                        painter = painterResource(id = R.drawable.piva_app_logo),
+                        contentDescription = "Piva Search logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .testTag("home_piva_logo")
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Piva",
                         style = MaterialTheme.typography.displaySmall,

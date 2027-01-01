@@ -427,10 +427,12 @@ object PivaExpandedVerticalsSearchEngine {
                 out
             }
 
-            (googleBooksJob.await() + openLibraryJob.await() + gutenbergJob.await())
+            val mergedBooks = (googleBooksJob.await() + openLibraryJob.await() + gutenbergJob.await())
                 .distinctBy { it.title.lowercase(Locale.US).take(48) }
-                .sortedByDescending { it.score }
-                .take(24)
+            PivaBooksAndPdfRagEngine.rerankBooksWithHaystackRag(
+                query = rawQuery,
+                books = mergedBooks
+            ).take(24)
         }
     }
 
@@ -571,10 +573,12 @@ object PivaExpandedVerticalsSearchEngine {
                 out
             }
 
-            (itunesJob.await() + openverseAudioJob.await() + archiveAudioJob.await())
+            val mergedAudio = (itunesJob.await() + openverseAudioJob.await() + archiveAudioJob.await())
                 .distinctBy { it.audioPageUrl.lowercase(Locale.US) }
-                .sortedByDescending { it.score }
-                .take(24)
+            PivaWhisperAudioIndexEngine.enrichAndRerankAudioResults(
+                query = rawQuery,
+                items = mergedAudio
+            ).take(24)
         }
     }
 

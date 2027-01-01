@@ -170,24 +170,24 @@ suspend fun signInWithGoogleCredentialManager(
             Result.failure(IllegalStateException("Unexpected credential type: ${credential.type}"))
         }
     } catch (e: GetCredentialCancellationException) {
-        Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+        com.example.data.PivaSecurityGuard.safeLogWarn("Auth", "Google Sign-In flow cancelled or dismissed", e)
         Result.failure(e)
     } catch (e: CancellationException) {
         // Rethrow so LeftCompositionCancellationException on AuthScreen unmount never logs as failure
         throw e
     } catch (e: NoCredentialException) {
-        Log.w("Auth", "No Google account available for Credential Manager: ${e.message}", e)
+        com.example.data.PivaSecurityGuard.safeLogWarn("Auth", "No Google account available for Credential Manager", e)
         Result.failure(
             IllegalStateException("No Google account found on this device. Please sign in to a Google account in Android Settings and try again.")
         )
     } catch (e: GetCredentialException) {
-        Log.e("Auth", "Google Sign-In credential error (${e.type}): ${e.message}", e)
+        com.example.data.PivaSecurityGuard.safeLogError("Auth", "Google Sign-In credential error (${e.type})", e)
         Result.failure(
-            IllegalStateException(e.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: e.localizedMessage ?: "Google Sign-In could not complete. Please verify Google Play Services is available and retry.")
+            IllegalStateException("Google Sign-In could not complete. Please verify Google Play Services is available and retry.")
         )
     } catch (e: Exception) {
-        Log.e("Auth", "Google Sign-In failed", e)
-        Result.failure(e)
+        com.example.data.PivaSecurityGuard.safeLogError("Auth", "Google Sign-In failed", e)
+        Result.failure(IllegalStateException("Google Sign-In failed. Please retry."))
     }
 }
 
@@ -207,7 +207,7 @@ fun onGoogleSignInClicked(
     val clientId = try {
         activity.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        onAuthError("Google Sign-In configuration missing")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -226,22 +226,19 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            com.example.data.PivaSecurityGuard.safeLogWarn("Auth", "Google Sign-In flow cancelled or dismissed", e)
             onAuthCancelled()
         } catch (e: CancellationException) {
             throw e
         } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google account available: ${e.message}", e)
+            com.example.data.PivaSecurityGuard.safeLogWarn("Auth", "No Google account available", e)
             onAuthError("No Google account found on this device. Add a Google account in Android Settings and try again.")
         } catch (e: GetCredentialException) {
-            Log.e("Auth", "Google Sign-In credential error (${e.type})", e)
-            val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
-                ?: e.localizedMessage
-                ?: "Google Sign-In failed"
-            onAuthError(detail)
+            com.example.data.PivaSecurityGuard.safeLogError("Auth", "Google Sign-In credential error (${e.type})", e)
+            onAuthError("Google Sign-In failed. Please try again.")
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            com.example.data.PivaSecurityGuard.safeLogError("Auth", "Google Sign-In failed", e)
+            onAuthError("Sign in failed. Please try again.")
         }
     }
 }
@@ -261,7 +258,7 @@ fun signOutGoogleAccount(
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
+                com.example.data.PivaSecurityGuard.safeLogWarn("Auth", "Failed to clear credential state", e)
             } finally {
                 runCatching { auth.signOut() }
                 onSignOutComplete()
@@ -297,22 +294,17 @@ fun PivaGoogleAuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shadowElevation = 4.dp,
                 modifier = Modifier.size(76.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.TravelExplore,
-                        contentDescription = "Piva Search",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(id = R.drawable.piva_app_logo),
+                    contentDescription = "Piva Search",
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))

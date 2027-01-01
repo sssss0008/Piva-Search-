@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_launcher_icon_1796355400772"
+        android:drawable="@drawable/piva_app_logo"
         android:gravity="center" />
 </layer-list>

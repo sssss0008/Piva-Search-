@@ -840,6 +840,13 @@ class SearchRepository(
             ?: InstantToolsAndOperatorsEngine.evaluateInstantTool(effectiveQuery)
 
         val coreSubject = Bm25RankingEngine.extractCoreSubject(effectiveQuery)
+        val activeWorldCountry = PivaWorldCountriesEngine.getActiveCountry()
+        val aiMlNlpProfile = PivaAiMlNlpSearchEngine.analyzeQueryNlp(effectiveQuery, activeWorldCountry)
+        val effectiveTargetCountry = if (!activeWorldCountry.isGlobal) {
+            activeWorldCountry
+        } else {
+            aiMlNlpProfile.detectedCountry ?: activeWorldCountry
+        }
         val entityLookupSubject = queryUnderstanding.semanticConceptAliases.firstOrNull()
             ?.takeIf { queryUnderstanding.mainEntity.type == PivaEntityType.SCIENTIFIC_CONCEPT }
             ?: queryUnderstanding.mainEntity.name.takeIf { it.isNotBlank() } ?: coreSubject
@@ -924,6 +931,7 @@ class SearchRepository(
         val openStackTelemetryList = mutableListOf<NodeTelemetry>()
         var socialDiscoveryBundle = com.example.data.remote.SocialDiscoveryBundle(emptyList(), emptyList(), emptyList())
         var resolvedPinnedEntity: com.example.data.remote.WikidataPinnedEntity? = null
+        var resolvedAiQueryIntel: PivaAiMlNlpSearchEngine.AiQueryIntelligence? = null
         var listedSiteLivePosts = emptyList<WebsiteSearchResult>()
         var listedSiteLiveImages = emptyList<ImageSearchResult>()
         var listedSiteLiveVideos = emptyList<VideoSearchResult>()
@@ -943,6 +951,13 @@ class SearchRepository(
                             }.orEmpty()
                         }
                     } else null
+                    val aiQueryIntelDeferred = async {
+                        PivaAiMlNlpSearchEngine.understandQueryWithGeminiAi(
+                            rawQuery = effectiveQuery,
+                            activeCountry = effectiveTargetCountry,
+                            maxWaitMs = if (performLivePageDeepCrawl) 1450L else 650L
+                        )
+                    }
                     val wikidataEntityDeferred = async {
                         withTimeoutOrNull(if (performLivePageDeepCrawl) 1400L else 780L) {
                             com.example.data.remote.PivaWikidataEntityResolver.resolveEntityFromWikidata(entityLookupSubject)
@@ -1105,6 +1120,20 @@ class SearchRepository(
                         )
                     }
                     resolvedPinnedEntity = wikidataEntityDeferred.await()
+                    val aiQueryIntelOutcome = runCatching { aiQueryIntelDeferred.await() }.getOrNull()
+                    if (aiQueryIntelOutcome != null) {
+                        openStackTelemetryList.add(
+                            NodeTelemetry(
+                                nodeId = "piva_ai_ml_nlp_engine",
+                                nodeName = "Piva AI/ML/NLP Query Intelligence (${aiQueryIntelOutcome.primaryCategory})",
+                                latencyMs = 1L,
+                                resultCount = aiQueryIntelOutcome.expandedKeywords.size + aiQueryIntelOutcome.suggestedHighDaDomains.size,
+                                isLiveInternet = true,
+                                status = "LIVE"
+                            )
+                        )
+                    }
+                    resolvedAiQueryIntel = aiQueryIntelOutcome
                     if (restCountriesDeferred != null) {
                         restCountriesFacts = runCatching { restCountriesDeferred.await() }.getOrDefault(emptyList())
                     }
@@ -1326,6 +1355,31 @@ class SearchRepository(
             }
             .map { site -> PivaGlobalTopSitesRegistry.toWebsiteSearchResult(site, effectiveQuery) }
 
+        val resolvedCategoryForLocal = resolvedAiQueryIntel?.primaryCategory ?: aiMlNlpProfile.primaryCategory
+        val localizedCountryMatches = if (!effectiveTargetCountry.isGlobal) {
+            PivaWorldCountriesEngine.findLocalizedCategoryResults(
+                country = effectiveTargetCountry,
+                rawQuery = effectiveQuery,
+                maxResults = 8,
+                categoryHint = resolvedCategoryForLocal
+            )
+        } else {
+            emptyList()
+        }
+
+        val highAuthorityCategoryMatches = PivaHighAuthorityCategoryIndex
+            .findHighAuthorityMatches(
+                rawQuery = effectiveQuery,
+                predictedCategoryWeights = aiMlNlpProfile.categoryProbabilities,
+                expandedTerms = (aiMlNlpProfile.expandedTerms + resolvedAiQueryIntel?.expandedKeywords.orEmpty()).distinct(),
+                maxResults = if (includeLiveNetworkNodes) 4 else 8
+            )
+            .filter { candidate ->
+                val dom = candidate.domain.lowercase()
+                dom !in masterDirDomains &&
+                    localizedCountryMatches.none { it.domain.equals(dom, ignoreCase = true) }
+            }
+
         val entityOfficialCandidates = buildList<WebsiteSearchResult> {
             val entity = resolvedPinnedEntity
             val brandLookup = PivaMasterDirectoryEngine.lookupOfficialBrand(coreSubject)
@@ -1449,7 +1503,7 @@ class SearchRepository(
             }
         }
 
-        val rawCandidates = (entityOfficialCandidates + listedSiteLivePosts + crawled24x7Matches + openStackWebsites + localWebsites + masterDirMatches + globalRegistryMatches + liveBundles.flatMap { it.websites } +
+        val rawCandidates = (entityOfficialCandidates + localizedCountryMatches + highAuthorityCategoryMatches + listedSiteLivePosts + crawled24x7Matches + openStackWebsites + localWebsites + masterDirMatches + globalRegistryMatches + liveBundles.flatMap { it.websites } +
             socialDiscoveryBundle.asWebsiteResults +
             promotedTechnicalSites + promotedAcademicSites + promotedNewsSites)
             .mapNotNull { site ->
@@ -1465,6 +1519,8 @@ class SearchRepository(
                     return@mapNotNull null
                 }
                 val isLiveGeneralWeb = site.sourceNode.contains("Official Entity", ignoreCase = true) ||
+                    site.sourceNode.contains("Local Index", ignoreCase = true) ||
+                    site.sourceNode.contains("High-Authority", ignoreCase = true) ||
                     site.sourceNode.contains("Live Web Search", ignoreCase = true) ||
                     site.sourceNode.contains("Live Authority", ignoreCase = true) ||
                     site.sourceNode.contains("Live Medical", ignoreCase = true) ||
@@ -1554,7 +1610,7 @@ class SearchRepository(
                 )
             }
 
-        // 4A. Piva Search Ranker v6 (Pass 1 — Domain-Authority-First BM25F + RRF + Cross-Encoder + PivaRanker + MMR)
+        // 4A. Piva Search Ranker v6 (Pass 1 — Domain-Authority-First BM25F + RRF + AI/ML/NLP + Local Country + MMR)
         val pass1Ranked = PivaSearchRankerV6.rankCandidates(
             rawQuery = effectiveQuery,
             candidates = rawCandidates,
@@ -1563,7 +1619,10 @@ class SearchRepository(
             affinityBoostProvider = { site -> getDomainAffinityBoost(site.domain, site.id, site.sourceNode) },
             hasExplicitSiteFilter = directives.siteDomainFilter != null,
             regionFilter = regionFilter,
-            entityPinnedUrls = emptySet()
+            entityPinnedUrls = emptySet(),
+            nlpQueryProfile = aiMlNlpProfile,
+            aiQueryIntel = resolvedAiQueryIntel,
+            activeWorldCountry = effectiveTargetCountry
         )
 
         // 4A-2. Zero-Latency Cached Head Metadata Pass + Bounded Stage-2 Multi-Source <title>/<meta> Gatherer.
@@ -1604,7 +1663,10 @@ class SearchRepository(
                     affinityBoostProvider = { site -> getDomainAffinityBoost(site.domain, site.id, site.sourceNode) },
                     hasExplicitSiteFilter = directives.siteDomainFilter != null,
                     regionFilter = regionFilter,
-                    entityPinnedUrls = emptySet()
+                    entityPinnedUrls = emptySet(),
+                    nlpQueryProfile = aiMlNlpProfile,
+                    aiQueryIntel = resolvedAiQueryIntel,
+                    activeWorldCountry = effectiveTargetCountry
                 )
             } else {
                 cacheUpgradedPass1
@@ -1707,7 +1769,10 @@ class SearchRepository(
                     hasExplicitSiteFilter = directives.siteDomainFilter != null,
                     regionFilter = regionFilter,
                     entityPinnedUrls = emptySet(),
-                    fullBodyByUrl = fullBodyMap
+                    fullBodyByUrl = fullBodyMap,
+                    nlpQueryProfile = aiMlNlpProfile,
+                    aiQueryIntel = resolvedAiQueryIntel,
+                    activeWorldCountry = effectiveTargetCountry
                 )
             } else {
                 metaEnrichedPass1
@@ -1749,9 +1814,52 @@ class SearchRepository(
             emptyList()
         }
 
-        val rankedNewsItems = PivaLiveWebSearchCrawler.clusterNearDuplicateNews(
-            crawledJsonLdNews + crawledRssNews + liveBundles.flatMap { it.newsItems }
-        ).take(60)
+        val websiteDerivedNews = rankedWebsites
+            .filter { site ->
+                PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost(
+                    domain = site.domain,
+                    url = site.url,
+                    sourceNode = site.sourceNode,
+                    tags = site.tags
+                )
+            }
+            .take(24)
+            .map { site ->
+                val authenticMeta = PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                    rawSummary = site.snippet,
+                    title = site.title,
+                    outletName = site.domain
+                )
+                NewsSearchResult(
+                    id = "web_news_${site.id}",
+                    title = site.title,
+                    url = site.url,
+                    domain = site.domain,
+                    summary = authenticMeta,
+                    authorOrOutlet = site.domain.substringBefore(".").replaceFirstChar { it.uppercase() },
+                    publishedDate = "Live",
+                    engagementLabel = "News Publisher",
+                    sourceNode = site.sourceNode.ifBlank { site.domain },
+                    score = site.score.totalScore.coerceAtLeast(62.0),
+                    imageUrl = site.thumbnailUrl
+                )
+            }
+
+        val clusteredNewsItems = PivaLiveWebSearchCrawler.clusterNearDuplicateNews(
+            crawledJsonLdNews + crawledRssNews + liveBundles.flatMap { it.newsItems } + websiteDerivedNews
+        ).take(80)
+
+        val rankedNewsItems = if (includeLiveNetworkNodes && !directives.localOnlyMode && clusteredNewsItems.isNotEmpty()) {
+            runCatching {
+                PivaLiveWebSearchCrawler.enrichNewsItemsWithOriginalMetaDescriptions(
+                    newsItems = clusteredNewsItems,
+                    maxPages = if (performLivePageDeepCrawl) 24 else 12,
+                    totalBudgetMs = if (performLivePageDeepCrawl) 1650L else 750L
+                )
+            }.getOrDefault(clusteredNewsItems)
+        } else {
+            clusteredNewsItems
+        }
 
         val websiteDerivedImages = rankedWebsites.mapNotNull { site ->
             val thumb = site.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -2252,6 +2360,13 @@ class SearchRepository(
             crawledPagesCount = crawledSnapshots.size
         )
 
+        val dedicatedGovernmentSites = PivaHighAuthorityCategoryIndex.collectGovernmentSitesForQuery(
+            rawQuery = effectiveQuery,
+            allWebCandidates = crossVerifiedWebsites + rankedWebsites,
+            activeCountry = effectiveTargetCountry,
+            maxResults = 30
+        )
+
         val finalResponse = FederatedSearchResponse(
             query = rawQuery,
             correctedOrNormalizedQuery = coreSubject,
@@ -2264,6 +2379,7 @@ class SearchRepository(
             knowledgeOverview = synthesizedOverview,
             peopleAlsoAsk = peopleAlsoAskList,
             websites = crossVerifiedWebsites,
+            governmentSites = dedicatedGovernmentSites,
             images = rankedImages,
             videos = rankedVideos,
             scholarPapers = rankedScholarPapers,
@@ -2274,7 +2390,7 @@ class SearchRepository(
             books = rankedBooks,
             audioItems = rankedAudioItems,
             nodeTelemetries = allTelemetries,
-            totalResultsCount = crossVerifiedWebsites.size + rankedImages.size + rankedVideos.size +
+            totalResultsCount = crossVerifiedWebsites.size + dedicatedGovernmentSites.size + rankedImages.size + rankedVideos.size +
                 rankedScholarPapers.size + rankedCodeRepos.size + rankedNewsItems.size + rankedOpenData.size +
                 rankedQaDiscussions.size + rankedBooks.size + rankedAudioItems.size,
             socialPosts = mergedSocialPosts,
@@ -2503,9 +2619,49 @@ class SearchRepository(
                 }.getOrNull().orEmpty()
             } else emptyList()
         }
-        val mergedNews = PivaLiveWebSearchCrawler.clusterNearDuplicateNews(
-            crawledNews + rssFeedNews + backfillNews + baseResponse.newsItems
+        val rerankedWebsiteNews = rerankedWebsites
+            .filter { site ->
+                PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost(
+                    domain = site.domain,
+                    url = site.url,
+                    sourceNode = site.sourceNode,
+                    tags = site.tags
+                )
+            }
+            .take(24)
+            .map { site ->
+                NewsSearchResult(
+                    id = "stage3_web_news_${site.id}",
+                    title = site.title,
+                    url = site.url,
+                    domain = site.domain,
+                    summary = PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                        rawSummary = site.snippet,
+                        title = site.title,
+                        outletName = site.domain
+                    ),
+                    authorOrOutlet = site.domain.substringBefore(".").replaceFirstChar { it.uppercase() },
+                    publishedDate = "Live",
+                    engagementLabel = "News Publisher",
+                    sourceNode = site.sourceNode.ifBlank { site.domain },
+                    score = site.score.totalScore.coerceAtLeast(62.0),
+                    imageUrl = site.thumbnailUrl
+                )
+            }
+        val clusteredMergedNews = PivaLiveWebSearchCrawler.clusterNearDuplicateNews(
+            crawledNews + rssFeedNews + backfillNews + baseResponse.newsItems + rerankedWebsiteNews
         ).take(80)
+        val mergedNews = if (!directives.localOnlyMode && clusteredMergedNews.isNotEmpty()) {
+            runCatching {
+                PivaLiveWebSearchCrawler.enrichNewsItemsWithOriginalMetaDescriptions(
+                    newsItems = clusteredMergedNews,
+                    maxPages = 24,
+                    totalBudgetMs = 1500L
+                )
+            }.getOrDefault(clusteredMergedNews)
+        } else {
+            clusteredMergedNews
+        }
 
         val crawledImages = allCrawledSnapshots.flatMap { snap ->
             val candidateImgs = (listOfNotNull(snap.ogImageUrl) + snap.inlineImageUrls)
@@ -2693,8 +2849,16 @@ class SearchRepository(
             strictVerification = directives.siteDomainFilter == null
         )
 
+        val upgradedGovSites = PivaHighAuthorityCategoryIndex.collectGovernmentSitesForQuery(
+            rawQuery = coreSubject,
+            allWebCandidates = rerankedWebsites + baseResponse.governmentSites,
+            activeCountry = PivaWorldCountriesEngine.getActiveCountry(),
+            maxResults = 30
+        )
+
         val upgradedResponse = baseResponse.copy(
             websites = rerankedWebsites,
+            governmentSites = upgradedGovSites,
             images = mergedImages,
             videos = mergedVideos,
             scholarPapers = mergedScholar,
@@ -2707,7 +2871,7 @@ class SearchRepository(
             socialPosts = mergedSocials,
             knowledgeOverview = upgradedOverview ?: baseResponse.knowledgeOverview,
             nodeTelemetries = updatedTelemetries,
-            totalResultsCount = rerankedWebsites.size + mergedImages.size + mergedVideos.size +
+            totalResultsCount = rerankedWebsites.size + upgradedGovSites.size + mergedImages.size + mergedVideos.size +
                 mergedScholar.size + mergedCode.size + mergedNews.size +
                 mergedData.size + mergedQa.size + mergedBooks.size + mergedAudio.size + mergedSocials.size,
             crawledPagesCount = allCrawledSnapshots.size,

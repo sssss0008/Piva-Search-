@@ -1546,9 +1546,49 @@ class SearchViewModel(
             rankedWebsites = countryBoostedOrdered
         )
 
-        // Clean & prioritize Today's news items (NEVER display raw URLs as description; exclude piva.search)
+        // Separate and collect all official government portals for the dedicated Government tab
+        val mergedGovernmentSites = com.example.data.PivaHighAuthorityCategoryIndex.collectGovernmentSitesForQuery(
+            rawQuery = effectiveQuery,
+            allWebCandidates = response.governmentSites + structuredOrdered + listOfNotNull(officialGovResult) + localizedCountryResults,
+            activeCountry = activeWorldCountry,
+            maxResults = 30
+        )
+
+        // Include related news-outlet websites on the News tab with authentic crawled descriptions
+        val websiteNewsAdditions = structuredOrdered
+            .filter { site ->
+                !isInternalPivaDomain(site.url, site.domain) &&
+                    com.example.data.PivaHighAuthorityCategoryIndex.isNewsPublisherOrBreakingPost(
+                        domain = site.domain,
+                        url = site.url,
+                        sourceNode = site.sourceNode,
+                        tags = site.tags
+                    )
+            }
+            .take(20)
+            .map { site ->
+                com.example.data.NewsSearchResult(
+                    id = "vm_web_news_${site.id}",
+                    title = site.title,
+                    url = site.url,
+                    domain = site.domain,
+                    summary = PivaLiveWebSearchCrawler.sanitizeNewsSummary(
+                        rawSummary = site.snippet,
+                        title = site.title,
+                        outletName = site.domain
+                    ),
+                    authorOrOutlet = site.domain.substringBefore(".").replaceFirstChar { it.uppercase() },
+                    publishedDate = "Live",
+                    engagementLabel = "News Publisher",
+                    sourceNode = site.sourceNode.ifBlank { site.domain },
+                    score = site.score.totalScore.coerceAtLeast(60.0),
+                    imageUrl = site.thumbnailUrl
+                )
+            }
+
+        // Clean & prioritize Today's news items (NEVER display raw URLs or fake 'Latest report from...' placeholders; exclude piva.search)
         val todayIso = rememberTodayIsoDate()
-        val sanitizedOrderedNews = response.newsItems
+        val sanitizedOrderedNews = (response.newsItems + websiteNewsAdditions)
             .filterNot { isInternalPivaDomain(it.url, it.domain) }
             .map { item ->
                 val cleanSum = PivaLiveWebSearchCrawler.sanitizeNewsSummary(
@@ -1630,6 +1670,7 @@ class SearchViewModel(
 
         val withMultiWeights = response.copy(
             websites = structuredOrdered,
+            governmentSites = mergedGovernmentSites,
             newsItems = sanitizedOrderedNews,
             socialPosts = cleanedSocial,
             images = aiRankedImages,

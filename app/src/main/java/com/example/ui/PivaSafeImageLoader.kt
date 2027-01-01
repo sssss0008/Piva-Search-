@@ -84,7 +84,7 @@ object PivaSafeImageLoader {
 
     fun create(context: Context): ImageLoader {
         val appContext = context.applicationContext
-        val imageOkHttp = OkHttpClient.Builder()
+        val imageOkHttpBuilder = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -103,6 +103,8 @@ object PivaSafeImageLoader {
                     .header("Accept-Language", "en-US,en;q=0.9")
                 chain.proceed(builder.build())
             }
+        val imageOkHttp = com.example.data.PivaCdnAndCrashShieldEngine
+            .applyCdnAndResilience(imageOkHttpBuilder, enableDiskCache = false)
             .build()
 
         return ImageLoader.Builder(appContext)
@@ -186,6 +188,10 @@ object PivaSafeImageLoader {
                 out.add("https://i.ytimg.com/vi/$vidId/hqdefault.jpg")
                 out.add("https://i.ytimg.com/vi/$vidId/mqdefault.jpg")
             }
+        }
+        // Final resilient WebP CDN mirror fallback if origin rejects hotlinking or times out
+        snapshot.firstOrNull()?.let { primary ->
+            com.example.data.PivaCdnAndCrashShieldEngine.buildCdnImageMirrorUrl(primary)?.let { out.add(it) }
         }
         return out.toList()
     }
