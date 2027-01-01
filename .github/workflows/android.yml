@@ -24,6 +24,12 @@ jobs:
       - run: cargo install cargo-ndk --locked
       - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ./rust/build-android.sh
       - run: keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 30 -dname "CN=Android Debug"
+      # google-services.json is not in the repo. This placeholder lets CI compile; Google sign-in will not work in that APK.
+      - run: |
+          if [ ! -f app/google-services.json ]; then
+            mkdir -p app/src/debug/res/values
+            echo '<resources><string name="default_web_client_id">ci-placeholder</string></resources>' > app/src/debug/res/values/ci.xml
+          fi
       - run: sh gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
